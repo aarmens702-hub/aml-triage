@@ -144,10 +144,10 @@ def test_server_offers_one_read_only_tool_for_its_alert(scores):
     assert tools[0].annotations.read_only_hint is True
     assert tools[0].input_schema.get("properties", {}) == {}
     sc = res.structured_content
-    assert not res.is_error and sc["alert_id"] == 22 and sc["reranker_percentile"] == 66.7
+    # the alert id is the raw edge_id (a label leak): never in the tool output (security review)
+    assert not res.is_error and "alert_id" not in sc and sc["reranker_percentile"] == 66.7
     assert set(sc) == {
         "found",
-        "alert_id",
         "detector_score",
         "reranker_score",
         "reranker_percentile",

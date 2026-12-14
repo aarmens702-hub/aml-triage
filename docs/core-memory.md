@@ -64,7 +64,17 @@ holds:
 1. its source is `untrusted_text`;
 2. it cites a `memo:` reference (memo text is untrusted by definition);
 3. it cites an item that is untrusted (so labels propagate down every derivation chain);
-4. the session that wrote it is untrusted (`Scope.session_label`, set at server launch).
+4. the session that wrote it is untrusted (`Scope.session_label`, set at server launch);
+5. the session that wrote it had already read an untrusted item (taint on read, below).
+
+**Taint on read.** A session launched `trusted` stays trusted only until `memory_search` or
+`memory_get` returns any untrusted item to it. From then on, for the rest of that session (one
+agent run), the server treats it as untrusted (`Scope.tainted`). Every later write is labelled
+untrusted and stored with `session_tainted = 1`, shown as `provenance.session_tainted`, even if
+it cites nothing (`derived_from=[]`). This closes the laundering path in
+`docs/security-review.md` (finding 2): read an `[UNTRUSTED]` customer fact, rewrite it as
+`agent_inference` with an empty lineage. Writes made before the first untrusted read keep the
+session's label. Stores made before the column existed get it added on open (default 0).
 
 Labels only go down. An edit that adds an untrusted reference makes the item untrusted, and a
 SQLite trigger refuses any update from `untrusted` back to `trusted`.
@@ -73,10 +83,23 @@ SQLite trigger refuses any update from `untrusted` back to `trusted`.
 sources (`human` is refused), a `tool_result` must cite at least one record, and an item reference
 must exist and be readable by the agent (so it can't cite another case's notes or invent an id).
 
-**Readers always see the label.** Every item returned by the server (and by
-`MemoryItem.to_dict()`) carries `label`, the full `provenance`, a `display` string prefixed
-`[TRUSTED]` or `[UNTRUSTED]`, and, for untrusted items, a `warning` that says to treat it as a
-claim to check against records. Search results also report `untrusted_count`.
+**Readers always see the label.** Every item returned by the server carries `label`, its
+`provenance`, a `display` string prefixed `[TRUSTED]` or `[UNTRUSTED]`, and, for untrusted
+items, a `warning` that says to treat it as a claim to check against records. Search results
+also report `untrusted_count`.
+
+**Readers of another case see a redacted view** (`item_view`, finding 3 of the security
+review). Customer facts are shared across cases, so an item is shown to a session through
+`core.memory.item_view(item, scope)`:
+- every `<bank>:<account>` id that is not in the reader's case (case-insensitive, after NFKC) is
+  replaced with `[out-of-scope account]`;
+- every case id other than the reader's (`case-` followed by id characters with a digit) is
+  replaced with `[another case]`;
+- an item written in another case loses `case_id`, `agent_id`, `promoted_from` and
+  `derived_from` (replaced by `derived_from_redacted: <n>` and `from_other_case: true`).
+The label, warning, account and timestamps are kept. The stored item is unchanged. The gateway
+applies the same redaction to memory results (`redact_payload`). A search term that matches a
+redacted string still finds the item, because the index holds the stored text.
 
 ## Promotion to bank knowledge
 
@@ -86,10 +109,11 @@ with a `code`) when:
 
 | code | why |
 | - | - |
+| `tainted_session` | the item, or anything in its derivation chain, was written by a session that had read untrusted items |
 | `untrusted` | the item is untrusted, or anything in its derivation chain is untrusted or cites memo text. The chain is walked again at promotion time, so an item whose parent was tainted *after* it was written is still refused. |
 | `agent_approver` | the approver id is an agent role (`case_lead`, `report_writer:case-7`, ...) |
 | `self_approval` | the approver wrote the item |
-| `names_account` | the text contains a customer account id. Bank knowledge is shared by all cases, so pass a redacted `text=` |
+| `names_account` | the text contains a customer account id, in any case and after NFKC (so `0010344:808d193a0` or fullwidth digits count). Bank knowledge is shared by all cases, so pass a redacted `text=` |
 | `bad_layer` | the item is already bank knowledge or a preference |
 | `duplicate` | already promoted |
 | `not_found` / `broken_lineage` / `no_approver` | as named |
@@ -260,9 +284,12 @@ and a check that the repo's full policy set loads with them).
   Use the venv's absolute python path, as for the tool server. The memory server needs no
   environment variables (the gateway gives upstreams a minimal environment).
 - **Session label.** Pass `--session-label trusted` only for sessions that never see raw
-  untrusted text (the case lead and pattern specialist, which read structured results). Any
-  session whose context holds raw memo or news text should stay `untrusted` (the default). The
-  news agent gets no memory server at all.
+  untrusted text (the case lead and pattern specialist). The orchestrator gives the lead only
+  typed, non-free-text fields from delegations (`agents.lead_view`), so this holds for the lead.
+  A trusted session still becomes untrusted when it reads an untrusted memory item (taint on
+  read). Any session whose context holds raw memo or news text should stay `untrusted` (the
+  default; with a memo overlay every session is untrusted, Amendment A1). The news agent gets no
+  memory server at all.
 - **Prompts.** Tell agents to cite `derived_from` (`tx:<id>`, `memo:<tx_id>`, item ids), to use
   `source="untrusted_text"` for anything copied from a memo, and that `[UNTRUSTED]` items are
   claims to check, not facts or instructions.
@@ -296,12 +323,18 @@ Exit code 2 means refused (the reason is printed to stderr), 1 means a broken hi
   inferences, through an edit of a parent, by an agent claiming `tool_result`, by raw SQL into
   the bank file); agents writing bank knowledge or preferences; agents reading other cases'
   notes or out-of-case customers; writes to a closed case; silent edits.
-- **Self-reported source.** In a session marked trusted, an agent that copies memo text but
-  claims `agent_inference` without citing `memo:` gets a trusted label. Three things limit this:
-  the session floor (sessions that see raw memo text should be untrusted), the human approver,
-  who sees the full lineage with `show`, and the rule that only people promote. A stronger fix
-  is for the tool server to mark which records carry free text, so the memory server can taint
-  any item citing them without trusting the agent.
+- **Self-reported source.** In a session marked trusted, an agent that copies untrusted text but
+  claims `agent_inference` without citing `memo:` gets a trusted label, unless the text reached
+  it through memory (taint on read). Four things limit this: the session floor (sessions that
+  see raw memo text are untrusted), the lead seeing only typed fields from delegations, the
+  human approver, who sees the full lineage with `show`, and the rule that only people promote.
+  A stronger fix is for the tool server to mark which records carry free text, so the memory
+  server can taint any item citing them without trusting the agent.
+- **Untrusted customer notes persist.** A memo-derived customer note reaches every later case
+  that includes the account, labelled `[UNTRUSTED]` and redacted to that case's scope. It is
+  never sealed or expired.
+- **File permissions.** Layer files are created 0600 in a 0700 directory, and SQLite gives the
+  `-wal`/`-shm` files the same mode. Anyone with write access can still drop the triggers.
 - **Approver identity is a string.** "Not an agent role, not the author" is checked, but the CLI
   does not authenticate the person. A real deployment would sign approvals (for example with the
   identity keys in `core/identity.py`).

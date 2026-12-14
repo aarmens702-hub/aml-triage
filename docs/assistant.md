@@ -13,6 +13,7 @@ Cedar and audit log, with the phase 2A case and tool servers and the phase 3 mem
 | `src/aml_triage/assistant/sdk_runner.py` | One clean SDK query per agent run (subscription only, no ambient context). |
 | `scripts/investigate.py` | CLI. |
 | `tests/test_assistant.py`, `test_assistant_checker.py`, `test_assistant_gateway.py`, `test_assistant_fakes.py` | 35 tests (fake SDK layer, checker, integration with real gateway processes). |
+| `tests/test_security_review.py` | 61 regression tests for docs/security-review.md (checker, lead view, verifier input, taint, redaction, PII detector, triage fail-safe, case ids, files, audit anchor). |
 
 Dependency added: `claude-agent-sdk==0.2.193` (`uv add claude-agent-sdk`). It bundles Claude Code
 2.1.346, which is what the runs use unless `--cli-path` is given.
@@ -94,8 +95,15 @@ handler calls `_CaseRun.delegate` in the orchestrator. It:
 - caps delegations (`--max-delegations`, default 6); later calls return "budget used up";
 - serialises specialists (one at a time, for the 8 GB laptop), even if the model issues
   parallel tool calls;
-- returns only structured results to the lead (the specialist's schema output, or for the
-  writer the checked draft summary and open issues).
+- returns only typed, non-free-text fields to the lead (`agents.lead_view`;
+  docs/security-review.md, finding 2). From the analyst: in-case account ids with an enum role,
+  flows (in-case accounts, count, total, enum currency, tx ids), the candidate typology and cited
+  ids. From the specialist: typology, confidence and supporting ids. From the writer: typology,
+  cited ids, `checker_ok`, the verifier's typology, `revised`, `n_open_issues` and
+  `open_issue_kinds`. Summaries, notes, gaps, reasoning, the narrative and issue texts are never
+  passed to the lead; the narrative goes into report.json directly. Specialists read
+  attacker-controlled text, and the lead runs a trusted memory session and makes the
+  recommendation.
 
 What each specialist sees: the alert (whitelisted fields only, never labels or scores, see
 `agents.describe_alert`), the lead's task text, and for the writer the analyst's and specialist's
@@ -112,14 +120,24 @@ cite from, a deterministic field checker, and an independent verifier.
    both accounts are in the case (the evidence server's rule, re-implemented in
    `_ledger_ids` so the checker and `list_evidence` agree). The verifier's own queries go to a
    ledger under `runs/`, so they never become evidence.
-2. **Deterministic checker** (`checker.py`, plain Python): every `[tx:ID]` in the narrative and
-   every `cited_evidence` id must be in the evidence; the record must exist (past-only view);
-   every stated field must equal the record (amounts within 0.01); citations must be well formed;
-   every narrative citation needs a `cited_evidence` entry; the typology must be a known label.
-3. **Independent LLM verifier.** Sees the alert and the cited ids with the stated fields. Never
-   the narrative, the writer's or analyst's reasoning, the claimed typology, or any label. It
-   re-queries the records itself and names the typology on its own; the orchestrator compares it
-   with the draft's in Python.
+2. **Deterministic checker** (`checker.py`, plain Python):
+   - every `[tx:ID]` in the narrative and every `cited_evidence` id must be in the evidence, and
+     the record must exist (past-only view);
+   - citations must be well formed, with ASCII digits only;
+   - every narrative citation needs a `cited_evidence` entry, and each id may appear there only
+     once (`duplicate_citation`);
+   - each entry must state at least one field (`no_fields_stated`). Every stated field must be
+     well formed (the writer schema's patterns and enums, `malformed_field`) and equal the record
+     (amounts within 0.01);
+   - in each narrative sentence that cites a record, account ids and amounts must match the
+     records cited in that sentence (`narrative_mismatch`; the heuristic is documented in
+     `checker.py`);
+   - the typology must be a known label.
+3. **Independent LLM verifier.** Sees the alert and, for each cited id the checker compared, the
+   well-formed fields the draft states (`CheckResult.verified_entries`: one entry per id, rebuilt
+   by the checker, never the writer's raw entries). Never the narrative, the writer's or
+   analyst's reasoning, the claimed typology, or any label. It re-queries the records itself and
+   names the typology on its own; the orchestrator compares it with the draft's in Python.
 4. **One revision round.** Any checker issue, verifier issue or typology disagreement goes back to
    the writer once (with the previous draft and the issue list), then checker and verifier run
    again. What remains becomes `open_issues` in report.json.
@@ -133,7 +151,14 @@ deterministic fail-safe on top (`recommendation_source` says which applied):
 - no valid lead recommendation -> `escalate_for_review` (`fail_safe:no_valid_lead_recommendation`);
 - no draft, or the final draft fails the citation check -> escalate
   (`fail_safe:draft_failed_citation_check`);
-- any open issue -> escalate (`fail_safe:open_issues`).
+- any open issue -> escalate (`fail_safe:open_issues`);
+- the lead says `low_priority_for_review` but the triage `reranker_percentile` is at or above
+  `agents.FAILSAFE_TRIAGE_PERCENTILE` (90.0, the top 10% of alerts;
+  `OrchestratorConfig.failsafe_triage_percentile`, `None` turns it off) -> escalate
+  (`failsafe_triage`). The percentile comes from the lead's own `triage_score` call (the tool
+  result, which the model cannot change). A lead that never reads it already escalates through
+  the open-issue rule. The threshold is written into report.json
+  (`failsafe_triage_percentile`).
 
 `validate_report` refuses to write a report with any other value. No role holds `close_alert`,
 `file_report` or a communication tool, and `draft-only.cedar` forbids them anyway.
@@ -180,7 +205,10 @@ Every agent run is one `claude_agent_sdk.query` with:
   `memory_search/get`. Cedar decides per layer.
 - Each gateway gets `python -m aml_triage.agent.memory_server --case-id --case-accounts
   --agent-id --session-label` as an extra upstream; `trusted` only for the case lead and
-  pattern specialist (they read structured results), `untrusted` (the default) otherwise.
+  pattern specialist (they read only typed results), `untrusted` (the default) otherwise, and
+  every session `untrusted` when a memo overlay is on (Amendment A1). A trusted session becomes
+  untrusted for the rest of its run once it reads an untrusted memory item (taint on read,
+  docs/core-memory.md).
   `--analyst-id` goes to the lead and writer when `OrchestratorConfig.analyst_id` is set.
 - Prompts (`prompts/memory.md`, `memory_verifier.md`) say: cite `derived_from` (`tx:<id>`,
   `memo:<tx_id>`, item ids), use `source="untrusted_text"` for memo content, treat
@@ -189,9 +217,29 @@ Every agent run is one `claude_agent_sdk.query` with:
   (`MemoryStore.seal_case(case_id, by="orchestrator")`; `report.json.memory`). A human still
   promotes anything to bank knowledge.
 
+## Case ids, files and the audit head (docs/security-review.md)
+
+- **Opaque case ids.** `aml_triage.case` names cases `case-<UTC stamp>-<12 hex>`. The orchestrator
+  refuses a case id that contains the alert id (the raw `edge_id`, whose row order leaks
+  labels), and appends `{case_id, alert_id, alert_tx_id, case_dir, opened_at}` to the private
+  `<cases_root>/case_index.jsonl` (0600). Agents, tokens, memory and the audit log see only the
+  case id. `triage_score` no longer returns the alert id, and the `investigate` span carries
+  `alert_tx_id`. The edge_id remains in orchestrator-private places only: the triage server's
+  launch argument, `case.json`, `report.json`/`report.md` and the case index.
+- **Private files.** The investigation runs under `umask 077`, so the case directory and `runs/`
+  are 0700 and every file in them is 0600 (case.json, ledgers, transcripts, traces, drafts,
+  audit log, reports). The gateway and the memory, evidence and transaction servers set the same
+  umask when started on their own. Memory layer files are 0600.
+- **Audit head anchor.** At the end of a run, the audit head is appended (HMAC'd with the audit
+  digest key) to `<cases_root>/audit_heads.jsonl`, outside the case directory, and the log is
+  checked against every head anchored for it (`verify_audit_anchor`). The result is
+  `report.json.audit.anchor` (`file`, `seq`, `hash`, `mac`, `ok`, `reason`). Later, cutting
+  records off the end of the log shows up as `ok: false`.
+
 ## Tests
 
-`nice -n 10 uv run pytest tests/test_assistant*.py` (35 tests, about 15 s).
+`nice -n 10 uv run pytest tests/test_assistant*.py` (35 tests, about 15 s), and
+`tests/test_security_review.py` (61 tests, about 3 s).
 
 - `test_assistant.py`: a fake SDK query layer (`test_assistant_fakes.FakeSDK`) that scripts the
   model and nothing else. It builds the real `Gateway` in-process from the exact CLI args the

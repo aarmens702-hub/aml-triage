@@ -112,8 +112,21 @@ class Case:
 
 
 def _new_case_id(alert_id: int) -> str:
+    """An opaque case id, ``case-<UTC stamp>-<12 hex>``. It never contains the alert id: the alert
+    id is the raw ``edge_id``, whose row order leaks labels (docs/agent-harness.md), and the case
+    id reaches prompts, tokens, memory provenance and the audit log. If the stamp itself happens
+    to contain the alert id's digits, the id is ``case-<16 hex>``."""
+    needle = str(int(alert_id))
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    return f"case-{int(alert_id)}-{stamp}-{secrets.token_hex(2)}"
+    for _ in range(1000):
+        cid = (
+            f"case-{stamp}-{secrets.token_hex(6)}"
+            if needle not in stamp
+            else f"case-{secrets.token_hex(8)}"
+        )
+        if needle not in cid:
+            return cid
+    raise RuntimeError(f"could not make a case id without {needle!r}")
 
 
 def _alert_tx_id(map_path: Path, alert_id: int) -> int:
@@ -217,8 +230,8 @@ def open_case(
     ``view`` is the label-free ``agent_tx.parquet``; its ``agent_tx_map.parquet`` sibling maps
     the alert id to the opaque ``tx_id``. ``alerts`` (default ``outputs/alerts.parquet``, only
     its ``edge_id`` column is read) checks that the id is an alert; pass ``None`` to skip.
-    ``case_id`` defaults to ``case-<alert_id>-<UTC stamp>-<4 hex>``, so each open gets fresh
-    ledgers; an existing ``case.json`` is never overwritten.
+    ``case_id`` defaults to an opaque ``case-<UTC stamp>-<12 hex>`` (never the alert id), so each
+    open gets fresh ledgers; an existing ``case.json`` is never overwritten.
     """
     if hops < 0 or cap < 2:
         raise ValueError("need hops >= 0 and cap >= 2")

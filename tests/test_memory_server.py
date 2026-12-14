@@ -132,7 +132,9 @@ def test_poisoned_memo_claim_is_labelled_for_every_reader(store):
     assert out["count"] == 2 and out["untrusted_count"] == 2
     for it in out["items"]:
         assert it["label"] == UNTRUSTED and it["warning"]
-        assert it["provenance"]["case_id"] == CASE
+        # written in another case: that case's id, author and lineage are not shown
+        assert it["provenance"]["from_other_case"] is True
+        assert "case_id" not in it["provenance"] and "agent_id" not in it["provenance"]
     # the agent can't promote it (no tool), and a person can't either
     from aml_triage.core.memory import PromotionRefused
 

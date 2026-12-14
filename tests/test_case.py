@@ -90,7 +90,8 @@ def test_open_case_alert_cutoff_and_files(view, txdf, alert_id, tmp_path):
     assert case.alert["from_account"] == row["src"] and case.alert["to_account"] == row["dst"]
     assert {row["src"], row["dst"]} <= case.accounts
     assert CASE_ID_RE.match(case.case_id) and _ID_RE.match(case.case_id)
-    assert case.case_id.startswith(f"case-{alert_id}-")
+    # opaque: the alert id is the edge_id, whose row order leaks labels (security review, f7)
+    assert case.case_id.startswith("case-") and str(alert_id) not in case.case_id
 
     d = tmp_path / case.case_id
     assert case.case_dir == d and case.ledger_dir.is_dir() and case.case_file.exists()

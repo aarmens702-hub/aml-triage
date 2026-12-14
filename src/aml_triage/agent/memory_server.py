@@ -17,8 +17,17 @@ Tools:
   until sealed) or customer layer (in-case accounts only). The label is computed from the
   provenance, never chosen by the agent.
 
-Every returned item carries its ``label`` and full ``provenance``; untrusted items also carry a
-``warning`` and a ``display`` string prefixed ``[UNTRUSTED]``. Promotion to bank knowledge and
+Every returned item carries its ``label`` and ``provenance``; untrusted items also carry a
+``warning`` and a ``display`` string prefixed ``[UNTRUSTED]``.
+
+**Taint on read** (docs/security-review.md, finding 2). A session launched ``trusted`` becomes
+untrusted for the rest of its life as soon as ``memory_search`` or ``memory_get`` returns any
+untrusted item: every later write is labelled untrusted and marked ``session_tainted``, which
+``promote`` refuses whatever the item cites.
+
+**Scoped views** (finding 3). An item is shown as ``core.memory.item_view`` shapes it: account
+ids outside this case and other cases' ids are redacted from the text, and an item written in
+another case loses that case's id, its author and its lineage. Promotion to bank knowledge and
 sealing are not tools: they are human operations (``python -m aml_triage.core.memory``).
 
 These checks are the server's own and hold even without the gateway. Which *roles* may use which
@@ -28,7 +37,9 @@ layer is the gateway's job (``policies/memory.cedar``).
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -42,9 +53,11 @@ from aml_triage.core.memory import (
     MAX_LIMIT,
     TRUSTED,
     UNTRUSTED,
+    MemoryItem,
     MemoryStore,
     MemoryStoreError,
     Scope,
+    item_view,
 )
 
 SERVER_NAME = "memory"
@@ -90,11 +103,25 @@ def build_server(store: MemoryStore, scope: Scope) -> MCPServer:
         ),
     )
 
+    state = {"scope": scope, "tainted_by": None}
+
     def guarded(fn):
         try:
             return fn()
         except (MemoryStoreError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
+
+    def seen(items: list[MemoryItem]) -> None:
+        """Taint on read: one untrusted item read makes the rest of the session untrusted."""
+        bad = next((i for i in items if not i.trusted), None)
+        if bad is None or state["scope"].tainted:
+            return
+        state["scope"] = dataclasses.replace(state["scope"], session_label=UNTRUSTED, tainted=True)
+        state["tainted_by"] = bad.item_id
+        print(
+            f"memory server: session {scope.agent_id} tainted by reading {bad.item_id}",
+            file=sys.stderr,
+        )
 
     @mcp.tool(annotations=_RO)
     def memory_search(
@@ -112,8 +139,10 @@ def build_server(store: MemoryStore, scope: Scope) -> MCPServer:
         def run() -> dict[str, Any]:
             if account is not None and account not in scope.accounts:
                 raise ToolError(f"account {account!r} is not in this case")
-            items = store.search(layer, query, limit, scope=scope, account=account)
-            out = [i.to_dict() for i in items]
+            sc = state["scope"]
+            items = store.search(layer, query, limit, scope=sc, account=account)
+            seen(items)
+            out = [item_view(i, sc) for i in items]
             return {
                 "layer": layer,
                 "query": query,
@@ -129,7 +158,13 @@ def build_server(store: MemoryStore, scope: Scope) -> MCPServer:
         item_id: Annotated[str, Field(description="Item id, e.g. 'm-case-0123456789abcdef'.")],
     ) -> dict[str, Any]:
         """One memory item with its label and provenance."""
-        return guarded(lambda: store.get(item_id, scope).to_dict())
+
+        def run() -> dict[str, Any]:
+            item = store.get(item_id, state["scope"])
+            seen([item])
+            return item_view(item, state["scope"])
+
+        return guarded(run)
 
     @mcp.tool(annotations=_RW)
     def memory_write(
@@ -148,7 +183,10 @@ def build_server(store: MemoryStore, scope: Scope) -> MCPServer:
         """Save a case note or a customer fact. The integrity label is set from provenance:
         anything from untrusted text, or derived from an untrusted item, is untrusted."""
         return guarded(
-            lambda: store.write(scope, layer, text, source, derived_from, account).to_dict()
+            lambda: item_view(
+                store.write(state["scope"], layer, text, source, derived_from, account),
+                state["scope"],
+            )
         )
 
     return mcp
@@ -190,6 +228,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
+    os.umask(0o077)  # memory databases are private (finding 10)
     ns = parse_args(argv)
     scope = Scope(
         case_id=ns.case_id,

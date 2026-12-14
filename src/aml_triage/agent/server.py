@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from collections.abc import Callable
@@ -244,6 +245,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
+    os.umask(0o077)  # evidence ledgers are private (docs/security-review.md, finding 10)
     args = parse_args(argv)
     cutoff = None if args.all_data else datetime.fromisoformat(args.cutoff)
     store = TxStore(

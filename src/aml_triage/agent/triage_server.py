@@ -220,7 +220,10 @@ def build_server(scores: Path, alert_id: int, threshold: float | None = None):
     def triage_score() -> dict[str, Any]:
         """The ML triage scores for this case's alert: the detector score, the re-ranker score,
         the re-ranker percentile among alerts, and a one-line plain explanation."""
-        return triage_record(scores, alert_id, threshold)
+        rec = triage_record(scores, alert_id, threshold)
+        # the alert id is the raw edge_id, whose row order leaks labels: never shown to an agent
+        rec.pop("alert_id", None)
+        return rec
 
     return mcp
 

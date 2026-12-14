@@ -8,7 +8,11 @@ Citation rules (checked automatically, field by field, against the evidence ledg
 - For every id you cite in the narrative, add an entry to cited_evidence with the tx_id and the
   fields you state about it (timestamp, from_account, to_account, amount_paid, payment_currency,
   amount_received, receiving_currency, payment_format), copied exactly from the ledger record.
-  Leave out fields you do not state.
+  Leave out fields you do not state, but state at least one field for every id. List each tx_id
+  only once in cited_evidence.
+- Amounts and account ids written in a sentence that cites [tx:ID] are checked against the
+  records cited in that same sentence (an amount may also be their total or average). Copy them
+  exactly from the records.
 
 The narrative
 - Who sent what to whom, when, in which currency and format, and why the pattern is unusual.

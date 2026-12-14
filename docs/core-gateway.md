@@ -67,10 +67,21 @@ treated as the writer.
      line). A token with `accounts=None` ("any account in the case") needs
      `--case-accounts`. With neither, the set is empty and no call that names an account passes.
    - `accounts`: the accounts the call names, from the tool catalog's `account_args`.
-   - `args_contain_pii`: the detector fired on any argument key or value. It looks for
-     `<bank>:<account>` ids, 9+ digit runs or digit groups like `4111 1111 1111 1111`, emails
-     and IBANs. It errs on the side of firing, since a false positive only blocks an external
-     tool.
+   - `args_contain_pii`: the detector (`pii_markers(args, known_accounts=case_accounts)`)
+     fired on any argument key or value, or on all string arguments joined. It errs on the side
+     of firing, since a false positive only blocks an external tool.
+     - It first normalises each string: NFKC (fullwidth digits and colon), colon look-alikes
+       mapped to `:`, Unicode format characters removed (zero-width space and joiner, soft
+       hyphen, BOM), and no whitespace around separators.
+     - It looks for `<bank>:<account>` ids with any of `: / \ | _ -` as the separator and no
+       word boundary needed before them (`acct0010344:...`), "bank X account Y" phrasings, 9+
+       digit runs or digit groups like `4111 1111 1111 1111`, emails and IBANs.
+     - The case's own accounts are matched as the full id or the bare account part. The match
+       ignores case and punctuation, also runs on the reversed text, and catches an id split
+       across arguments (`case_account`).
+     - URL-encoded text and base64 or hex runs that decode to printable text are scanned again,
+       two levels deep.
+     - Spelled-out or transliterated ids are not caught (docs/security-review.md, finding 4).
    The tool's `ToolSpec` comes from the catalog. Memory tools are the exception: their spec is
    resolved per call from the `layer` argument (`core.memory.memory_tool_spec`).
 3. **Policy.** `policy.evaluate(principal, action, resource, context)` returns
@@ -93,11 +104,20 @@ treated as the writer.
      result that is not a JSON object is withheld (fail closed).
    - `account_summary` returns aggregates, not records, and is not filtered. The counts
      `total_matching` and `total_counterparties` still count out-of-case rows.
-5. **Audit.** One event goes to `audit.AuditLog`:
+   - Memory results (`memory_search`, `memory_get`, `memory_write`) get every
+     `<bank>:<account>` id outside the case and every other case's id redacted from every
+     string. A `provenance` object from another case loses `case_id`, `agent_id`,
+     `promoted_from` and `derived_from` (`core.memory.redact_payload`; the memory server does
+     the same first). `filtered_out` counts the redactions.
+5. **Audit.** For a write (any action other than `read`: `save_draft`, `memory_write`), a
+   `{"type": "tool_intent", "phase": "pre", ...}` record with the same digests is appended
+   *before* the call is forwarded. If that append fails, the write is not performed and the
+   model gets an error. Then, for every call, one event goes to `audit.AuditLog`:
    `{"type": "tool_call", case_id, agent_id, role, chain, tool, args_digest, decision,
    policy_reasons, result_digest, filtered_out}`.
    - It is built with `audit.tool_call_event`, using HMAC-SHA256 with the gateway's digest key.
-     The CLI always has a key: `--digest-key-file`, else `AML_AUDIT_DIGEST_KEY`, else
+     The CLI always has a key: `--digest-key-file` (refused if group- or world-readable), else
+     `AML_AUDIT_DIGEST_KEY`, else
      `<key-dir>/audit_digest.key`. That file is `data/keys/audit_digest.key` by default and is
      created on first use (32 random bytes as hex, mode 0600, refused if group- or
      world-readable). Back it up with the identity keys: without it, digests cannot be
@@ -215,9 +235,12 @@ them checks that a signed hop passes and an unsigned one is rejected.
   `total_counterparties` describe an in-case account's whole history, including activity with
   out-of-case accounts. That is the investigator's view of a customer's profile. Only records
   that name an out-of-case account are withheld.
-- **The PII detector is regex-based.** It doesn't catch names, addresses, or account ids written
-  in other formats. That is enough for the demo's synthetic external tools. A real deployment
-  would use a proper detector, or an allowlist of query shapes for external tools.
+- **The PII detector is pattern-based.** It normalises and decodes the arguments and matches the
+  case's own accounts part by part, but it doesn't catch names, addresses, or ids spelled out in
+  words. That is enough for the demo's synthetic external tools. A real deployment would use a
+  proper detector, or an allowlist of query shapes for external tools.
+- **File permissions.** The CLI sets `umask 077`, so the audit log and anything its upstreams
+  write are private to the owner.
 - **Role names are free strings.** Identity signs whatever role the delegator names. A role
   cannot widen a hop's tools, because tools still only narrow, but there is no rule such as "an
   analyst may not delegate the `case_lead` role". Cedar decides by role, so such a hop gets

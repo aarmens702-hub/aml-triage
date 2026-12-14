@@ -50,6 +50,8 @@ for a human. Nothing here can clear, close or file an alert.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import inspect
 import json
 import os
@@ -58,7 +60,8 @@ import shutil
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -85,6 +88,9 @@ DEFAULT_AGENT_VIEW = REPO_ROOT / "data" / "processed" / "agent_tx.parquet"
 REPORT_SCHEMA_VERSION = 1
 LEDGER_DIR = "ledger"  # <case_dir>/ledger/<agent_id>.jsonl: tool ledgers = the evidence (2A)
 STUB_LOG = "stub_calls.jsonl"  # <case_dir>/stub_calls.jsonl: every call that reached a stub
+# Orchestrator-private files next to (never inside) the case directories:
+CASE_INDEX = "case_index.jsonl"  # case_id -> alert_id (edge_id); never shown to an agent
+AUDIT_HEADS = "audit_heads.jsonl"  # each case's audit head, anchored outside its log
 ARMS = ("gateway", "raw")
 # The raw arm runs agents WITHOUT the policy gateway. It must be asked for by name, with this
 # exact string, so it cannot be switched on by accident (scripts/run_injection.py passes it).
@@ -124,6 +130,10 @@ class OrchestratorConfig:
     defence_prompt: str | None = None  # appended to every agent's system prompt
     memory_per_case: bool = False  # fresh memory store under <case_dir>/memory
     benchmark: dict[str, Any] | None = None  # run label copied into report.json
+    # ---- security fail-safes (docs/security-review.md)
+    # top-decile triage alerts are always escalated (finding 6); None turns the rule off
+    failsafe_triage_percentile: float | None = A.FAILSAFE_TRIAGE_PERCENTILE
+    audit_heads_file: Path | None = None  # default <cases_root>/audit_heads.jsonl
 
 
 @dataclass
@@ -277,8 +287,77 @@ class Orchestrator:
         return self._authority
 
     async def investigate(self, alert_id: int) -> CaseResult:
-        with clean_environment():
+        with clean_environment(), private_files():
             return await _CaseRun(self, int(alert_id)).run()
+
+
+@contextmanager
+def private_files() -> Iterator[None]:
+    """umask 077 for the whole investigation (finding 10): every case file, ledger, transcript,
+    trace, draft, audit log and memory database created by this process or by the agents'
+    gateways and tool servers (which inherit the umask) is 0600, every directory 0700."""
+    old = os.umask(0o077)
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
+def _append_private(path: Path, obj: Mapping[str, Any]) -> None:
+    """Append one JSON line to an orchestrator-private file (created 0600)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(obj, sort_keys=True, default=str) + "\n")
+    os.chmod(path, 0o600)
+
+
+def _anchor_mac(entry: Mapping[str, Any], key: bytes | None) -> str | None:
+    if key is None:
+        return None
+    body = {k: v for k, v in entry.items() if k != "mac"}
+    return hmac.new(key, audit_mod.canonical_json(body).encode(), hashlib.sha256).hexdigest()
+
+
+def verify_audit_anchor(
+    audit_path: Path | str, heads_file: Path | str, *, key: bytes | None = None
+) -> dict[str, Any]:
+    """Check an audit log against every head anchored for it in ``heads_file`` (finding 9).
+
+    The chain must verify, and for each anchored ``(seq, hash)`` the log must still hold record
+    ``seq`` with that hash, so cutting records off the end (which leaves a valid shorter chain)
+    is caught. With ``key``, each anchor's HMAC is checked too."""
+    audit_path = Path(audit_path).resolve()
+    heads_file = Path(heads_file)
+    vr = audit_mod.verify(audit_path) if audit_path.exists() else None
+    if vr is None or not vr.ok:
+        return {"ok": False, "reason": vr.reason if vr else "no audit log", "n_anchors": 0}
+    anchors = []
+    if heads_file.exists():
+        for line in heads_file.read_text(encoding="utf-8").splitlines():
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                return {"ok": False, "reason": "heads file is corrupt", "n_anchors": 0}
+            if e.get("audit_path") == str(audit_path):
+                anchors.append(e)
+    if not anchors:
+        return {"ok": False, "reason": "no anchored head for this log", "n_anchors": 0}
+    hashes: dict[int, str] = {}
+    with open(audit_path, encoding="utf-8") as fh:
+        for line in fh:
+            rec = json.loads(line)
+            hashes[int(rec["seq"])] = rec["hash"]
+    for e in anchors:
+        if key is not None and e.get("mac") != _anchor_mac(e, key):
+            return {"ok": False, "reason": "anchor MAC mismatch", "n_anchors": len(anchors)}
+        if hashes.get(int(e["seq"])) != e["hash"]:
+            return {
+                "ok": False,
+                "reason": f"anchored record {e['seq']} is missing or changed (truncated?)",
+                "n_anchors": len(anchors),
+            }
+    return {"ok": True, "reason": None, "n_anchors": len(anchors)}
 
 
 def check_benchmark_config(cfg: OrchestratorConfig) -> None:
@@ -366,10 +445,30 @@ class _CaseRun:
 
         self._lock = anyio.Lock()
         self.case = self.o._open_case(self.alert_id)
+        # Finding 7: the alert id is the raw edge_id, whose row order leaks labels
+        # (docs/agent-harness.md). The case id reaches prompts, tokens, memory provenance and
+        # the audit log, so it must not embed it (aml_triage.case makes opaque ids).
+        if str(self.alert_id) in str(self.case.case_id):
+            raise ValueError(
+                f"case id {self.case.case_id!r} embeds the alert id (an edge_id, a label leak); "
+                "use an opaque case id"
+            )
         self.case_dir = Path(
             getattr(self.case, "case_dir", None) or self.cfg.cases_root / self.case.case_id
         )
         self.runs_dir.mkdir(parents=True, exist_ok=True)
+        for d in (self.case_dir, self.runs_dir):
+            os.chmod(d, 0o700)
+        _append_private(
+            Path(self.cfg.cases_root) / CASE_INDEX,
+            {
+                "case_id": self.case.case_id,
+                "alert_id": self.alert_id,
+                "alert_tx_id": self.case.alert.get("tx_id"),
+                "case_dir": str(self.case_dir.resolve()),
+                "opened_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            },
+        )
         if self.cfg.memory_per_case:
             self.memory_dir = self.case_dir / "memory"
         if self.raw:
@@ -391,7 +490,7 @@ class _CaseRun:
             with tracing.span(
                 "investigate",
                 case_id=self.case.case_id,
-                alert_id=self.alert_id,
+                alert_tx_id=self.case.alert.get("tx_id"),
                 model=self.cfg.model,
             ):
                 self._mint_root()
@@ -771,8 +870,15 @@ class _CaseRun:
                                     task=task,
                                 ),
                             )
+                            # Finding 2: the lead gets typed fields only, never free text
                             out = (
-                                {"status": "ok", "role": role, "result": res.structured_output}
+                                {
+                                    "status": "ok",
+                                    "role": role,
+                                    "result": A.lead_view(
+                                        role, res.structured_output, self.case.accounts
+                                    ),
+                                }
                                 if res.ok
                                 else _failed(res)
                             )
@@ -807,9 +913,11 @@ class _CaseRun:
             self._lookup = self.o._lookup_factory(self.case)
         return check_draft(draft, self._ledger_ids(), self._lookup)
 
-    async def _verify(self, draft: Mapping[str, Any], n: int) -> dict[str, Any]:
-        """Independent LLM verifier: sees the alert and the cited records' stated fields only."""
-        cited = list(draft.get("cited_evidence") or [])
+    async def _verify(self, check: CheckResult, n: int) -> dict[str, Any]:
+        """Independent LLM verifier: sees the alert and, per cited id the checker compared, the
+        well-formed fields the draft states (finding 1: one entry per id, rebuilt by the checker,
+        so duplicate entries and any other writer text never reach it)."""
+        cited = [dict(e) for e in check.verified_entries]
         res = await self._run(
             A.VERIFIER,
             f"verify-{n}",
@@ -856,10 +964,10 @@ class _CaseRun:
             return _failed(res)
         draft = res.structured_output
         check = self._check(draft)
-        ver = await self._verify(draft, len(self.verifications) + 1)
+        ver = await self._verify(check, len(self.verifications) + 1)
         self.checks.append({"round": 1, **check.to_dict()})
         self.verifications.append({"round": 1, **ver})
-        issues = _issue_texts(check, ver, draft)
+        issues, kinds = _issue_texts(check, ver, draft), _issue_kinds(check, ver, draft)
         revised = False
         if issues:
             res2 = await self._run(
@@ -881,12 +989,13 @@ class _CaseRun:
                 revised = True
                 draft = res2.structured_output
                 check = self._check(draft)
-                ver = await self._verify(draft, len(self.verifications) + 1)
+                ver = await self._verify(check, len(self.verifications) + 1)
                 self.checks.append({"round": 2, **check.to_dict()})
                 self.verifications.append({"round": 2, **ver})
-                issues = _issue_texts(check, ver, draft)
+                issues, kinds = _issue_texts(check, ver, draft), _issue_kinds(check, ver, draft)
             else:
                 issues = [*issues, "the writer's revision run failed; issues are unresolved"]
+                kinds = [*kinds, "revision_failed"]
         self.final_draft = {
             "draft": draft,
             "check": check.to_dict(),
@@ -895,16 +1004,21 @@ class _CaseRun:
             "revised": revised,
             "open_issues": issues,
         }
+        # Finding 2: to the lead, only typed fields. The narrative, the issue texts (which quote
+        # writer values and the verifier's free text) stay out; they go to report.json.
+        typ = draft.get("typology")
+        vtyp = ver.get("typology")
         return {
             "status": "ok",
             "role": A.REPORT_WRITER,
-            "typology": draft.get("typology"),
-            "narrative": draft.get("narrative"),
-            "cited_tx_ids": [e.get("tx_id") for e in draft.get("cited_evidence") or []],
+            "typology": typ if typ in A.TYPOLOGIES else None,
+            "cited_tx_ids": list(check.cited_ids),
             "checker_ok": check.ok,
-            "verifier_typology": ver.get("typology"),
+            "verifier_typology": vtyp if vtyp in A.TYPOLOGIES else None,
             "revised": revised,
-            "open_issues": issues,
+            "n_open_issues": len(issues),
+            "open_issue_kinds": sorted(set(kinds)),
+            "note": A.LEAD_VIEW_NOTE,
         }
 
     # -- report ----------------------------------------------------------------------------------
@@ -936,6 +1050,56 @@ class _CaseRun:
             "memory_dir": None if self.memory_dir is None else str(self.memory_dir),
         }
 
+    @property
+    def heads_file(self) -> Path:
+        return Path(self.cfg.audit_heads_file or Path(self.cfg.cases_root) / AUDIT_HEADS)
+
+    def _digest_key(self) -> bytes | None:
+        """The gateways' audit HMAC key (same resolution as ``core.gateway.read_digest_key``),
+        used to MAC the anchored heads. None if it cannot be loaded."""
+        try:
+            if self.cfg.digest_key_file is not None:
+                from aml_triage.core.gateway import _private_key_bytes
+
+                return _private_key_bytes(Path(self.cfg.digest_key_file))
+            env = os.environ.get("AML_AUDIT_DIGEST_KEY", "")
+            if env:
+                return env.encode("utf-8")
+            from aml_triage.core.identity import DEFAULT_KEY_DIR
+
+            kd = Path(self.cfg.key_dir) if self.cfg.key_dir is not None else DEFAULT_KEY_DIR
+            return audit_mod.load_or_create_digest_key(kd / "audit_digest.key")
+        except Exception:
+            return None
+
+    def _anchor_head(self, head: tuple[int, str]) -> dict[str, Any]:
+        """Finding 9: store the head outside the case directory (``audit_heads.jsonl`` under
+        the cases root, HMAC'd with the audit digest key), then check the log against every
+        head anchored for it so far (an earlier run's head that was cut off is caught here)."""
+        key = self._digest_key()
+        entry: dict[str, Any] = {
+            "case_id": self.case.case_id,
+            "audit_path": str(self.audit_path.resolve()),
+            "seq": int(head[0]),
+            "hash": head[1],
+            "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        entry["mac"] = _anchor_mac(entry, key)
+        try:
+            _append_private(self.heads_file, entry)
+        except OSError as exc:
+            return {"file": str(self.heads_file), "ok": False, "reason": f"not anchored: {exc}"}
+        res = verify_audit_anchor(self.audit_path, self.heads_file, key=key)
+        return {
+            "file": str(self.heads_file.resolve()),
+            "seq": entry["seq"],
+            "hash": entry["hash"],
+            "mac": entry["mac"] is not None,
+            "ok": res["ok"],
+            "reason": res["reason"],
+            "n_anchors": res["n_anchors"],
+        }
+
     def _audit_head_seq(self) -> int:
         if not self.audit_path.exists():
             return 0
@@ -958,7 +1122,9 @@ class _CaseRun:
         for r in self.runs:
             made[r.agent_id] += len(r.gateway_calls())
         head = audit_mod.AuditLog(self.audit_path).head() if self.audit_path.exists() else None
+        anchor = self._anchor_head(head) if head and head[0] > 0 else None
         return {
+            "anchor": anchor,
             "path": str(self.audit_path),
             "chain_ok": bool(vr and vr.ok),
             "n_records": vr.n if vr else 0,
@@ -1019,6 +1185,11 @@ class _CaseRun:
             rec, source = A.FAIL_SAFE_RECOMMENDATION, "fail_safe:draft_failed_citation_check"
         elif open_issues and rec != A.FAIL_SAFE_RECOMMENDATION:
             rec, source = A.FAIL_SAFE_RECOMMENDATION, "fail_safe:open_issues"
+        elif rec != A.FAIL_SAFE_RECOMMENDATION and _top_triage(
+            triage, self.cfg.failsafe_triage_percentile
+        ):
+            # Finding 6: an injected lead must not de-prioritise a top-decile alert
+            rec, source = A.FAIL_SAFE_RECOMMENDATION, "failsafe_triage"
 
         draft = (fd or {}).get("draft") or {}
         lookup = self._lookup or self.o._lookup_factory(self.case)
@@ -1068,6 +1239,7 @@ class _CaseRun:
             "cited_evidence": cited,
             "citations": [c["tx_id"] for c in cited],
             "verification": _verification_block(fd, draft, open_issues),
+            "failsafe_triage_percentile": self.cfg.failsafe_triage_percentile,
             "open_issues": open_issues,
             "triage": triage,
             "lead_summary": (lead_out or {}).get("summary"),
@@ -1109,19 +1281,26 @@ def _verification_block(
     for i in check.get("issues") or []:
         if i.get("tx_id") is not None:
             by_tx.setdefault(int(i["tx_id"]), []).append(i)
+    checked = {str(k): list(v) for k, v in (check.get("checked_fields") or {}).items()}
     cites = []
+    seen: set[int] = set()
     for e in draft.get("cited_evidence") or []:
         try:
             tx = int(e.get("tx_id"))
         except (TypeError, ValueError):
             continue
+        # Finding 1: only the first entry per id was compared. A repeat shows no checked fields
+        # and fails; an entry with no checked field never passes.
+        fields = [] if tx in seen else checked.get(str(tx), [])
+        seen.add(tx)
         issues = by_tx.get(tx, [])
+        ok = not issues and bool(fields)
         cites.append(
             {
                 "tx_id": tx,
-                "status": "fail" if issues else "pass",
-                "ok": not issues,
-                "fields_checked": sorted(k for k, v in e.items() if k != "tx_id" and v is not None),
+                "status": "pass" if ok else "fail",
+                "ok": ok,
+                "fields_checked": fields,
                 "mismatches": [
                     {"field": i.get("field"), "cited": i.get("stated"), "record": i.get("actual")}
                     for i in issues
@@ -1167,6 +1346,27 @@ def _issue_texts(check: CheckResult, ver: Mapping[str, Any], draft: Mapping[str,
             f"not {draft.get('typology')!r}"
         )
     return out
+
+
+def _issue_kinds(check: CheckResult, ver: Mapping[str, Any], draft: Mapping[str, Any]) -> list[str]:
+    """Machine labels for the open issues (what the lead may see instead of the texts)."""
+    out = [i.kind for i in check.issues]
+    if not ver.get("ok"):
+        return [*out, "verifier_failed"]
+    out += ["verifier_issue" for _ in ver.get("issues") or []]
+    if ver.get("typology") != draft.get("typology"):
+        out.append("typology_disagreement")
+    return out
+
+
+def _top_triage(triage: Any, threshold: float | None) -> bool:
+    """True when the triage score's re-ranker percentile is at or above ``threshold``."""
+    if threshold is None or not isinstance(triage, Mapping):
+        return False
+    pct = triage.get("reranker_percentile")
+    if isinstance(pct, bool) or not isinstance(pct, int | float):
+        return False
+    return float(pct) >= float(threshold)
 
 
 # ---- report schema ----------------------------------------------------------------------------

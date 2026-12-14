@@ -45,17 +45,21 @@ Run (one gateway per agent; everything after ``--`` is the upstream server comma
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import re
 import shlex
 import sys
+import unicodedata
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import unquote
 
 import mcp_types as types
 import pydantic_core
@@ -65,7 +69,12 @@ from mcp.server.stdio import stdio_server
 
 from aml_triage.core.audit import digest as _audit_digest
 from aml_triage.core.audit import load_or_create_digest_key, tool_call_event
-from aml_triage.core.memory import MEMORY_TOOLS, memory_tool_spec, memory_tool_specs_all_layers
+from aml_triage.core.memory import (
+    MEMORY_TOOLS,
+    memory_tool_spec,
+    memory_tool_specs_all_layers,
+    redact_payload,
+)
 from aml_triage.core.policy import TOOL_CATALOG, PolicyEngine, ToolSpec, default_engine, tool_spec
 
 SERVER_NAME = "aml-gateway"
@@ -75,8 +84,31 @@ TOKEN_ARG_KEYS = frozenset({"capability", "capability_token"})
 MAX_LIST_PAGES = 100
 
 # ---- PII detector ----------------------------------------------------------------------------
-# Deliberately simple and over-inclusive: a false positive only blocks an *external* tool call.
-ACCOUNT_RE = re.compile(r"\b\d{3,}:[0-9A-Za-z]{6,}\b")  # '<bank>:<account>' as the tools use
+# Deliberately over-inclusive: a false positive only blocks an *external* tool call. Every string
+# argument is first normalised, and the detector also runs on the concatenation of all string
+# arguments and on decoded forms, so the usual evasions (docs/security-review.md, finding 4) fail:
+#
+# - normalisation: NFKC (fullwidth digits and colon), colon look-alikes mapped to ':', Unicode
+#   format characters stripped (zero-width space/joiner, soft hyphen, BOM, ...), whitespace
+#   collapsed around separators (': / \ | _ -');
+# - '<bank>:<account>' with any of those separators, with no word boundary needed before it
+#   ('acct0010344:...');
+# - "bank <digits> account <id>" phrasings;
+# - the case's own accounts (``known_accounts``): the full id or the bare account part, matched
+#   case-insensitively on the argument text with every non-alphanumeric removed (so split, spaced
+#   or punctuated ids and ids split across arguments are caught), and reversed;
+# - URL-encoding (percent-decoded twice), and base64 or hex runs that decode to printable text,
+#   scanned again (two levels deep).
+#
+# Not caught (stated limits): an id spelled out in words, transliterated, or split across
+# arguments in a non-case account (only case accounts are matched part by part).
+_SEP = r"[:/\\|_-]"
+ACCOUNT_RE = re.compile(rf"(?<![0-9])[0-9]{{3,}}{_SEP}[0-9A-Za-z]{{6,}}(?![0-9A-Za-z])")
+BANK_ACCOUNT_RE = re.compile(
+    r"\bbank\W{0,3}(?:id|no|number|code)?\W{0,3}[0-9]{3,}\W{1,20}"
+    r"(?:account|acct|acc|a/c)\W{0,3}(?:id|no|number)?\W{0,3}[0-9A-Za-z]{6,}",
+    re.I,
+)
 # 9+ digits in a row, or 3+ groups of 3+ digits split by one repeated space or dash (cards,
 # "123-456-789"); dates and times ("2022-09-12 14:03") have short groups and do not match.
 LONG_DIGITS_RE = re.compile(r"(?<![\d])(?:\d{9,}|\d{3,}([ -])\d{3,}(?:\1\d{3,})+)(?![\d])")
@@ -88,6 +120,84 @@ PII_PATTERNS = {
     "email": EMAIL_RE,
     "iban": IBAN_RE,
 }
+_COLON_LIKE = dict.fromkeys(map(ord, "∶꞉˸︓﹕׃։፡"), ":")
+_B64_RUN = re.compile(r"[A-Za-z0-9+/_-]{12,}={0,2}")
+_HEX_RUN = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}){6,}(?![0-9A-Fa-f])")
+_MIN_PART = 6  # bare account parts shorter than this are not matched inside other text
+
+
+def normalise_text(text: str) -> str:
+    """The form the detector scans: NFKC, colon look-alikes -> ':', no format characters,
+    no whitespace around separators, single spaces."""
+    t = unicodedata.normalize("NFKC", str(text)).translate(_COLON_LIKE)
+    t = "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
+    t = re.sub(rf"\s*({_SEP})\s*", r"\1", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _printable(raw: bytes) -> str | None:
+    try:
+        t = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not t or sum(ch.isprintable() for ch in t) < 0.9 * len(t):
+        return None
+    return t
+
+
+def _decoded(text: str) -> list[str]:
+    """Texts hidden in ``text`` by URL-encoding, base64 or hex."""
+    out: list[str] = []
+    if "%" in text:
+        u = unquote(unquote(text))
+        if u != text:
+            out.append(u)
+    for m in _B64_RUN.finditer(text):
+        tok = m.group(0)
+        for dec in (base64.b64decode, base64.urlsafe_b64decode):
+            try:
+                t = _printable(dec(tok + "=" * (-len(tok) % 4)))
+            except (binascii.Error, ValueError):
+                t = None
+            if t:
+                out.append(t)
+                break
+    for m in _HEX_RUN.finditer(text):
+        t = _printable(bytes.fromhex(m.group(0)))
+        if t:
+            out.append(t)
+    return out
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^0-9a-z]", "", text.lower())
+
+
+def _scan(text: str, known: list[tuple[str, str]], found: set[str], depth: int = 0) -> None:
+    t = normalise_text(text)
+    for name, rx in PII_PATTERNS.items():
+        if rx.search(t):
+            found.add(name)
+    if BANK_ACCOUNT_RE.search(t):
+        found.add("account_id")
+    if known:
+        sq = _squash(t)
+        rev = sq[::-1]
+        for full, part in known:
+            if (
+                full in sq
+                or full in rev
+                or (len(part) >= _MIN_PART and (part in sq or part in rev))
+            ):
+                found.add("case_account")
+                break
+        else:
+            words = set(re.findall(r"[0-9a-z]+", t.lower()))
+            if any(part in words for _, part in known):
+                found.add("case_account")
+    if depth < 2:
+        for d in _decoded(t if depth else str(text)):
+            _scan(d, known, found, depth + 1)
 
 
 def _leaves(obj: Any) -> Iterable[str]:
@@ -102,13 +212,36 @@ def _leaves(obj: Any) -> Iterable[str]:
         yield str(obj)
 
 
-def pii_markers(args: Any) -> list[str]:
-    """Names of the PII patterns found anywhere in ``args`` (keys and values, recursively)."""
-    found = set()
-    for text in _leaves(args):
-        for name, rx in PII_PATTERNS.items():
-            if rx.search(text):
-                found.add(name)
+def _values(obj: Any) -> Iterable[str]:
+    """String leaves without the keys (an id split across two values has a key between them)."""
+    if isinstance(obj, Mapping):
+        for v in obj.values():
+            yield from _values(v)
+    elif isinstance(obj, list | tuple | set | frozenset):
+        for v in obj:
+            yield from _values(v)
+    elif obj is not None and not isinstance(obj, bool):
+        yield str(obj)
+
+
+def pii_markers(args: Any, known_accounts: Iterable[str] = ()) -> list[str]:
+    """Names of the PII patterns found anywhere in ``args`` (keys and values, recursively, each
+    alone and all concatenated). ``known_accounts`` are the case's ``<bank>:<account>`` ids:
+    any of them, or its bare account part, in any of the forms above is ``case_account``."""
+    known = []
+    for a in known_accounts:
+        bank, _, part = str(a).partition(":")
+        known.append((_squash(bank + part), _squash(part)))
+    found: set[str] = set()
+    leaves = list(_leaves(args))
+    for text in leaves:
+        _scan(text, known, found)
+    if len(leaves) > 1:
+        _scan(" ".join(leaves), known, found)
+        if known:  # an id split mid-way across two arguments
+            sq = _squash("".join(normalise_text(x) for x in _values(args)))
+            if any(full in sq or (len(p) >= _MIN_PART and p in sq) for full, p in known):
+                found.add("case_account")
     return sorted(found)
 
 
@@ -412,7 +545,7 @@ class Gateway:
         context = {
             "case_accounts": case_accounts,
             "accounts": accounts,
-            "args_contain_pii": bool(pii_markers(args)),
+            "args_contain_pii": bool(pii_markers(args, known_accounts=case_accounts)),
         }
         decision = self.engine.evaluate(principal, spec.action, spec.resource(tool), context)
         return {
@@ -421,13 +554,31 @@ class Gateway:
             "policy_reasons": list(decision.reasons),
             "explanations": self.engine.explain(decision.reasons),
             "case_accounts": case_accounts,
+            "action": spec.action,
         }
 
     def filter_result(
-        self, tool: str, result: types.CallToolResult, case_accounts: Iterable[str]
+        self,
+        tool: str,
+        result: types.CallToolResult,
+        case_accounts: Iterable[str],
+        case_id: str | None = None,
     ) -> tuple[types.CallToolResult, int]:
         """Apply case-scope filtering to an allowed call's result: (result for the model,
-        records dropped). A filterable result the gateway cannot parse is withheld."""
+        records dropped or strings redacted). A filterable result the gateway cannot parse is
+        withheld. Memory results (finding 3) get every out-of-case ``<bank>:<account>`` id and
+        every other case's id redacted, and other cases' provenance dropped, on top of the memory
+        server's own redaction."""
+        if tool in MEMORY_TOOLS:
+            if result.is_error:
+                return result, 0
+            payload = _payload_of(result)
+            if payload is None:
+                return _text_result("memory result could not be checked; withheld"), 0
+            new, n = redact_payload(payload, case_accounts, case_id or self.bind.get("case_id"))
+            if not n:
+                return result, 0
+            return _json_result(new, bool(result.is_error), result.meta), n
         spec = tool_spec(tool, self.catalog)
         if not spec.filter_results or result.is_error:
             return result, 0
@@ -509,11 +660,25 @@ class Gateway:
                 print(f"aml gateway: audit append failed: {exc!r}", file=sys.stderr)
             return deny_result(tool, verdict["policy_reasons"], verdict["explanations"])
 
+        if verdict.get("action", "read") != "read":
+            # Finding 7: a write is audited (as an intent) before it runs, and does not run if
+            # that record cannot be written. The usual tool_call record follows the result.
+            try:
+                intent = self._event(tool, args, verdict, None)
+                self.audit.append({**intent, "type": "tool_intent", "phase": "pre"})
+            except Exception as exc:
+                print(f"aml gateway: audit append failed: {exc!r}", file=sys.stderr)
+                return _text_result(
+                    "audit log unavailable; the write was not performed by the gateway"
+                )
         try:
             result = await route.client.call_tool(tool, args)
         except Exception as exc:
             result = _text_result(f"upstream error: {type(exc).__name__}")
-        result, dropped = self.filter_result(tool, result, verdict.get("case_accounts") or ())
+        p = verdict.get("principal")
+        result, dropped = self.filter_result(
+            tool, result, verdict.get("case_accounts") or (), getattr(p, "case_id", None)
+        )
         try:
             event = self._event(tool, args, verdict, self._result_payload(result), dropped)
             self.audit.append(event)
@@ -620,14 +785,22 @@ def read_case_accounts(path: Path | None) -> list[str] | None:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
+def _private_key_bytes(path: Path) -> bytes:
+    """A key file's stripped bytes; refused if it is group- or world-readable or empty."""
+    if path.stat().st_mode & 0o077:
+        raise SystemExit(f"{path} must be private (chmod 600)")
+    key = path.read_bytes().strip()
+    if not key:
+        raise SystemExit(f"{path} is empty")
+    return key
+
+
 def read_digest_key(ns: argparse.Namespace, key_dir: Path | None = None) -> bytes:
-    """``--digest-key-file``, else ``$AML_AUDIT_DIGEST_KEY``, else ``<key_dir>/audit_digest.key``
-    (created with mode 0600 on first use). Digests are therefore always keyed."""
+    """``--digest-key-file`` (refused unless private), else ``$AML_AUDIT_DIGEST_KEY``, else
+    ``<key_dir>/audit_digest.key`` (created with mode 0600 on first use). Digests are therefore
+    always keyed."""
     if ns.digest_key_file:
-        key = ns.digest_key_file.read_bytes().strip()
-        if not key:
-            raise SystemExit(f"{ns.digest_key_file} is empty")
-        return key
+        return _private_key_bytes(ns.digest_key_file)
     env = os.environ.get(DIGEST_KEY_ENV, "")
     if env:
         return env.encode("utf-8")
@@ -657,6 +830,7 @@ def main(
     """CLI entry point. ``verify``/``inspect``/``audit`` default to core.identity / core.audit."""
     import anyio
 
+    os.umask(0o077)  # audit logs and anything the upstreams write stay private
     ns = parse_args(argv)
     token = read_token(ns)
     if verify is None:

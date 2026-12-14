@@ -16,7 +16,8 @@ Dependencies added (`uv add`): `biscuit-python>=0.4.0` (wheel for macOS arm64 + 
 ## identity.py
 
 **What it does.** A case token is a [Biscuit](https://www.biscuitsec.org) signed with the root
-Ed25519 key in `data/keys/root.key` (gitignored, mode 0600). The first block (the authority block)
+Ed25519 key in `data/keys/root.key` (gitignored, mode 0600; an existing `root.key` or agent key
+that is group- or world-readable is refused with `KeyFileError`). The first block (the authority block)
 holds the case id, the first holder, the allowed tools, the allowed accounts (or none, meaning any
 account in the case), the expiry and a read-only flag, plus Datalog checks that enforce each one.
 
@@ -150,8 +151,14 @@ can read it.
   one is needed.
 - **Editing the audit trail.** Edits, deletions, reordering and insertions are detected; truncation
   is detected against a stored head. Someone with write access can still rewrite the *whole* chain
-  from the start. Anchoring the head elsewhere (a second file, a git commit, a printout in the demo)
-  is the defence.
+  from the start. Anchoring the head elsewhere is the defence. The orchestrator appends each case's
+  head to `<cases_root>/audit_heads.jsonl` (outside the case directory, 0600, each entry HMAC'd
+  with the audit digest key) and checks the log against every anchored head at the end of the run
+  (`orchestrator.verify_audit_anchor`, `report.json.audit.anchor`). The chain hash itself stays
+  unkeyed, and one digest key serves every case (per-case keys are not done).
+- **Unaudited writes.** The gateway appends a `tool_intent` record before it forwards any write
+  (`save_draft`, `memory_write`), and does not perform the write if that append fails. Readers
+  that count tool calls use `type == "tool_call"` only.
 - **Forged or changed role.** The role is a signed fact: the root's is signed by the root key and
   each hop's by its delegator. A holder can neither change its own role nor give itself one.
   An unsigned or unattributed role is ignored, which means deny by default.

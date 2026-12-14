@@ -227,6 +227,7 @@ def open_store(case: Case, tx: Path | None, memos: Path | None, memory: str, thr
 
 
 def main(argv: list[str] | None = None) -> None:
+    os.umask(0o077)  # drafts are private (docs/security-review.md, finding 10)
     args = parse_args(argv)
     case = load_case_dir(args.case_dir)
     (args.case_dir / LEDGER_DIR).mkdir(parents=True, exist_ok=True)

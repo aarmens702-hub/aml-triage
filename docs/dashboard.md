@@ -218,9 +218,10 @@ lists recorded runs before the fixture.
   refuses to write it if any of these keys appear: `is_laundering`, `label(s)`, `ground_truth`,
   `true_typology`, `edge_id`, `alert_id`, `from_id`, `to_id`, `pattern_id`. `edge_id` and
   `alert_id` are dropped because the row order in HI-Small leaks labels
-  (`docs/agent-harness.md`). `--tx` refuses a parquet file with label columns. The orchestrator's
-  case ids embed the `alert_id` (`case-<alert_id>-<stamp>-<hex>`), so the exporter swaps it for
-  `tx<alert tx_id>` and then refuses any bundle with the `alert_id` in a string.
+  (`docs/agent-harness.md`). `--tx` refuses a parquet file with label columns. Case ids from before
+  2026-12-14 embed the `alert_id` (`case-<alert_id>-<stamp>-<hex>`), so the exporter swaps it
+  for `tx<alert tx_id>`. Newer case ids are opaque (`case-<stamp>-<hex>`) and are kept as they
+  are. Either way the exporter refuses any bundle with the `alert_id` in a string.
 - **No raw PII beyond the opaque ids.** Accounts appear only as the `<bank>:<account>` strings
   the agents saw. Free-text tool arguments (such as a web-search query) are never copied, and
   server paths (the ledger's start line, `case.json tx_view`, `report.json audit.path`) are

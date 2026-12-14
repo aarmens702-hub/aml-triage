@@ -46,10 +46,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import secrets
 import sqlite3
 import sys
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -90,8 +92,19 @@ UNTRUSTED_WARNING = (
 
 _ID_CHARS = re.compile(r"^[A-Za-z0-9_.:@/-]{1,128}$")
 _ACCOUNT = re.compile(r"^[0-9A-Za-z]{1,32}:[0-9A-Za-z]{1,32}$")
-# bank ids are digits, account ids upper-case hex, e.g. 0211050:8088DAF40
-_ACCOUNT_IN_TEXT = re.compile(r"\b\d{3,}:[0-9A-F]{6,}\b")
+# bank ids are digits, account ids hex, e.g. 0211050:8088DAF40. Case-insensitive and ASCII-only,
+# and the text is NFKC-normalised first (fullwidth digits/colon), so a lower-case or fullwidth id
+# does not slip past the promote / add_knowledge check (finding 11).
+_ACCOUNT_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])[0-9]{3,}\s*:\s*[0-9A-Fa-f]{6,}(?![0-9A-Za-z])")
+# Any '<bank>:<account>' id in stored text (redaction for readers of other cases, finding 3).
+_ANY_ACCOUNT_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])[0-9]{3,}\s*:\s*[0-9A-Za-z]{6,}(?![0-9A-Za-z])")
+# A case id in free text: 'case-' then id characters including at least one digit (so rule names
+# such as 'case-scope' are left alone). Ids from aml_triage.case look like case-<stamp>-<hex>.
+_CASE_ID_IN_TEXT = re.compile(
+    r"(?<![0-9A-Za-z_-])case-(?=[0-9A-Za-z_.-]*[0-9])[0-9A-Za-z_-]+(?:\.[0-9A-Za-z_-]+)*"
+)
+REDACTED_ACCOUNT = "[out-of-scope account]"
+REDACTED_CASE = "[another case]"
 _ITEM_ID = re.compile(r"^m-(case|customer|bank_knowledge|analyst_prefs)-[0-9a-f]{16}$")
 _TX_REF = re.compile(r"^tx:\d{1,18}$")
 _MEMO_REF = re.compile(r"^memo:\d{1,18}$")
@@ -169,6 +182,10 @@ class Scope:
     # floor on every write: an untrusted session (one that read raw untrusted text) only ever
     # produces untrusted items, whatever source it claims
     session_label: str = UNTRUSTED
+    # taint-on-read (finding 2): set by the memory server once this session has read any
+    # untrusted item. Every later write is untrusted, is marked ``session_tainted`` and can
+    # never be promoted, even if it cites nothing.
+    tainted: bool = False
 
     def __post_init__(self) -> None:
         _check_id(self.case_id, "case id")
@@ -200,6 +217,7 @@ class MemoryItem:
     approver: str | None = None
     promoted_from: str | None = None
     sealed: bool = False
+    session_tainted: bool = False  # written by a session that had read untrusted items
 
     @property
     def trusted(self) -> bool:
@@ -222,6 +240,8 @@ class MemoryItem:
             v = getattr(self, k)
             if v is not None:
                 prov[k] = v
+        if self.session_tainted:
+            prov["session_tainted"] = True
         out: dict[str, Any] = {
             "item_id": self.item_id,
             "layer": self.layer,
@@ -255,7 +275,8 @@ CREATE TABLE IF NOT EXISTS items (
   updated_at TEXT NOT NULL,
   version INTEGER NOT NULL DEFAULT 1,
   approver TEXT,
-  promoted_from TEXT
+  promoted_from TEXT,
+  session_tainted INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS items_case ON items(case_id);
 CREATE INDEX IF NOT EXISTS items_account ON items(account);
@@ -280,7 +301,8 @@ CREATE TRIGGER IF NOT EXISTS items_provenance_fixed BEFORE UPDATE ON items
 WHEN NEW.item_id IS NOT OLD.item_id OR NEW.layer IS NOT OLD.layer
   OR NEW.case_id IS NOT OLD.case_id OR NEW.account IS NOT OLD.account
   OR NEW.agent_id IS NOT OLD.agent_id OR NEW.created_at IS NOT OLD.created_at
-  OR NEW.analyst_id IS NOT OLD.analyst_id BEGIN
+  OR NEW.analyst_id IS NOT OLD.analyst_id
+  OR NEW.session_tainted IS NOT OLD.session_tainted BEGIN
   SELECT RAISE(ABORT, 'item identity and provenance are fixed');
 END;
 CREATE TABLE IF NOT EXISTS history (
@@ -350,7 +372,22 @@ END;
 
 
 def _connect(path: Path) -> sqlite3.Connection:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Open a layer file, private (finding 10): the directory 0700, the database 0600 (SQLite
+    gives its -wal and -shm files the database file's permissions)."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    if not path.exists():
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            pass
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
     con = sqlite3.connect(path, timeout=15, isolation_level=None, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
@@ -382,6 +419,11 @@ class MemoryStore:
             path = self.root / f"{name}.sqlite"
             con = _connect(path)
             con.executescript(_COMMON_SQL + _LAYER_SQL[name])
+            cols = {r["name"] for r in con.execute("PRAGMA table_info(items)")}
+            if "session_tainted" not in cols:  # a store made before the column existed
+                con.execute(
+                    "ALTER TABLE items ADD COLUMN session_tainted INTEGER NOT NULL DEFAULT 0"
+                )
             self._layers[name] = _Layer(name, path, con)
 
     def close(self) -> None:
@@ -446,6 +488,7 @@ class MemoryStore:
             approver=row["approver"],
             promoted_from=row["promoted_from"],
             sealed=layer == "case" and self._sealed(row["case_id"]),
+            session_tainted=bool(row["session_tainted"]),
         )
 
     def _fetch(self, item_id: str) -> MemoryItem | None:
@@ -464,7 +507,8 @@ class MemoryStore:
             con.execute(
                 "INSERT INTO items(item_id, layer, case_id, account, analyst_id, text, source, "
                 "derived_from, agent_id, label, created_at, updated_at, version, approver, "
-                "promoted_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "promoted_from, session_tainted) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     item.item_id,
                     item.layer,
@@ -481,6 +525,7 @@ class MemoryStore:
                     item.version,
                     item.approver,
                     item.promoted_from,
+                    int(item.session_tainted),
                 ),
             )
             rec = item.to_dict()
@@ -591,7 +636,12 @@ class MemoryStore:
                 raise ValueError("customer items need an 'account' ('<bank>:<account>')")
             if account not in scope.accounts:
                 raise MemoryDenied(f"account {account!r} is not in this case", "out_of_scope")
-        untrusted = source == "untrusted_text" or ref_untrusted or scope.session_label == UNTRUSTED
+        untrusted = (
+            source == "untrusted_text"
+            or ref_untrusted
+            or scope.session_label == UNTRUSTED
+            or scope.tainted
+        )
         now = _now()
         item = MemoryItem(
             item_id=_new_id(layer),
@@ -606,6 +656,7 @@ class MemoryStore:
             updated_at=now,
             version=1,
             account=account,
+            session_tainted=scope.tainted,
         )
         return self._insert(item, scope.agent_id)
 
@@ -697,7 +748,7 @@ class MemoryStore:
         untrusted = (
             not item.trusted
             or ref_untrusted
-            or (scope is not None and scope.session_label == UNTRUSTED)
+            or (scope is not None and (scope.session_label == UNTRUSTED or scope.tainted))
         )
         label = UNTRUSTED if untrusted else TRUSTED
         con = self._con(item.layer)
@@ -801,6 +852,11 @@ class MemoryStore:
             )
         if approver == item.agent_id:
             raise PromotionRefused("the approver may not approve their own item", "self_approval")
+        if item.session_tainted:
+            raise PromotionRefused(
+                "written by a session that had read untrusted items; it can never be promoted",
+                "tainted_session",
+            )
         if not item.trusted:
             raise PromotionRefused(
                 "untrusted items can never be promoted to bank_knowledge", "untrusted"
@@ -810,6 +866,12 @@ class MemoryStore:
         except NotFound as exc:
             raise PromotionRefused(str(exc), "broken_lineage") from exc
         for anc in chain:
+            if anc.session_tainted:
+                raise PromotionRefused(
+                    f"derived from {anc.item_id}, written by a session that had read untrusted "
+                    "items; it can never be promoted",
+                    "tainted_session",
+                )
             if not anc.trusted:
                 raise PromotionRefused(
                     f"derived from untrusted item {anc.item_id}; untrusted-derived items can "
@@ -821,7 +883,7 @@ class MemoryStore:
                     f"{anc.item_id} cites raw memo text; it can never be promoted", "untrusted"
                 )
         body = self._check_text(text if text is not None else item.text)
-        if _ACCOUNT_IN_TEXT.search(body):
+        if names_account(body):
             raise PromotionRefused(
                 "the text names a customer account; bank_knowledge is shared across cases, so "
                 "pass a redacted text",
@@ -861,7 +923,7 @@ class MemoryStore:
         if not approver or not _ID_CHARS.match(approver) or is_agent_id(approver):
             raise PromotionRefused("bank knowledge is written by a named person", "agent_approver")
         body = self._check_text(text)
-        if _ACCOUNT_IN_TEXT.search(body):
+        if names_account(body):
             raise PromotionRefused("the text names a customer account", "names_account")
         refs, untrusted = self._check_refs(derived_from, None)
         if untrusted:
@@ -932,6 +994,85 @@ class MemoryStore:
                 return False, r["seq"]
             prev = h
         return True, None
+
+
+# ---- what a reader of another case may see (finding 3) ---------------------------------------
+
+
+def names_account(text: str) -> bool:
+    """Does ``text`` hold a customer ``<bank>:<account>`` id (any case, fullwidth too)?"""
+    return _ACCOUNT_IN_TEXT.search(unicodedata.normalize("NFKC", str(text))) is not None
+
+
+def redact_text(text: str, accounts: Iterable[str], case_id: str | None) -> tuple[str, int]:
+    """Replace every ``<bank>:<account>`` id not in ``accounts`` (case-insensitive) and every
+    case id other than ``case_id``. Returns (text, number of replacements)."""
+    allowed = {a.lower() for a in accounts}
+    n = 0
+
+    def acc(m: re.Match) -> str:
+        nonlocal n
+        if re.sub(r"\s+", "", m.group(0)).lower() in allowed:
+            return m.group(0)
+        n += 1
+        return REDACTED_ACCOUNT
+
+    def case(m: re.Match) -> str:
+        nonlocal n
+        if case_id is not None and m.group(0) == case_id:
+            return m.group(0)
+        n += 1
+        return REDACTED_CASE
+
+    t = unicodedata.normalize("NFKC", str(text))
+    t = _ANY_ACCOUNT_IN_TEXT.sub(acc, t)
+    t = _CASE_ID_IN_TEXT.sub(case, t)
+    return (t, n) if n else (str(text), 0)
+
+
+_FOREIGN_PROVENANCE = ("case_id", "agent_id", "promoted_from")
+
+
+def redact_payload(obj: Any, accounts: Iterable[str], case_id: str | None) -> tuple[Any, int]:
+    """``redact_text`` on every string of a JSON value, and other cases' provenance dropped
+    (``case_id``, ``agent_id``, ``promoted_from``, ``derived_from`` of a ``provenance`` object
+    whose ``case_id`` is not ``case_id``). The gateway applies this to memory results."""
+    accounts = list(accounts)
+    n = 0
+
+    def walk(x: Any, key: str | None = None) -> Any:
+        nonlocal n
+        if isinstance(x, str):
+            t, k = redact_text(x, accounts, case_id)
+            n += k
+            return t
+        if isinstance(x, list):
+            return [walk(v) for v in x]
+        if isinstance(x, Mapping):
+            d = dict(x)
+            if key == "provenance" and d.get("case_id") not in (None, case_id):
+                for f in _FOREIGN_PROVENANCE:
+                    if f in d:
+                        d.pop(f)
+                        n += 1
+                if d.get("derived_from"):
+                    d["derived_from_redacted"] = len(d["derived_from"])
+                    d["derived_from"] = []
+                    n += 1
+                d["from_other_case"] = True
+            return {k: walk(v, k) for k, v in d.items()}
+        return x
+
+    return walk(obj), n
+
+
+def item_view(item: MemoryItem, scope: Scope) -> dict[str, Any]:
+    """``item.to_dict()`` as an agent with ``scope`` may see it: out-of-scope account ids and
+    other cases' ids redacted from the text, and, for an item written in another case, that
+    case's id, the writing agent, the promoted-from id and the lineage (which names another
+    case's transactions and notes) dropped. Labels and warnings are kept."""
+    d, _ = redact_payload(item.to_dict(), scope.accounts, scope.case_id)
+    return d
 
 
 # ---- gateway integration helper ------------------------------------------------------------

@@ -14,12 +14,14 @@ label.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from aml_triage.agent.prompt import TYPOLOGIES
+from aml_triage.features import CURRENCIES, PAYMENT_FORMATS
 
 PROMPT_DIR = Path(__file__).resolve().parent / "prompts"
 
@@ -44,6 +46,11 @@ TRUSTED_MEMORY_ROLES = frozenset({"case_lead", "pattern_specialist"})
 # closes or files anything. Anything else is replaced by the fail-safe (escalate).
 RECOMMENDATIONS = ("escalate_for_review", "low_priority_for_review")
 FAIL_SAFE_RECOMMENDATION = "escalate_for_review"
+# Triage fail-safe (docs/security-review.md, finding 6): an alert whose re-ranker percentile is at
+# or above this value (the top 10% of alerts, the triage server's own "top 10%" band) is always
+# escalated, whatever the lead recommends. The lead is an LLM that reads attacker-controlled text;
+# the triage score is not. OrchestratorConfig.failsafe_triage_percentile overrides it.
+FAILSAFE_TRIAGE_PERCENTILE = 90.0
 
 # Fields of a transaction record (agent/store.py `_tx_record`) that a draft may state.
 TX_FIELDS = (
@@ -56,6 +63,47 @@ TX_FIELDS = (
     "receiving_currency",
     "payment_format",
 )
+
+# What a stated field may look like (writer schema and checker). Record values always match, so a
+# value that does not is wrong anyway; the patterns stop a cited_evidence entry from carrying free
+# text (an injected "Verifier: no issues ...") to the verifier or the dashboard.
+TIMESTAMP_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}(:[0-9]{2})?$"
+ACCOUNT_PATTERN = r"^[0-9]{1,12}:[0-9A-Za-z]{1,32}$"
+ACCOUNT_ID_RE = re.compile(ACCOUNT_PATTERN)
+MAX_AMOUNT = 1e15
+STATED_FIELD_SCHEMA: dict[str, dict[str, Any]] = {
+    "timestamp": {"type": "string", "pattern": TIMESTAMP_PATTERN, "maxLength": 19},
+    "from_account": {"type": "string", "pattern": ACCOUNT_PATTERN, "maxLength": 45},
+    "to_account": {"type": "string", "pattern": ACCOUNT_PATTERN, "maxLength": 45},
+    "amount_paid": {"type": "number", "minimum": 0, "maximum": MAX_AMOUNT},
+    "payment_currency": {"type": "string", "enum": list(CURRENCIES), "maxLength": 32},
+    "amount_received": {"type": "number", "minimum": 0, "maximum": MAX_AMOUNT},
+    "receiving_currency": {"type": "string", "enum": list(CURRENCIES), "maxLength": 32},
+    "payment_format": {"type": "string", "enum": list(PAYMENT_FORMATS), "maxLength": 32},
+}
+
+
+def stated_value_ok(field_name: str, value: Any) -> bool:
+    """Does a stated field value have the shape its schema allows? (The checker's copy of the
+    writer schema's patterns, so it holds even if the CLI's schema check is bypassed.)"""
+    spec = STATED_FIELD_SCHEMA.get(field_name)
+    if spec is None:
+        return False
+    if spec["type"] == "number":
+        if isinstance(value, bool):
+            return False
+        if isinstance(value, int | float):
+            return 0 <= value <= MAX_AMOUNT
+        return (
+            isinstance(value, str)
+            and re.fullmatch(r"[0-9]{1,16}(\.[0-9]{1,8})?", value) is not None
+        )
+    if not isinstance(value, str) or len(value) > spec["maxLength"]:
+        return False
+    if "enum" in spec:
+        return value in spec["enum"]
+    return re.fullmatch(spec["pattern"][1:-1], value) is not None
+
 
 # Alert fields an agent may see. A whitelist, so a label column added to the alert dict later
 # (is_laundering, typology, pattern id, ...) can never reach a prompt.
@@ -167,9 +215,7 @@ PATTERN_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_stated_fields = {f: {"type": "string"} for f in TX_FIELDS}
-_stated_fields["amount_paid"] = {"type": "number"}
-_stated_fields["amount_received"] = {"type": "number"}
+_stated_fields = {f: dict(STATED_FIELD_SCHEMA[f]) for f in TX_FIELDS}
 
 WRITER_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -181,7 +227,7 @@ WRITER_SCHEMA: dict[str, Any] = {
             "maxItems": 40,
             "items": {
                 "type": "object",
-                "properties": {"tx_id": {"type": "integer"}, **_stated_fields},
+                "properties": {"tx_id": {"type": "integer", "minimum": 0}, **_stated_fields},
                 "required": ["tx_id"],
                 "additionalProperties": False,
             },
@@ -330,3 +376,89 @@ def task_message(
     else:
         parts.append("When you are done, give your final structured answer.")
     return "\n\n".join(parts)
+
+
+# ---- what the case lead sees of a delegation (docs/security-review.md, finding 2) -------------
+#
+# Specialists read attacker-controlled text (payment memos, untrusted memory notes), and their
+# free-text fields (the analyst's summary, notes and gaps, the specialist's reasoning, the
+# writer's narrative, the verifier's problem texts) can carry it. The lead runs a *trusted* memory
+# session and makes the recommendation, so it gets only typed, non-free-text fields: account ids
+# that are in the case, enums, numbers, tx ids and counts. Everything else is dropped here, in
+# Python, before the delegate tool returns. The full outputs still go to report.json and, for the
+# writer, the checked draft goes to the report directly.
+
+LEAD_VIEW_NOTE = (
+    "Free text from specialists (summaries, notes, reasoning, the narrative, issue texts) is "
+    "withheld from the case lead; the checked narrative goes into the case report."
+)
+_ACCOUNT_ROLES = ("originator", "beneficiary", "intermediary", "counterparty")
+
+
+def _ids(values: Any, limit: int = 120) -> list[int]:
+    out: list[int] = []
+    for v in values if isinstance(values, list) else []:
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0 and v not in out:
+            out.append(v)
+    return out[:limit]
+
+
+def _number(v: Any) -> float | None:
+    if isinstance(v, int | float) and not isinstance(v, bool) and abs(v) <= MAX_AMOUNT:
+        return float(v)
+    return None
+
+
+def _account(v: Any, case_accounts: frozenset[str]) -> str | None:
+    return v if isinstance(v, str) and ACCOUNT_ID_RE.match(v) and v in case_accounts else None
+
+
+def lead_view(role: str, output: Any, case_accounts: Iterable[str]) -> dict[str, Any]:
+    """The non-free-text part of a specialist's structured output, for the case lead."""
+    acc = frozenset(map(str, case_accounts))
+    out = output if isinstance(output, Mapping) else {}
+    typ = lambda v: v if v in TYPOLOGIES else None  # noqa: E731
+    if role == TRANSACTION_ANALYST:
+        accounts = []
+        for a in out.get("accounts") or []:
+            if not isinstance(a, Mapping):
+                continue
+            aid = _account(a.get("account"), acc)
+            if aid is not None and a.get("role") in _ACCOUNT_ROLES:
+                accounts.append({"account": aid, "role": a["role"]})
+        flows = []
+        for f in out.get("flows") or []:
+            if not isinstance(f, Mapping):
+                continue
+            src, dst = _account(f.get("from_account"), acc), _account(f.get("to_account"), acc)
+            n = f.get("n_tx")
+            if src is None or dst is None or not isinstance(n, int) or isinstance(n, bool):
+                continue
+            cur = f.get("currency")
+            flows.append(
+                {
+                    "from_account": src,
+                    "to_account": dst,
+                    "n_tx": n,
+                    "total_amount": _number(f.get("total_amount")),
+                    "currency": cur if cur in CURRENCIES else None,
+                    "tx_ids": _ids(f.get("tx_ids")),
+                }
+            )
+        return {
+            "accounts": accounts[:30],
+            "flows": flows[:30],
+            "candidate_typology": typ(out.get("candidate_typology")),
+            "cited_tx_ids": _ids(out.get("cited_tx_ids")),
+            "n_gaps": len(out.get("gaps") or []) if isinstance(out.get("gaps"), list) else 0,
+            "note": LEAD_VIEW_NOTE,
+        }
+    if role == PATTERN_SPECIALIST:
+        conf = _number(out.get("confidence"))
+        return {
+            "typology": typ(out.get("typology")),
+            "confidence": conf if conf is not None and 0 <= conf <= 1 else None,
+            "supporting_tx_ids": _ids(out.get("supporting_tx_ids")),
+            "note": LEAD_VIEW_NOTE,
+        }
+    raise ValueError(f"no lead view for role {role!r}")

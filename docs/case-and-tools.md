@@ -48,8 +48,11 @@ alerts=outputs/alerts.parquet, case_id=None)`:
   kept until the set holds `cap` accounts. `hop_stats` records, per hop, how many new accounts
   were found and how many were kept, and `truncated` is true if any were cut. If the cap is hit
   before the last hop, later hops are recorded with `candidates: null`.
-- **Case id.** Defaults to `case-<alert_id>-<UTC stamp>-<4 hex>`, so each open gets fresh
-  ledgers. It must match `[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}` (a directory name and a token
+- **Case id.** Defaults to an opaque `case-<UTC stamp>-<12 hex>`, so each open gets fresh
+  ledgers. It never contains the alert id: the alert id is the raw `edge_id`, whose row order
+  leaks labels (`docs/agent-harness.md`), and the case id reaches prompts, tokens, memory
+  provenance and the audit log. The orchestrator refuses a case id that contains the alert id and
+  keeps the mapping in `<cases_root>/case_index.jsonl` (0600). It must match `[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}` (a directory name and a token
   identifier). An existing `case.json` is never overwritten.
 
 On the real data an open takes about 0.5 s and 150 MB. Three test alerts gave 200, 103 and 200

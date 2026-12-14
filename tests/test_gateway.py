@@ -257,7 +257,10 @@ def test_forbidden_tools_are_denied_and_never_forwarded(make_gw, authority, ext)
     assert r["tx"].is_error and "default-deny" in text(r["tx"])  # case lead: no raw tx
     assert not r["draft"].is_error
     assert ext.names() == ["save_draft"]
-    ev = events(make_gw.log)
+    allev = events(make_gw.log)
+    # the write is audited as an intent before it runs (security review, finding 7)
+    assert [e["type"] for e in allev][-2:] == ["tool_intent", "tool_call"]
+    ev = [e for e in allev if e["type"] == "tool_call"]
     assert [e["decision"] for e in ev] == ["deny"] * 4 + ["allow"]
     assert all(e["result_digest"] is None for e in ev[:4])
 
@@ -742,6 +745,10 @@ def test_cli_digest_key_defaults_to_a_private_key_file(tmp_path, monkeypatch):
     ns = gw_mod.parse_args(
         ["--audit", "a", "--agent-id", "x", "--digest-key-file", str(f), "--", "s"]
     )
+    os.chmod(f, 0o644)
+    with pytest.raises(SystemExit):  # a group/world-readable key file is refused
+        gw_mod.read_digest_key(ns)
+    os.chmod(f, 0o600)
     assert gw_mod.read_digest_key(ns) == b"from-file"
 
 
@@ -928,7 +935,7 @@ def test_memory_tools_resolve_per_layer(tmp_path, authority, accounts):
 
         res = run(gw_for("verifier"), verifier)  # independent verifier: no case notes
         assert res.is_error and "default-deny" in text(res)
-        ev = events(log)
+        ev = [e for e in events(log) if e["type"] == "tool_call"]
         assert [e["decision"] for e in ev] == ["allow", "deny", "deny", "allow", "deny", "deny"]
         assert audit_mod.verify(log).ok
     finally:

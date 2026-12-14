@@ -173,14 +173,25 @@ def _write_secret(path: Path, text: str) -> None:
         os.fsync(f.fileno())
 
 
+class KeyFileError(Exception):
+    """A private key file is readable by group or others (docs/security-review.md, finding 11)."""
+
+
+def _read_private_key(path: Path) -> ba.KeyPair:
+    """Load a private key file, refusing one that group or others can read."""
+    if path.stat().st_mode & 0o077:
+        raise KeyFileError(f"{path} must be private (chmod 600)")
+    return ba.KeyPair.from_private_key(ba.PrivateKey(path.read_text().strip()))
+
+
 def _load_or_create_keypair(path: Path) -> ba.KeyPair:
     if path.exists():
-        return ba.KeyPair.from_private_key(ba.PrivateKey(path.read_text().strip()))
+        return _read_private_key(path)
     kp = ba.KeyPair()
     try:
         _write_secret(path, str(kp.private_key))
     except FileExistsError:  # another process created it first
-        return ba.KeyPair.from_private_key(ba.PrivateKey(path.read_text().strip()))
+        return _read_private_key(path)
     return kp
 
 
@@ -289,7 +300,7 @@ class Authority:
         agents_dir = self.key_dir / "agents"
         if agents_dir.is_dir():
             for f in sorted(agents_dir.glob("*.key")):
-                kp = ba.KeyPair.from_private_key(ba.PrivateKey(f.read_text().strip()))
+                kp = _read_private_key(f)
                 agent_id = unquote(f.stem)
                 self._agent_keys[agent_id] = AgentKey(agent_id, kp)
                 self._agent_pubs[agent_id] = str(kp.public_key)
