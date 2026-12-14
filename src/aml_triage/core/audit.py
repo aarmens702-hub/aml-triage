@@ -20,7 +20,9 @@ Gateway tool-call events (store digests, never raw arguments or results, which m
      "policy_reasons": [str, ...], "result_digest": "sha256:<hex>" | null}
 
 `tool_call_event` builds and checks one. Plain SHA-256 over a low-entropy value (an account id)
-can be brute-forced, so `digest(obj, key=...)` uses HMAC-SHA256 when given a key.
+can be brute-forced, so `digest(obj, key=...)` uses HMAC-SHA256 when given a key. The gateway CLI
+always uses a key: `load_or_create_digest_key()` reads `data/keys/audit_digest.key`, creating it
+(32 random bytes, hex, mode 0600) on first use.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -37,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 __all__ = [
+    "DEFAULT_DIGEST_KEY_PATH",
     "GENESIS_HASH",
     "RESERVED_KEYS",
     "AuditError",
@@ -44,12 +48,14 @@ __all__ = [
     "VerifyResult",
     "canonical_json",
     "digest",
+    "load_or_create_digest_key",
     "record_hash",
     "tool_call_event",
     "verify",
 ]
 
 GENESIS_HASH = "0" * 64
+DEFAULT_DIGEST_KEY_PATH = Path(__file__).resolve().parents[3] / "data" / "keys" / "audit_digest.key"
 RESERVED_KEYS = frozenset({"seq", "ts", "prev_hash", "hash"})
 _TAIL_CHUNK = 64 * 1024
 
@@ -88,6 +94,32 @@ def digest(obj: Any, *, key: bytes | None = None) -> str:
     if key is None:
         return "sha256:" + hashlib.sha256(data).hexdigest()
     return "hmac-sha256:" + hmac.new(key, data, hashlib.sha256).hexdigest()
+
+
+def load_or_create_digest_key(path: Path | str | None = None) -> bytes:
+    """The HMAC key for audit digests at `path` (default `data/keys/audit_digest.key`).
+
+    Created on first use as 64 hex characters (32 random bytes) with mode 0600; the key is the
+    file's stripped bytes, the same as `--digest-key-file` reads. Raises AuditError if the file
+    exists but is empty or readable by group/others."""
+    path = Path(path) if path is not None else DEFAULT_DIGEST_KEY_PATH
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:  # another process created it first
+            pass
+        else:
+            with os.fdopen(fd, "w") as f:
+                f.write(secrets.token_hex(32) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+    if path.stat().st_mode & 0o077:
+        raise AuditError(f"{path} must be private (chmod 600)")
+    key = path.read_bytes().strip()
+    if not key:
+        raise AuditError(f"{path} is empty")
+    return key
 
 
 def tool_call_event(

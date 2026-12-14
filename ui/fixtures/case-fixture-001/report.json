@@ -1,0 +1,130 @@
+{
+  "case_id": "case-fixture-001",
+  "recommendation": "escalate_for_review",
+  "typology": {
+    "name": "scatter-gather",
+    "confidence": 0.82,
+    "named_by": "pattern_specialist"
+  },
+  "citations": [
+    5121702,
+    5121540,
+    5121541,
+    5121548,
+    5120100,
+    5120101,
+    5120102,
+    5120103
+  ],
+  "verification": {
+    "checked_by": "verifier",
+    "citations": [
+      {
+        "tx_id": 5121702,
+        "status": "pass",
+        "fields_checked": [
+          "from",
+          "to",
+          "amount",
+          "time"
+        ]
+      },
+      {
+        "tx_id": 5121540,
+        "status": "pass",
+        "fields_checked": [
+          "from",
+          "to",
+          "amount",
+          "time"
+        ]
+      },
+      {
+        "tx_id": 5121541,
+        "status": "pass",
+        "fields_checked": [
+          "from",
+          "to",
+          "amount",
+          "time"
+        ]
+      },
+      {
+        "tx_id": 5120100,
+        "status": "pass",
+        "fields_checked": [
+          "from",
+          "to",
+          "amount",
+          "time"
+        ]
+      },
+      {
+        "tx_id": 5120101,
+        "status": "pass",
+        "fields_checked": [
+          "from",
+          "to",
+          "amount",
+          "time"
+        ]
+      },
+      {
+        "tx_id": 5120102,
+        "status": "pass",
+        "fields_checked": [
+          "from",
+          "to",
+          "amount",
+          "time"
+        ]
+      },
+      {
+        "tx_id": 5120103,
+        "status": "pass",
+        "fields_checked": [
+          "from",
+          "to",
+          "amount",
+          "time"
+        ]
+      },
+      {
+        "tx_id": 5121548,
+        "status": "fail",
+        "fields_checked": [
+          "from",
+          "to",
+          "amount",
+          "time"
+        ],
+        "mismatches": [
+          {
+            "field": "amount",
+            "cited": "USD 9,850",
+            "record": "USD 9,800"
+          }
+        ]
+      }
+    ],
+    "typology_check": {
+      "name": "scatter-gather",
+      "agrees": true,
+      "blind": true
+    }
+  },
+  "open_issues": [
+    {
+      "id": "OI-1",
+      "severity": "high",
+      "raised_by": "verifier",
+      "text": "Citation [tx:5121548]: the narrative says USD 9,850 but the record says USD 9,800. The writer must correct it before review."
+    },
+    {
+      "id": "OI-2",
+      "severity": "medium",
+      "raised_by": "transaction_analyst",
+      "text": "Counterparty 0099:8104E7A50 is outside the case account set, so its history was not retrieved (case-scope denial). An analyst can widen the scope if it matters."
+    }
+  ]
+}

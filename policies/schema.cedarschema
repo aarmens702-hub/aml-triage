@@ -24,7 +24,8 @@ entity Tool in [ToolGroup] {
   tags: Set<String>,
 };
 
-// The agent making the call. `chain` is the delegation chain of agent ids (orchestrator first).
+// The agent making the call. `role` is the role signed into its capability token ("" if none).
+// `chain` is the delegation chain of agent ids (orchestrator first).
 entity Agent {
   role: String,
   case_id: String,

@@ -1,0 +1,33 @@
+{
+  "case_id": "case-fixture-001",
+  "fixture": true,
+  "note": "SYNTHETIC FIXTURE: hand-made data for the dashboard demo, not a real run.",
+  "created_at": "2026-12-13T15:00:00Z",
+  "alert": {
+    "alert_id": 987654,
+    "tx_id": 5121702,
+    "timestamp": "2022-09-06 16:05:00",
+    "from_account": "0451:80E2A6C70",
+    "to_account": "0070:81F4B0D30",
+    "amount": 9750.0,
+    "currency": "US Dollar",
+    "payment_format": "ACH"
+  },
+  "accounts": [
+    "0118:80A11C2F0",
+    "0213:80B3D4410",
+    "0302:80C77E1A0",
+    "0213:80D0F9B20",
+    "0451:80E2A6C70",
+    "0070:81F4B0D30"
+  ],
+  "triage": {
+    "detector_score": 0.913,
+    "reranker_score": 0.968,
+    "percentile": 99.2,
+    "rank": 14,
+    "of": 1830,
+    "detector": "XGBoost detector",
+    "reranker": "XGBoost re-ranker"
+  }
+}

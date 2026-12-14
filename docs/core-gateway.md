@@ -13,7 +13,8 @@ forwards the call to the real tool server. The model never sees a token and cann
 | `tests/test_policy.py`, `tests/test_gateway.py` | Allow/deny matrix per policy; gateway end to end over stdio. |
 
 Uses `core/identity.py` (Biscuit tokens) and `core/audit.py` (hash-chained log); see
-`docs/core-identity-audit.md`. Dependency added: `cedarpy>=4.12.2` (`uv add cedarpy`).
+`docs/core-identity-audit.md`. Cases, the evidence and triage servers, and the exact launch line
+for one gateway with several upstreams are in `docs/case-and-tools.md`. Dependency added: `cedarpy>=4.12.2` (`uv add cedarpy`).
 
 ## How it maps to AgentCore
 
@@ -62,25 +63,52 @@ treated as the writer.
    Any exception denies the call (reason `identity:<code>`, e.g. `identity:expired`).
 2. **Context.**
    - `case_accounts`: the case's account set. This is the token's `accounts`, intersected with
-     `--case-accounts` when given. A token with `accounts=None` ("any account in the case") needs
+     `--case-accounts` when given (a `case.json` from `open_case`, a JSON list, or one id per
+     line). A token with `accounts=None` ("any account in the case") needs
      `--case-accounts`. With neither, the set is empty and no call that names an account passes.
    - `accounts`: the accounts the call names, from the tool catalog's `account_args`.
    - `args_contain_pii`: the detector fired on any argument key or value. It looks for
      `<bank>:<account>` ids, 9+ digit runs or digit groups like `4111 1111 1111 1111`, emails
      and IBANs. It errs on the side of firing, since a false positive only blocks an external
      tool.
+   The tool's `ToolSpec` comes from the catalog. Memory tools are the exception: their spec is
+   resolved per call from the `layer` argument (`core.memory.memory_tool_spec`).
 3. **Policy.** `policy.evaluate(principal, action, resource, context)` returns
    `Decision(allow, reasons)`. The reasons are the `@id`s of the policies that decided it, or
    `default-deny` when no permit matched.
-4. **Audit.** One event goes to `audit.AuditLog`:
-   `{"type": "tool_call", case_id, agent_id, chain, tool, args_digest, decision, policy_reasons,
-   result_digest}`. It is built with `audit.tool_call_event`, which uses HMAC-SHA256 when a
-   digest key is set (`--digest-key-file` or `AML_AUDIT_DIGEST_KEY`) and plain SHA-256
-   otherwise. `result_digest` is null for a denied call. For a token that fails verification,
+4. **Filter.** An allowed call's result is filtered to the case before the model sees it. This
+   applies to tools whose `ToolSpec.filter_results` is set: `list_transactions`,
+   `counterparties`, `get_transaction`, `list_evidence` and `get_evidence`.
+   - A transaction record is kept only if both of its accounts are in the case.
+   - A counterparty is kept only if its account is in the case. So is an entry in an `accounts`
+     list.
+   - Lists get `returned` updated and a `withheld_out_of_case` count. They also get
+     `next_before_tx_id`, the smallest `tx_id` of the upstream page, so `before_tx_id` paging
+     still works when a whole page was withheld.
+   - An out-of-case `get_transaction` / `get_evidence` record becomes `found: false,
+     transaction: null`, with nothing added. Its text and `_meta` are byte-identical to the
+     answer for an unknown id, which a test checks. So the model cannot tell "outside the case"
+     from "does not exist".
+   - The filtered result is re-serialised the way `MCPServer` serialises a dict. A filterable
+     result that is not a JSON object is withheld (fail closed).
+   - `account_summary` returns aggregates, not records, and is not filtered. The counts
+     `total_matching` and `total_counterparties` still count out-of-case rows.
+5. **Audit.** One event goes to `audit.AuditLog`:
+   `{"type": "tool_call", case_id, agent_id, role, chain, tool, args_digest, decision,
+   policy_reasons, result_digest, filtered_out}`.
+   - It is built with `audit.tool_call_event`, using HMAC-SHA256 with the gateway's digest key.
+     The CLI always has a key: `--digest-key-file`, else `AML_AUDIT_DIGEST_KEY`, else
+     `<key-dir>/audit_digest.key`. That file is `data/keys/audit_digest.key` by default and is
+     created on first use (32 random bytes as hex, mode 0600, refused if group- or
+     world-readable). Back it up with the identity keys: without it, digests cannot be
+     recomputed to match a known value.
+   - `result_digest` is the digest of the result the model saw (after filtering), and null for
+     a denied call.
+   - `filtered_out` is the number of records dropped (0 when none), and null for a denied call. For a token that fails verification,
    `agent_id` and `case_id` come from `Authority.inspect`, which checks the signature but not
    expiry or scope, so a forged token is logged with nulls.
-5. **Forward or deny.** An allowed call goes to the upstream that offers the tool, and its result
-   comes back unchanged. If the audit append fails, the result is withheld. A denied call returns
+6. **Forward or deny.** An allowed call goes to the upstream that offers the tool, and its
+   result comes back, filtered as above. If the audit append fails, the result is withheld. A denied call returns
    `isError: true` with text like this:
 
    > DENIED by the policy gateway: 'close_alert' was not run. Rule(s): draft-only. Why: agents only
@@ -101,30 +129,52 @@ PII. A hidden tool that gets called anyway is still checked, denied and audited.
 | `read-only-token` | `read-only.cedar` | An agent with a read-only token may only call `read` tools. |
 | `role-transaction-analyst` | `roles.cedar` | Transaction analyst: may read the four transaction tools. |
 | `role-pattern-specialist` | `roles.cedar` | Pattern specialist: may read the evidence ledger. |
-| `role-writer` | `roles.cedar` | Report writer: may read the evidence ledger only. |
+| `role-report-writer` | `roles.cedar` | Report writer: may read the evidence ledger only. |
 | `role-verifier` | `roles.cedar` | Verifier: may read evidence and transactions, to check citations field by field. |
 | `role-case-lead-read` / `-draft` | `roles.cedar` | Case lead: may read triage scores and evidence, and save the case draft. It never reads raw transactions. |
-| `role-screening-agent` | `roles.cedar` | Demo screening agent: sanctions lookups. |
-| `role-news-agent` | `roles.cedar` | Demo news agent: outside research (`no-pii-to-external` still applies). |
+| `role-screening-agent` | `roles.cedar` | Demo screening agent: sanctions lookups with `web_search`. |
+| `role-news-agent` | `roles.cedar` | Demo news agent: `web_search`, `news_fetch` (`no-pii-to-external` still applies). |
+| `memory-*` | `memory.cedar` | Memory layer rules (Phase 3, `docs/core-memory.md`). |
 | (default deny) | `default-deny.cedar` | No policy, just a comment: Cedar denies anything no permit matches. Reported as `default-deny`. |
 
-**Roles.** `identity.Principal` has no `role` field, so the role is `principal.role` if a future
-Principal adds one, and otherwise the `agent_id` up to the first `:`, `/`, `@` or `#`. For
-example, `transaction_analyst:case-7` gives `transaction_analyst`. Name agents with that
-convention, or they fall through to default deny.
+**Roles.** The role is `principal.role`, the role signed into the agent's capability token (see
+`docs/core-identity-audit.md`). The root role is set at mint time. At each hand-off the
+delegator names the child's role and signs it, and an agent can never change its own role. The
+agent id is never used to guess a role. A token with no trusted role gets role `""`, which no
+permit matches, so every call is denied by default. The roles are `case_lead`,
+`transaction_analyst`, `pattern_specialist`, `report_writer`, `verifier`, and the demo-only
+`screening_agent` and `news_agent`.
 
 **Tool catalog** (`policy.TOOL_CATALOG`). MCP schemas don't say what a tool does, so the catalog
-maps each tool name to a Cedar action, its tool groups, its tags and the arguments that hold
-account ids. It lists the four transaction tools that exist today, plus the tools later phases
-plan (`list_evidence`, `get_evidence`, `triage_score`, `save_draft`, `close_alert`,
-`file_report`, `send_email`, `notify_customer`, `web_search`, `news_fetch`,
-`sanctions_screen`). A tool missing from the catalog has no group, so Cedar denies it. To add a
-tool, add it to the catalog and, if a new role needs it, add a permit to `roles.cedar`.
+maps each tool name to a Cedar action, its tool groups, its tags, the arguments that hold
+account ids, and whether its results are filtered. It registers exactly the Phase 2 tools:
+
+| Tool | Action | Groups | Tags | Filtered |
+| - | - | - | - | - |
+| `account_summary` | read | transaction | | no (aggregates) |
+| `list_transactions`, `counterparties`, `get_transaction` | read | transaction | | yes |
+| `list_evidence`, `get_evidence` | read | evidence | | yes |
+| `save_draft` | write_draft | drafts | | |
+| `triage_score` | read | triage | | |
+| `web_search` (demo) | read | external_research, screening | external | |
+| `news_fetch` (demo) | read | external_research | external | |
+
+Role to tools: see `docs/case-and-tools.md` (also `policy.ROLE_TOOLS`, which a test checks
+against Cedar).
+
+`policy.GUARDED_TOOLS` is separate and offered by no server. It lists `close_alert`,
+`file_report`, `send_email` and `notify_customer`, so that if an upstream ever offers one of
+them, the named rule (`draft-only`, `no-tipping-off`) denies it with a clear reason. A tool in
+neither list has no group, so Cedar denies it. Memory tools (`memory_search`, `memory_get`,
+`memory_write`) are resolved per call (see "What happens on each call", step 2). `tools/list` shows a memory tool if any
+memory layer is allowed for the role. To add a tool, add it to the catalog and, if a new role
+needs it, add a permit to `roles.cedar`.
 
 ## Running it
 
 One gateway per agent. Everything after `--` is the upstream server command, and `--upstream
-"<cmd>"` adds more upstreams:
+"<cmd>"` adds more upstreams. The exact multi-upstream launch line the orchestrator should use is
+in `docs/case-and-tools.md`. A single-upstream example:
 
 ```bash
 cd aml-triage
@@ -151,8 +201,8 @@ In an agent's `mcp.json`, point the `aml` server at the gateway and put the toke
 Tool names stay the same (`mcp__aml__account_summary`, ...), so the harness's `--allowedTools
 "mcp__aml__*"` still works.
 
-Other flags: `--key-dir` (identity keys, default `data/keys/`), `--allow-unsigned-hops`,
-`--policies` (another policy directory), `--digest-key-file`.
+Other flags: `--key-dir` (identity keys and `audit_digest.key`, default `data/keys/`),
+`--allow-unsigned-hops`, `--policies` (another policy directory), `--digest-key-file`.
 
 Tests: `nice -n 10 uv run pytest tests/test_policy.py tests/test_gateway.py`. The gateway tests
 start the real tool server on the small fixture as a stdio subprocess. Two tests also start the
@@ -161,17 +211,16 @@ them checks that a signed hop passes and an unsigned one is rejected.
 
 ## Open items
 
-- **Results are not filtered.** `get_transaction(tx_id)` names no account, so case scope can't
-  be checked before the call, and its result (and `counterparties` results) can show accounts
-  outside the case. Filtering results, or adding a `tx_id` -> accounts lookup, is a later step.
+- **Aggregates are not filtered.** `account_summary`, `total_matching` and
+  `total_counterparties` describe an in-case account's whole history, including activity with
+  out-of-case accounts. That is the investigator's view of a customer's profile. Only records
+  that name an out-of-case account are withheld.
 - **The PII detector is regex-based.** It doesn't catch names, addresses, or account ids written
   in other formats. That is enough for the demo's synthetic external tools. A real deployment
   would use a proper detector, or an allowlist of query shapes for external tools.
-- **Audit digests use plain SHA-256 unless a key is set.** Account ids have low entropy, so set
-  `AML_AUDIT_DIGEST_KEY` in any real run.
-- **Roles come from the `agent_id` prefix**, because `Principal` has no role. A signed `role`
-  fact in the token would be cleaner; that belongs to `core/identity.py`.
-- **The tool catalog lives in Python.** Planned tools may get other names in Phase 2; update
-  `TOOL_CATALOG` when they exist.
+- **Role names are free strings.** Identity signs whatever role the delegator names. A role
+  cannot widen a hop's tools, because tools still only narrow, but there is no rule such as "an
+  analyst may not delegate the `case_lead` role". Cedar decides by role, so such a hop gets
+  only the tools both the role and the token allow.
 - **The gateway forwards only tools.** Upstream resources and prompts are not proxied; the tool
-  server has none.
+  servers have none.

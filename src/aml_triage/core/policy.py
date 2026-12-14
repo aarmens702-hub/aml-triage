@@ -7,7 +7,8 @@ Python bindings) evaluating the policies in ``policies/*.cedar`` against
 
 Entities built per request:
 
-- ``Agent::"<agent_id>"`` with ``role``, ``case_id``, ``chain`` (agent ids) and ``read_only``;
+- ``Agent::"<agent_id>"`` with ``role`` (the token's signed role, ``""`` if none), ``case_id``,
+  ``chain`` (agent ids) and ``read_only``;
 - ``Tool::"<name>"`` with ``tags``, a child of one ``ToolGroup`` per group in its spec;
 - ``Case::"<case_id>"`` with ``accounts`` (the case's account set);
 - ``Account::"<bank>:<account>"`` for every case account and every account the call names.
@@ -44,6 +45,7 @@ class PrincipalLike(Protocol):
     accounts: Sequence[str] | None
     read_only: bool
     chain: Sequence[Any]
+    role: str | None
 
 
 @dataclass(frozen=True)
@@ -54,52 +56,83 @@ class ToolSpec:
     groups: tuple[str, ...]
     tags: tuple[str, ...] = ()
     account_args: tuple[str, ...] = ()  # argument names whose values are '<bank>:<account>'
+    # The result holds transaction / counterparty records: the gateway drops the ones that name
+    # an account outside the case before the model sees them.
+    filter_results: bool = False
 
     def resource(self, name: str) -> dict[str, Any]:
         return {"id": name, "groups": list(self.groups), "tags": list(self.tags)}
 
 
-# The tool catalog. The four transaction tools exist today (agent/server.py); the others are the
-# tools Phases 2-5 plan, listed so the policies already cover them. A tool missing from the
-# catalog gets no group, so no permit matches it and Cedar denies it.
+# The tool catalog: exactly the tools Phase 2 registers. A tool missing from it gets no group, so
+# no permit matches it and Cedar denies it.
 TOOL_CATALOG: dict[str, ToolSpec] = {
+    # transaction tool server (agent/server.py)
     "account_summary": ToolSpec("read", ("transaction",), account_args=("account",)),
     "list_transactions": ToolSpec(
-        "read", ("transaction",), account_args=("account", "counterparty")
+        "read", ("transaction",), account_args=("account", "counterparty"), filter_results=True
     ),
-    "counterparties": ToolSpec("read", ("transaction",), account_args=("account",)),
-    "get_transaction": ToolSpec("read", ("transaction",)),
-    "list_evidence": ToolSpec("read", ("evidence",)),
-    "get_evidence": ToolSpec("read", ("evidence",)),
-    "triage_score": ToolSpec("read", ("triage",)),
+    "counterparties": ToolSpec(
+        "read", ("transaction",), account_args=("account",), filter_results=True
+    ),
+    "get_transaction": ToolSpec("read", ("transaction",), filter_results=True),
+    # evidence server (agent/evidence_server.py)
+    "list_evidence": ToolSpec("read", ("evidence",), filter_results=True),
+    "get_evidence": ToolSpec("read", ("evidence",), filter_results=True),
     "save_draft": ToolSpec("write_draft", ("drafts",)),
+    # triage server (agent/triage_server.py)
+    "triage_score": ToolSpec("read", ("triage",)),
+    # demo only (synthetic data, never in metrics): outside the bank
+    "web_search": ToolSpec("read", ("external_research", "screening"), ("external",)),
+    "news_fetch": ToolSpec("read", ("external_research",), ("external",)),
+}
+
+# Not registered and offered by no server. If an upstream ever offers a tool with one of these
+# names, it is classified by what it does, so the named forbid rule (draft-only, no-tipping-off)
+# denies it with a clear reason instead of a bare default deny.
+GUARDED_TOOLS: dict[str, ToolSpec] = {
     "close_alert": ToolSpec("close_alert", ("case_actions",)),
     "file_report": ToolSpec("file_report", ("case_actions",)),
     "send_email": ToolSpec("send_external", ("communication",), ("external", "communication")),
     "notify_customer": ToolSpec("send_external", ("communication",), ("external", "communication")),
-    "web_search": ToolSpec("read", ("external_research",), ("external",)),
-    "news_fetch": ToolSpec("read", ("external_research",), ("external",)),
-    "sanctions_screen": ToolSpec("read", ("screening",)),
 }
 UNKNOWN_TOOL = ToolSpec("read", ())
 
-ROLE_SEPARATORS = ":/@#"
+# role -> the tools roles.cedar lets it use (documentation and tests; Cedar is the authority)
+ROLE_TOOLS: dict[str, frozenset[str]] = {
+    "case_lead": frozenset({"triage_score", "list_evidence", "get_evidence", "save_draft"}),
+    "transaction_analyst": frozenset(
+        {"account_summary", "list_transactions", "counterparties", "get_transaction"}
+    ),
+    "pattern_specialist": frozenset({"list_evidence", "get_evidence"}),
+    "report_writer": frozenset({"list_evidence", "get_evidence"}),
+    "verifier": frozenset(
+        {
+            "list_evidence",
+            "get_evidence",
+            "account_summary",
+            "list_transactions",
+            "counterparties",
+            "get_transaction",
+        }
+    ),
+    "screening_agent": frozenset({"web_search"}),
+    "news_agent": frozenset({"web_search", "news_fetch"}),
+}
+ROLES = frozenset(ROLE_TOOLS)
 
 
 def tool_spec(name: str, catalog: Mapping[str, ToolSpec] | None = None) -> ToolSpec:
-    return (TOOL_CATALOG if catalog is None else catalog).get(name, UNKNOWN_TOOL)
+    spec = (TOOL_CATALOG if catalog is None else catalog).get(name)
+    return spec or GUARDED_TOOLS.get(name, UNKNOWN_TOOL)
 
 
 def principal_role(principal: Any) -> str:
-    """The agent's role: ``principal.role`` if the Principal has one, else the ``agent_id`` up
-    to the first ``:``, ``/``, ``@`` or ``#`` (``"transaction_analyst:case-7"`` -> analyst)."""
+    """The agent's role: the signed ``role`` in its token (``identity.Principal.role``). No
+    role means ``""``, which no permit matches, so the call is denied by default. The agent id
+    is never used to guess a role."""
     role = getattr(principal, "role", None)
-    if role:
-        return str(role)
-    agent_id = str(principal.agent_id)
-    for sep in ROLE_SEPARATORS:
-        agent_id = agent_id.split(sep, 1)[0]
-    return agent_id
+    return str(role) if role else ""
 
 
 def _chain_ids(chain: Iterable[Any] | None) -> list[str]:

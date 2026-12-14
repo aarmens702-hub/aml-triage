@@ -214,3 +214,26 @@ def test_multiple_processes_keep_chain_valid(tmp_path):
         assert p.exitcode == 0
     res = verify(path)
     assert res.ok and res.n == 45
+
+
+# ---- default digest key -------------------------------------------------------------------------
+
+
+def test_digest_key_is_created_private_and_reused(tmp_path):
+    from aml_triage.core.audit import AuditError, digest, load_or_create_digest_key
+
+    path = tmp_path / "keys" / "audit_digest.key"
+    k = load_or_create_digest_key(path)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert len(k) == 64 and bytes.fromhex(k.decode())  # 32 random bytes, hex
+    assert load_or_create_digest_key(path) == k
+    assert load_or_create_digest_key(tmp_path / "other.key") != k
+    assert digest({"account": "1:A"}, key=k).startswith("hmac-sha256:")
+    path.chmod(0o644)
+    with pytest.raises(AuditError, match="private"):
+        load_or_create_digest_key(path)
+    empty = tmp_path / "empty.key"
+    empty.write_text("")
+    empty.chmod(0o600)
+    with pytest.raises(AuditError, match="empty"):
+        load_or_create_digest_key(empty)

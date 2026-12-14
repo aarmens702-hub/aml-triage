@@ -35,6 +35,31 @@ signed by the registered key of `chain[i-1]`. So the delegation chain is authent
 cannot forge a block that claims the case lead delegated to it. With
 `Authority(require_signed_hops=True)`, unsigned hops are rejected.
 
+**Signed roles.** Every token carries the holder's role, such as `case_lead`, `transaction_analyst`,
+`pattern_specialist`, `report_writer` or `verifier`. The policy layer (Cedar `principal.role`) uses
+this role and nothing else.
+
+- **Root.** `mint_case_token(..., role="case_lead")` writes `role(0, "case_lead")` into the
+  authority block, signed by the root key.
+- **Hop to the same agent** (narrowing your own token). The role is inherited and cannot change.
+  `attenuate(..., role="other")` raises `AttenuationError`. A hand-made block that restates a
+  different role fails `verify` with `role_changed`, even if the holder signs it.
+- **Hop to a different agent.** The delegator names the child's role at `attenuate(...,
+  role="transaction_analyst", signer=<delegator's AgentKey>)`. The hop block holds
+  `role(i, "...")` and is a third-party block signed with the delegator's key. `verify` accepts
+  that role only if the block's signature matches the registered key of `chain[i-1]`, the same
+  check as for any signed hop.
+  - Asking for a role without `signer=` raises `AttenuationError`.
+  - An unsigned hop to another agent, or a signed hop that names no role, gives the child *no*
+    role (`Principal.role is None`). Cedar then denies every call by default.
+  - A block signed by anyone but the delegator fails with `bad_hop_signature`.
+- **Malformed blocks.** A block with two `role` facts, or a `role` for another block index, is
+  `malformed`.
+
+So the role cannot be forged by the model (it never sees the token), cannot be changed by the
+holder, and at each hand-off it is what the delegator signed. Tools still only narrow at each
+hop, so a delegated role never adds tools the delegator did not have.
+
 **Verification** checks, in order: root signature on every block, block structure, expiry, case and
 holder (if the caller passes them), tool, account, read-only. Then it runs the token's own Datalog
 checks through the Biscuit authorizer as a backstop. A call passes only if both the Python checks
@@ -76,10 +101,19 @@ its hash, `append` raises `AuditError` instead of extending a broken chain.
  "result_digest": "sha256:..."}
 ```
 
-`result_digest` is `null` when no result was produced (a deny). `tool_call_event(...)` builds this
-dict from raw `args` and `result` and digests them. `digest(obj, key=b"...")` gives an HMAC
+`result_digest` is `null` when no result was produced (a deny). The gateway also adds `role` (the
+signed role) and `filtered_out` (records withheld as out of case). `tool_call_event(...)` builds
+this dict from raw `args` and `result` and digests them. `digest(obj, key=b"...")` gives an HMAC
 (`hmac-sha256:...`), because a plain SHA-256 of a low-entropy value such as an account id can be
 reversed by brute force.
+
+**Keyed by default.** `load_or_create_digest_key(path=data/keys/audit_digest.key)` returns the HMAC
+key, creating it on first use: 64 hex characters (32 random bytes), mode 0600, written with
+`O_EXCL` so two processes cannot race. It refuses a file that is group- or world-readable or
+empty. The key is the file's stripped bytes, the same as `--digest-key-file`. The gateway CLI
+uses it whenever neither `--digest-key-file` nor `AML_AUDIT_DIGEST_KEY` is given, so audit
+digests are always HMACs. `data/keys/` is gitignored. Keep the key with the identity keys: to
+check a digest against a known value later, you need the same key.
 
 **Mapping to AgentCore Observability.** AgentCore sends traces and logs to a managed service
 (CloudWatch), outside the agent's own machine. Here the log is local, so the guarantee comes from
@@ -118,7 +152,10 @@ can read it.
   is detected against a stored head. Someone with write access can still rewrite the *whole* chain
   from the start. Anchoring the head elsewhere (a second file, a git commit, a printout in the demo)
   is the defence.
-- **PII in logs.** Events hold digests (HMAC when keyed), not values. Span attributes are whatever
+- **Forged or changed role.** The role is a signed fact: the root's is signed by the root key and
+  each hop's by its delegator. A holder can neither change its own role nor give itself one.
+  An unsigned or unattributed role is ignored, which means deny by default.
+- **PII in logs.** Events hold HMAC digests (keyed by default), not values. Span attributes are whatever
   the caller passes, so do not put raw memos or names in spans.
 - **Out of scope:** a compromised gateway process or root key (they are the trust base), side
   channels, and availability. A failure fails closed: a malformed token, a Datalog time-out or an
@@ -131,7 +168,8 @@ from aml_triage.core.identity import Authority, attenuate, verify, AuthzError, A
 
 auth = Authority()  # data/keys/ (created on first use); Authority.ephemeral() for tests
 tok = auth.mint_case_token(
-    "case-7", "case_lead", tools={...}, accounts=None, ttl=timedelta(hours=1), read_only=False
+    "case-7", "case_lead", tools={...}, accounts=None, ttl=timedelta(hours=1), read_only=False,
+    role="case_lead",
 )
 lead = auth.agent_key("case_lead")  # per-agent Ed25519 key
 t1 = auth.attenuate(
@@ -141,6 +179,7 @@ t1 = auth.attenuate(
     read_only=True,
     ttl=timedelta(minutes=20),
     signer=lead,
+    role="transaction_analyst",  # the child's role, signed by the delegator
 )  # module-level attenuate(...) also works
 p = auth.verify(
     t1,
@@ -150,7 +189,8 @@ p = auth.verify(
     case_id="case-7",
     agent_id="transaction_analyst",
 )  # -> Principal
-# Principal(agent_id, case_id, tools, accounts|None, read_only, expires_at, chain, hop_signed, token_id)
+# Principal(agent_id, case_id, tools, accounts|None, read_only, expires_at, chain, hop_signed,
+#           token_id, role|None)
 auth.inspect(t1)  # signatures + scope only, for logging who a denied caller was
 Authority.from_public_key(auth.public_key, auth.agent_public_keys)  # verify-only (gateway process)
 ```
@@ -159,10 +199,13 @@ Module-level `verify(token, *, tool, account, now=None, authority=None, writes=F
 agent_id=None)` and `attenuate(...)` use `default_authority()` (`data/keys/`) unless `authority=` is
 given. `AuthzError.reason` is one of: `bad_token`, `bad_signature`, `malformed`, `expired`,
 `case_mismatch`, `agent_mismatch`, `tool_not_allowed`, `account_not_allowed`, `read_only`,
-`unsigned_hop`, `bad_hop_signature`, `datalog_denied`.
+`unsigned_hop`, `bad_hop_signature`, `role_changed`, `datalog_denied`.
 
 ```python
 from aml_triage.core.audit import AuditLog, verify, tool_call_event, digest
+from aml_triage.core.audit import load_or_create_digest_key
+
+key = load_or_create_digest_key()  # data/keys/audit_digest.key, 0600, created on first use
 
 log = AuditLog("outputs/case-7.audit.jsonl")
 h = log.append(

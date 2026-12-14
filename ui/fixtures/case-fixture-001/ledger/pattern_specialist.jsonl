@@ -1,0 +1,2 @@
+{"seq": 1, "time": "2026-12-13T15:00:51Z", "tool": "list_evidence", "args": {}, "returned_tx_ids": [], "returned_accounts": [], "records": [], "truncated": false, "audit_seq": 13, "ms": 120.0}
+{"seq": 2, "time": "2026-12-13T15:00:55.500000Z", "tool": "get_evidence", "args": {"evidence_id": "ev-analyst"}, "returned_tx_ids": [], "returned_accounts": [], "records": [], "truncated": false, "audit_seq": 14, "ms": 120.0}

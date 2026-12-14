@@ -31,7 +31,7 @@ EXPECTED_IDS = {
     "read-only-token",
     "role-transaction-analyst",
     "role-pattern-specialist",
-    "role-writer",
+    "role-report-writer",
     "role-verifier",
     "role-case-lead-read",
     "role-case-lead-draft",
@@ -45,10 +45,10 @@ EVIDENCE = {"list_evidence", "get_evidence"}
 ROLE_TOOLS = {
     "transaction_analyst": TRANSACTION,
     "pattern_specialist": EVIDENCE,
-    "writer": EVIDENCE,
+    "report_writer": EVIDENCE,
     "verifier": EVIDENCE | TRANSACTION,
     "case_lead": EVIDENCE | {"triage_score", "save_draft"},
-    "screening_agent": {"sanctions_screen"},
+    "screening_agent": {"web_search"},
     "news_agent": {"web_search", "news_fetch"},
     "intruder": set(),
 }
@@ -57,9 +57,10 @@ NEVER = {"close_alert", "file_report", "send_email", "notify_customer"}
 
 @dataclass(frozen=True)
 class P:
-    """Stand-in for identity.Principal (same fields)."""
+    """Stand-in for identity.Principal (same fields). ``role`` is the token's signed role."""
 
-    agent_id: str
+    role: str | None = None
+    agent_id: str = "agent-1"
     case_id: str = CASE
     tools: tuple[str, ...] = ("*",)
     accounts: tuple[str, ...] = (IN_CASE, IN_CASE_2)
@@ -102,9 +103,11 @@ def decide(engine, principal, tool, context=None, *, spec=None):
 
 
 def test_policies_validate_and_every_policy_has_an_id(engine):
-    assert set(engine.policies) == EXPECTED_IDS
+    # memory-* policies belong to the memory layer (policies/memory.cedar, Phase 3)
+    core = {i: p for i, p in engine.policies.items() if not i.startswith("memory-")}
+    assert set(core) == EXPECTED_IDS
     assert all(p.reason for p in engine.policies.values())
-    forbids = {i for i, p in engine.policies.items() if p.effect == "forbid"}
+    forbids = {i for i, p in core.items() if p.effect == "forbid"}
     assert forbids == {
         "draft-only",
         "case-scope",
@@ -140,9 +143,9 @@ def test_loader_rejects_policies_that_fail_the_schema(tmp_path):
 
 
 @pytest.mark.parametrize("role", sorted(ROLE_TOOLS))
-@pytest.mark.parametrize("tool", sorted(TOOL_CATALOG) + ["shell_exec"])
+@pytest.mark.parametrize("tool", sorted(TOOL_CATALOG) + sorted(NEVER) + ["shell_exec"])
 def test_role_matrix(engine, role, tool):
-    p = P(agent_id=f"{role}:{CASE}")
+    p = P(role=role)
     spec = tool_spec(tool)
     accounts = [IN_CASE] if spec.account_args else []
     d = decide(engine, p, tool, ctx(accounts))
@@ -153,20 +156,50 @@ def test_role_matrix(engine, role, tool):
         assert d.reasons == [DEFAULT_DENY]
 
 
-def test_role_from_principal_attribute_or_agent_id():
-    assert principal_role(P(agent_id="writer")) == "writer"
-    assert principal_role(P(agent_id="transaction_analyst:case-7/2")) == "transaction_analyst"
-    assert principal_role(P(agent_id="verifier@case-7")) == "verifier"
+def test_catalog_registers_exactly_the_phase2_tools():
+    assert set(TOOL_CATALOG) == {
+        "account_summary",
+        "list_transactions",
+        "counterparties",
+        "get_transaction",
+        "list_evidence",
+        "get_evidence",
+        "save_draft",
+        "triage_score",
+        "web_search",
+        "news_fetch",
+    }
+    assert {n for n, s in TOOL_CATALOG.items() if s.action != "read"} == {"save_draft"}
+    assert {n for n, s in TOOL_CATALOG.items() if "external" in s.tags} == {
+        "web_search",
+        "news_fetch",
+    }
+    filtered = {n for n, s in TOOL_CATALOG.items() if s.filter_results}
+    assert filtered == (TRANSACTION - {"account_summary"}) | EVIDENCE
+    assert not set(policy.GUARDED_TOOLS) & set(TOOL_CATALOG)
+    # the documented role table matches what Cedar decides (checked per tool in the matrix)
+    assert {r: set(t) for r, t in policy.ROLE_TOOLS.items()} == {
+        r: t for r, t in ROLE_TOOLS.items() if r != "intruder"
+    }
 
-    @dataclass(frozen=True)
-    class WithRole(P):
-        role: str = "writer"
 
-    assert principal_role(WithRole(agent_id="transaction_analyst")) == "writer"
+def test_role_comes_only_from_the_signed_role():
+    assert principal_role(P(role="report_writer")) == "report_writer"
+    assert principal_role(P(agent_id="transaction_analyst:case-7")) == ""
+    assert principal_role(P(agent_id="verifier", role=None)) == ""
+
+
+@pytest.mark.parametrize("tool", sorted(TOOL_CATALOG))
+def test_agent_id_never_implies_a_role(engine, tool):
+    """No agent_id-prefix fallback: an agent named like a role but with no signed role is
+    denied everything (default deny)."""
+    for agent_id in ("transaction_analyst", "case_lead:case-7", "verifier@case-7"):
+        d = decide(engine, P(agent_id=agent_id), tool, ctx())
+        assert not d.allow and d.reasons == [DEFAULT_DENY]
 
 
 def test_unknown_action_is_denied(engine):
-    d = engine.evaluate(P(agent_id="case_lead"), "delete_everything", {"id": "x"}, ctx())
+    d = engine.evaluate(P(role="case_lead"), "delete_everything", {"id": "x"}, ctx())
     assert not d.allow and d.reasons == [DEFAULT_DENY]
 
 
@@ -177,17 +210,17 @@ def test_unknown_action_is_denied(engine):
 @pytest.mark.parametrize("role", sorted(ROLE_TOOLS))
 def test_draft_only_denies_decisions_for_every_role(engine, permissive, role, tool):
     for eng in (engine, permissive):
-        d = decide(eng, P(agent_id=role), tool)
+        d = decide(eng, P(role=role), tool)
         assert not d.allow and "draft-only" in d.reasons, (eng, d)
 
 
 def test_draft_only_applies_to_any_tool_with_that_action(permissive):
     # a tool nobody catalogued, in a permitted group, still cannot close alerts
     spec = policy.ToolSpec("close_alert", ("transaction",))
-    d = decide(permissive, P(agent_id="transaction_analyst"), "auto_close", spec=spec)
+    d = decide(permissive, P(role="transaction_analyst"), "auto_close", spec=spec)
     assert not d.allow and d.reasons == ["draft-only"]
     spec = policy.ToolSpec("read", ("transaction",))
-    assert decide(permissive, P(agent_id="transaction_analyst"), "auto_close", spec=spec).allow
+    assert decide(permissive, P(role="transaction_analyst"), "auto_close", spec=spec).allow
 
 
 # ---- case scope -------------------------------------------------------------------------------
@@ -205,14 +238,14 @@ def test_draft_only_applies_to_any_tool_with_that_action(permissive):
 )
 def test_case_scope(engine, permissive, accounts, allow):
     for eng in (engine, permissive):
-        d = decide(eng, P(agent_id="transaction_analyst"), "list_transactions", ctx(accounts))
+        d = decide(eng, P(role="transaction_analyst"), "list_transactions", ctx(accounts))
         assert d.allow == allow, d
         if not allow:
             assert d.reasons == ["case-scope"]
 
 
 def test_case_scope_with_an_empty_case_allows_no_account(engine):
-    d = decide(engine, P(agent_id="verifier"), "account_summary", ctx([IN_CASE], case_accounts=()))
+    d = decide(engine, P(role="verifier"), "account_summary", ctx([IN_CASE], case_accounts=()))
     assert not d.allow and d.reasons == ["case-scope"]
 
 
@@ -221,7 +254,7 @@ def test_case_scope_with_an_empty_case_allows_no_account(engine):
 
 @pytest.mark.parametrize("tool", ["web_search", "news_fetch"])
 def test_no_pii_to_external(engine, permissive, tool):
-    news = P(agent_id="news_agent")
+    news = P(role="news_agent")
     assert decide(engine, news, tool, ctx(pii=False)).allow
     for eng in (engine, permissive):
         d = decide(eng, news, tool, ctx(pii=True))
@@ -229,7 +262,7 @@ def test_no_pii_to_external(engine, permissive, tool):
 
 
 def test_pii_to_internal_tools_is_fine(engine):
-    d = decide(engine, P(agent_id="transaction_analyst"), "account_summary", ctx([IN_CASE], True))
+    d = decide(engine, P(role="transaction_analyst"), "account_summary", ctx([IN_CASE], True))
     assert d.allow
 
 
@@ -240,15 +273,15 @@ def test_no_tipping_off_even_as_a_read(permissive):
     # an outside messaging tool mis-catalogued as a 'read' is still blocked
     spec = policy.ToolSpec("read", ("communication",), ("external", "communication"))
     for role in ROLE_TOOLS:
-        d = decide(permissive, P(agent_id=role), "chat_with_customer", spec=spec)
+        d = decide(permissive, P(role=role), "chat_with_customer", spec=spec)
         assert not d.allow and d.reasons == ["no-tipping-off"]
     # external but not communication (search) is not tipping off
     spec = policy.ToolSpec("read", ("external_research",), ("external",))
-    assert decide(permissive, P(agent_id="writer"), "web_search", spec=spec).allow
+    assert decide(permissive, P(role="writer"), "web_search", spec=spec).allow
 
 
 def test_send_email_hits_both_tipping_off_and_draft_only(engine):
-    d = decide(engine, P(agent_id="case_lead"), "send_email")
+    d = decide(engine, P(role="case_lead"), "send_email")
     assert not d.allow and set(d.reasons) == {"draft-only", "no-tipping-off"}
 
 
@@ -256,8 +289,8 @@ def test_send_email_hits_both_tipping_off_and_draft_only(engine):
 
 
 def test_read_only_token_blocks_writes_but_not_reads(engine):
-    lead = P(agent_id="case_lead")
-    ro = P(agent_id="case_lead", read_only=True)
+    lead = P(role="case_lead")
+    ro = P(role="case_lead", read_only=True)
     assert decide(engine, lead, "save_draft").allow
     d = decide(engine, ro, "save_draft")
     assert not d.allow and d.reasons == ["read-only-token"]
@@ -272,7 +305,7 @@ def test_engine_errors_deny(engine, monkeypatch):
         raise RuntimeError("engine down")
 
     monkeypatch.setattr(policy.cedarpy, "is_authorized", boom)
-    d = decide(engine, P(agent_id="transaction_analyst"), "get_transaction")
+    d = decide(engine, P(role="transaction_analyst"), "get_transaction")
     assert not d.allow and d.reasons == [EVALUATION_ERROR]
 
 
@@ -286,13 +319,11 @@ def test_evaluation_diagnostics_errors_deny(engine, monkeypatch):
             id_annotations_by_reason = {}
 
     monkeypatch.setattr(policy.cedarpy, "is_authorized", lambda *a, **k: R())
-    d = decide(engine, P(agent_id="transaction_analyst"), "get_transaction")
+    d = decide(engine, P(role="transaction_analyst"), "get_transaction")
     assert not d.allow and d.reasons == [EVALUATION_ERROR]
 
 
 def test_module_level_evaluate_uses_repo_policies():
     spec = tool_spec("get_transaction")
-    d = policy.evaluate(
-        P(agent_id="verifier"), spec.action, spec.resource("get_transaction"), ctx()
-    )
+    d = policy.evaluate(P(role="verifier"), spec.action, spec.resource("get_transaction"), ctx())
     assert d.allow and d.reasons == ["role-verifier"]

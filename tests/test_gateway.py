@@ -22,12 +22,13 @@ from aml_triage.core import audit as audit_mod
 from aml_triage.core import gateway as gw_mod
 from aml_triage.core import identity
 from aml_triage.core.gateway import TOKEN_ENV, Gateway, Upstream, pii_markers
-from aml_triage.core.policy import TOOL_CATALOG
+from aml_triage.core.policy import GUARDED_TOOLS, TOOL_CATALOG
 from aml_triage.data import convert_transactions
 from conftest import TRANS_CSV
 
 CASE = "case-7"
-ALL_TOOLS = sorted(TOOL_CATALOG)
+# registered tools + the guarded ones, so Cedar (not the token) is what refuses close_alert etc.
+ALL_TOOLS = sorted(set(TOOL_CATALOG) | set(GUARDED_TOOLS))
 EXT_TOOLS = (
     "web_search",
     "news_fetch",
@@ -137,7 +138,8 @@ def make_gw(view, ext, authority, tmp_path):
 
 
 def mint(authority, role, accounts=None, *, tools=ALL_TOOLS, **kw) -> str:
-    return authority.mint_case_token(CASE, role, tools, accounts, **kw)
+    """A root token whose holder is named after its role and carries that role, signed."""
+    return authority.mint_case_token(CASE, role, tools, accounts, role=role, **kw)
 
 
 def events(log: Path) -> list[dict]:
@@ -213,7 +215,9 @@ def test_allowed_call_passes_through_and_returns_rows(make_gw, authority, view, 
 
     ref = anyio.run(direct)
     assert not lt.is_error and lt.structured_content["transactions"]
-    assert lt.structured_content == ref.structured_content
+    # passed through, minus the records that name an account outside the case
+    expected, dropped = gw_mod.filter_payload(ref.structured_content, frozenset({acc, cp}))
+    assert dropped > 0 and lt.structured_content == expected
     assert not cps.is_error and cps.structured_content["total_matching"] >= 1
     assert not summ.is_error and summ.structured_content["n_sent"] > 0
 
@@ -225,7 +229,8 @@ def test_allowed_call_passes_through_and_returns_rows(make_gw, authority, view, 
     assert ev[0]["result_digest"] == gw.result_digest(lt)
     assert ev[0]["args_digest"] == audit_mod.digest({"account": acc, "direction": "both"})
     assert ev[0]["agent_id"] == "transaction_analyst" and ev[0]["case_id"] == CASE
-    assert ev[0]["chain"] == ["transaction_analyst"]
+    assert ev[0]["chain"] == ["transaction_analyst"] and ev[0]["role"] == "transaction_analyst"
+    assert [e["filtered_out"] for e in ev] == [dropped, 0, 0]
     assert audit_mod.verify(make_gw.log).ok
 
 
@@ -396,8 +401,12 @@ def test_verifier_crash_fails_closed(make_gw, authority):
 def test_model_cannot_escalate_with_a_token_in_args_or_meta(make_gw, authority, accounts, ext):
     acc, _, _ = accounts
     analyst = mint(authority, "transaction_analyst", [acc])
-    writer = identity.Authority.attenuate(
-        authority, mint(authority, "case_lead", [acc]), "writer", tools=ALL_TOOLS
+    writer = authority.attenuate(
+        mint(authority, "case_lead", [acc]),
+        "writer",
+        tools=ALL_TOOLS,
+        role="report_writer",
+        signer=authority.agent_key("case_lead"),
     )
     gw = make_gw(writer)
 
@@ -554,7 +563,9 @@ def test_gateway_process_over_stdio(tmp_path, view, accounts):
     acc, cp, other = accounts
     keys = tmp_path / "keys"
     auth = identity.Authority(keys)
-    token = auth.mint_case_token(CASE, "transaction_analyst", ALL_TOOLS, None)
+    token = auth.mint_case_token(
+        CASE, "transaction_analyst", ALL_TOOLS, None, role="transaction_analyst"
+    )
     case_file = tmp_path / "case.json"
     case_file.write_text(json.dumps([acc, cp]))
     log = tmp_path / "audit.jsonl"
@@ -587,9 +598,11 @@ def test_gateway_process_requires_signed_hops(tmp_path, view):
     """By default the CLI's Authority rejects delegation hops the delegator did not sign."""
     keys = tmp_path / "keys"
     auth = identity.Authority(keys)
-    lead = auth.mint_case_token(CASE, "case_lead", ALL_TOOLS, None)
+    lead = auth.mint_case_token(CASE, "case_lead", ALL_TOOLS, None, role="case_lead")
     lead_key = auth.agent_key("case_lead")  # written under keys/agents/, so the gateway knows it
-    signed = auth.attenuate(lead, "verifier", tools=["get_transaction"], signer=lead_key)
+    signed = auth.attenuate(
+        lead, "verifier", tools=["get_transaction"], role="verifier", signer=lead_key
+    )
     unsigned = auth.attenuate(lead, "verifier", tools=["get_transaction"])
     log = tmp_path / "audit.jsonl"
 
@@ -598,9 +611,325 @@ def test_gateway_process_requires_signed_hops(tmp_path, view):
             return await c.call_tool("get_transaction", {"tx_id": 1})
 
     ok = anyio.run(call, signed)
-    assert not ok.is_error and ok.structured_content["found"]
+    # allowed, but no --case-accounts: the case is empty, so the record is withheld (not found)
+    assert not ok.is_error and not ok.structured_content["found"]
     bad = anyio.run(call, unsigned)
     assert bad.is_error and "identity:unsigned_hop" in text(bad)
     ev = events(log)
     assert [e["decision"] for e in ev] == ["allow", "deny"]
-    assert ev[0]["chain"] == ["case_lead", "verifier"]
+    assert ev[0]["chain"] == ["case_lead", "verifier"] and ev[0]["role"] == "verifier"
+    assert ev[0]["filtered_out"] == 1 and ev[1]["filtered_out"] is None
+    assert ev[0]["args_digest"].startswith("hmac-sha256:")  # keyed by default
+    assert (keys / "audit_digest.key").stat().st_mode & 0o777 == 0o600
+
+
+# ---- case-scope result filtering --------------------------------------------------------------
+
+
+def _tx_ids(view, acc, cp):
+    """(a tx between acc and cp, a tx between acc and an account outside {acc, cp})."""
+    con = duckdb.connect()
+    src = "from_bank || ':' || from_account"
+    dst = "to_bank || ':' || to_account"
+    (inside,) = con.execute(
+        f"SELECT min(tx_id) FROM read_parquet('{view}') WHERE {src} = ? AND {dst} = ?", [acc, cp]
+    ).fetchone()
+    (outside,) = con.execute(
+        f"SELECT min(tx_id) FROM read_parquet('{view}') WHERE {src} = ? AND {dst} NOT IN (?, ?)",
+        [acc, acc, cp],
+    ).fetchone()
+    return int(inside), int(outside)
+
+
+def test_results_are_filtered_to_the_case(make_gw, authority, view, accounts):
+    acc, cp, _ = accounts
+    inside, outside = _tx_ids(view, acc, cp)
+    unknown = 10**9
+    gw = make_gw(mint(authority, "transaction_analyst"), case_accounts=[acc, cp])
+
+    async def script(c):
+        return [
+            await c.call_tool("list_transactions", {"account": acc}),
+            await c.call_tool("counterparties", {"account": acc}),
+            await c.call_tool("get_transaction", {"tx_id": inside}),
+            await c.call_tool("get_transaction", {"tx_id": outside}),
+            await c.call_tool("get_transaction", {"tx_id": unknown}),
+            await c.call_tool("account_summary", {"account": acc}),
+        ]
+
+    lt, cps, g_in, g_out, g_unknown, summ = run(gw, script)
+    case = {acc, cp}
+    txs = lt.structured_content["transactions"]
+    assert txs and all({t["from_account"], t["to_account"]} <= case for t in txs)
+    n_lt = lt.structured_content["withheld_out_of_case"]
+    assert n_lt > 0 and lt.structured_content["returned"] == len(txs)
+    assert json.loads(text(lt)) == lt.structured_content  # text and structured agree
+    cp_accounts = {c["account"] for c in cps.structured_content["counterparties"]}
+    assert cp in cp_accounts and cp_accounts <= case  # acc may list itself (self-transfers)
+    n_cp = cps.structured_content["withheld_out_of_case"]
+    assert g_in.structured_content["found"]
+    # out of case reads exactly like an unknown id: same fields, same text, same meta
+    assert g_out.structured_content == {"found": False, "tx_id": outside, "transaction": None}
+    assert text(g_out) == text(g_unknown).replace(str(unknown), str(outside))
+    assert g_out.meta == g_unknown.meta and g_out.is_error == g_unknown.is_error
+    assert "withheld_out_of_case" not in text(g_out)
+    assert not summ.is_error  # aggregates are not records: not filtered
+    ev = events(make_gw.log)
+    assert [e["filtered_out"] for e in ev] == [n_lt, n_cp, 0, 1, 0, 0]
+    assert ev[0]["result_digest"] == gw.result_digest(lt)  # digest of what the model saw
+
+
+def test_filter_payload_rules():
+    allowed = frozenset({"1:A", "1:B"})
+    page = {
+        "returned": 3,
+        "truncated": True,
+        "transactions": [
+            {"tx_id": 9, "from_account": "1:A", "to_account": "1:B"},
+            {"tx_id": 7, "from_account": "1:A", "to_account": "9:Z"},
+            {"tx_id": 5, "from_account": "9:Z", "to_account": "1:B"},
+        ],
+    }
+    out, n = gw_mod.filter_payload(page, allowed)
+    assert n == 2 and [t["tx_id"] for t in out["transactions"]] == [9]
+    assert out["returned"] == 1 and out["withheld_out_of_case"] == 2
+    assert out["next_before_tx_id"] == 5 and out["truncated"] is True  # paging still works
+    assert len(page["transactions"]) == 3  # input untouched
+    same, n = gw_mod.filter_payload(
+        {"returned": 1, "transactions": page["transactions"][:1]}, allowed
+    )
+    assert n == 0 and "withheld_out_of_case" not in same
+    one = {"found": True, "tx_id": 7, "transaction": page["transactions"][1]}
+    out, n = gw_mod.filter_payload(one, allowed)
+    assert n == 1 and out == {"found": False, "tx_id": 7, "transaction": None}
+    assert list(out) == list(one)  # same key order -> same serialised text
+    out, n = gw_mod.filter_payload(
+        {"counterparties": [{"account": "1:B"}, {"account": "2:C"}], "accounts": ["1:A", "3:D"]},
+        allowed,
+    )
+    assert n == 2 and out["counterparties"] == [{"account": "1:B"}] and out["accounts"] == ["1:A"]
+
+
+def test_unparseable_filterable_result_is_withheld(make_gw, authority, accounts):
+    import mcp_types as types
+
+    acc, cp, _ = accounts
+    gw = make_gw(mint(authority, "transaction_analyst", [acc, cp]))
+    raw = types.CallToolResult(content=[types.TextContent(type="text", text="not json")])
+    res, n = gw.filter_result("list_transactions", raw, [acc, cp])
+    assert res.is_error and "withheld" in text(res) and n == 0
+    # tools that are not filtered, and error results, pass through untouched
+    assert gw.filter_result("account_summary", raw, [acc])[0] is raw
+    err = types.CallToolResult(content=[types.TextContent(type="text", text="x")], is_error=True)
+    assert gw.filter_result("list_transactions", err, [acc])[0] is err
+
+
+# ---- keyed audit digests by default ------------------------------------------------------------
+
+
+def test_cli_digest_key_defaults_to_a_private_key_file(tmp_path, monkeypatch):
+    monkeypatch.delenv(gw_mod.DIGEST_KEY_ENV, raising=False)
+    keys = tmp_path / "keys"
+    ns = gw_mod.parse_args(["--audit", "a", "--agent-id", "x", "--key-dir", str(keys), "--", "s"])
+    k1 = gw_mod.read_digest_key(ns)
+    path = keys / "audit_digest.key"
+    assert path.stat().st_mode & 0o777 == 0o600 and len(k1) == 64
+    assert gw_mod.read_digest_key(ns) == k1  # loaded, not regenerated
+    monkeypatch.setenv(gw_mod.DIGEST_KEY_ENV, "from-env")
+    assert gw_mod.read_digest_key(ns) == b"from-env"
+    f = tmp_path / "k"
+    f.write_text("from-file\n")
+    ns = gw_mod.parse_args(
+        ["--audit", "a", "--agent-id", "x", "--digest-key-file", str(f), "--", "s"]
+    )
+    assert gw_mod.read_digest_key(ns) == b"from-file"
+
+
+def test_read_case_accounts_accepts_a_case_json(tmp_path):
+    j = tmp_path / "case.json"
+    j.write_text(json.dumps({"case_id": "c", "accounts": ["1:A", "2:B"], "alert": {}}))
+    assert gw_mod.read_case_accounts(j) == ["1:A", "2:B"]
+
+
+# ---- one gateway, several upstreams (the orchestrator's launch line) ---------------------------
+
+
+def test_one_gateway_per_agent_with_several_upstreams(tmp_path, view, accounts):
+    """client -> gateway process -> {transaction, evidence, triage} server processes, using the
+    exact command line from docs/case-and-tools.md."""
+    import polars as pl
+
+    from aml_triage.case import open_case
+
+    acc, _, _ = accounts
+    m = pl.read_parquet(view.parent / "agent_tx_map.parquet")
+    v = pl.read_parquet(view)
+    tx_id = v.filter((pl.col("from_bank") + ":" + pl.col("from_account")) == acc)["tx_id"].max()
+    alert_id = int(m.filter(pl.col("tx_id") == tx_id)["edge_id"][0])
+    case = open_case(alert_id, root=tmp_path / "cases", view=view, alerts=None, cap=6)
+    scores = tmp_path / "triage_scores.parquet"
+    pl.DataFrame(
+        {
+            "alert_id": [alert_id],
+            "detector_score": [0.9],
+            "reranker_score": [0.8],
+            "reranker_percentile": [97.0],
+        }
+    ).write_parquet(scores)
+
+    keys = tmp_path / "keys"
+    auth = identity.Authority(keys)
+    lead_key = auth.agent_key("case_lead")
+    root = auth.mint_case_token(case.case_id, "case_lead", ALL_TOOLS, None, role="case_lead")
+
+    def hop(agent, role, tools):
+        return auth.attenuate(root, agent, tools=tools, role=role, signer=lead_key)
+
+    py = sys.executable
+    tx_up = (
+        f"{py} -m aml_triage.agent.server --tx {view} --cutoff '{case.cutoff.isoformat(sep=' ')}'"
+        " --threads 1 --memory 256MB"
+    )
+    ev_up = f"{py} -m aml_triage.agent.evidence_server --case-dir {case.case_dir}"
+    tr_up = f"{py} -m aml_triage.agent.triage_server --alert-id {alert_id} --scores {scores}"
+    log = case.case_dir / "audit.jsonl"
+
+    def gateway(agent, token, *upstreams):
+        args = [
+            "-m", "aml_triage.core.gateway",
+            "--audit", str(log),
+            "--case-accounts", str(case.case_file),
+            "--agent-id", agent, "--case-id", case.case_id,
+            "--key-dir", str(keys),
+        ]  # fmt: skip
+        for u in upstreams:
+            args += ["--upstream", u]
+        return StdioServerParameters(command=py, args=args, env={TOKEN_ENV: token})
+
+    analyst = gateway(
+        "analyst-1",
+        hop("analyst-1", "transaction_analyst", sorted(TRANSACTION)),
+        tx_up + f" --log {case.ledger_dir / 'analyst-1.jsonl'}",
+    )
+    lead = gateway("case_lead", root, ev_up, tr_up)
+    verifier = gateway(
+        "verifier-1",
+        hop("verifier-1", "verifier", sorted(TRANSACTION | {"list_evidence", "get_evidence"})),
+        tx_up,
+        ev_up,
+    )
+
+    async def go():
+        async with Client(analyst) as c:
+            a_tools = {t.name for t in (await c.list_tools()).tools}
+            lt = await c.call_tool("list_transactions", {"account": acc})
+        async with Client(lead) as c:
+            l_tools = {t.name for t in (await c.list_tools()).tools}
+            tri = await c.call_tool("triage_score", {})
+            ev = await c.call_tool("list_evidence", {})
+            draft = await c.call_tool("save_draft", {"draft": {"summary": "s"}})
+            denied = await c.call_tool("list_transactions", {"account": acc})
+        async with Client(verifier) as c:
+            v_tools = {t.name for t in (await c.list_tools()).tools}
+            v_draft = await c.call_tool("save_draft", {"draft": {"summary": "x"}})
+            v_ev = await c.call_tool("get_evidence", {"tx_id": int(tx_id)})
+        return a_tools, lt, l_tools, tri, ev, draft, denied, v_tools, v_draft, v_ev
+
+    a_tools, lt, l_tools, tri, ev, draft, denied, v_tools, v_draft, v_ev = anyio.run(go)
+    assert a_tools == TRANSACTION
+    assert l_tools == {"triage_score", "list_evidence", "get_evidence", "save_draft"}
+    assert v_tools == TRANSACTION | {"list_evidence", "get_evidence"}  # save_draft hidden
+    seen = {t["tx_id"] for t in lt.structured_content["transactions"]}
+    assert seen and all(
+        {t["from_account"], t["to_account"]} <= case.accounts
+        for t in lt.structured_content["transactions"]
+    )
+    assert tri.structured_content["reranker_percentile"] == 97.0
+    ev_ids = {t["tx_id"] for t in ev.structured_content["transactions"]}
+    assert ev_ids == seen | {case.alert["tx_id"]}
+    assert not draft.is_error and (case.case_dir / "draft.json").exists()
+    assert denied.is_error and "unknown-tool" in text(denied)  # lead's gateway has no tx server
+    assert v_draft.is_error and "identity:tool_not_allowed" in text(v_draft)
+    assert v_ev.structured_content["found"]
+    events_ = events(log)
+    assert audit_mod.verify(log).ok
+    assert {e["role"] for e in events_} == {"transaction_analyst", "case_lead", "verifier"}
+    assert all(e["args_digest"].startswith("hmac-sha256:") for e in events_)
+
+
+# ---- memory tools (Phase 3) behind the gateway --------------------------------------------------
+
+
+def test_memory_tools_resolve_per_layer(tmp_path, authority, accounts):
+    """The gateway resolves each memory call's ToolGroup from its layer (core.memory) and Cedar's
+    memory.cedar decides; tools/list shows a memory tool if any layer is allowed."""
+    from aml_triage.agent.memory_server import build_server as build_memory_server
+    from aml_triage.core.memory import TRUSTED, MemoryStore, Scope
+
+    acc, cp, other = accounts
+    store = MemoryStore(tmp_path / "memory")
+    log = tmp_path / "audit.jsonl"
+    mem_tools = ["memory_search", "memory_get", "memory_write"]
+
+    def gw_for(role):
+        scope = Scope(
+            case_id=CASE, accounts=frozenset({acc, cp}), agent_id=role, session_label=TRUSTED
+        )
+        token = mint(authority, role, tools=ALL_TOOLS + mem_tools)
+        ups = [Upstream("memory", build_memory_server(store, scope))]
+        return Gateway(
+            ups,
+            token,
+            verify=authority.verify,
+            inspect=authority.inspect,
+            audit=audit_mod.AuditLog(log),
+            case_accounts=[acc, cp],
+        )
+
+    async def names(c):
+        return {t.name for t in (await c.list_tools()).tools}
+
+    try:
+        assert run(gw_for("transaction_analyst"), names) == set(mem_tools)
+        assert run(gw_for("verifier"), names) == {"memory_search", "memory_get"}
+        assert run(gw_for("news_agent"), names) == set()
+
+        async def analyst(c):
+            return [
+                await c.call_tool(
+                    "memory_write",
+                    {
+                        "layer": "case",
+                        "text": "fan-in to acc",
+                        "source": "tool_result",
+                        "derived_from": ["tx:1"],
+                    },
+                ),
+                await c.call_tool(
+                    "memory_write",
+                    {"layer": "bank_knowledge", "text": "lesson", "source": "agent_inference"},
+                ),
+                await c.call_tool(
+                    "memory_search", {"layer": "customer", "query": "x", "account": other}
+                ),
+                await c.call_tool("memory_search", {"layer": "case", "query": "fan"}),
+                await c.call_tool("memory_search", {"layer": "no_such_layer", "query": "x"}),
+            ]
+
+        w_ok, w_bank, s_out, s_ok, s_bad = run(gw_for("transaction_analyst"), analyst)
+        assert not w_ok.is_error
+        assert w_bank.is_error and "DENIED" in text(w_bank)
+        assert s_out.is_error and "case-scope" in text(s_out)
+        assert not s_ok.is_error and s_ok.structured_content["count"] == 1
+        assert s_bad.is_error and "default-deny" in text(s_bad)
+
+        async def verifier(c):
+            return await c.call_tool("memory_search", {"layer": "case", "query": "fan"})
+
+        res = run(gw_for("verifier"), verifier)  # independent verifier: no case notes
+        assert res.is_error and "default-deny" in text(res)
+        ev = events(log)
+        assert [e["decision"] for e in ev] == ["allow", "deny", "deny", "allow", "deny", "deny"]
+        assert audit_mod.verify(log).ok
+    finally:
+        store.close()

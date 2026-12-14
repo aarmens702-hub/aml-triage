@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {
+      "case_id": "case-fixture-001",
+      "file": "case-fixture-001.json",
+      "fixture": true,
+      "recommendation": "escalate_for_review",
+      "typology": "scatter-gather",
+      "generated_at": "2026-12-14T04:45:56.829413Z"
+    }
+  ]
+}

@@ -9,8 +9,11 @@ as a subprocess over stdio. For every ``tools/call`` it:
    PII flag from a simple detector;
 3. asks Cedar (``core/policy.py``) for a decision;
 4. forwards the call upstream if allowed, or returns a denial message to the model;
-5. appends one ``tool_call`` event to the audit log, with digests of the arguments and result,
-   never raw values.
+5. for tools whose results hold transaction or counterparty records (``ToolSpec.filter_results``),
+   drops every record that names an account outside the case before the model sees it (an
+   out-of-case ``get_transaction`` reads exactly like an unknown id);
+6. appends one ``tool_call`` event to the audit log, with digests of the arguments and of the
+   result the model saw (never raw values) and ``filtered_out``, the number of records dropped.
 
 **Where the token comes from.** The orchestrator launches one gateway per agent, and the token
 is fixed for the whole connection: env var ``AML_CAPABILITY_TOKEN`` (preferred: not in ``ps``),
@@ -22,6 +25,12 @@ token. See docs/core-gateway.md.
 **The case's account set** is the token's ``accounts``, intersected with ``--case-accounts`` when
 the orchestrator gives one. A token with ``accounts=None`` ("any account in the case") needs
 ``--case-accounts``; without either, no call that names an account is allowed.
+
+One gateway serves one agent but may front several upstream servers (transaction, evidence and
+triage servers); each tool name must be offered by exactly one upstream.
+
+Audit digests are HMAC-SHA256 by default: the CLI loads (or creates, mode 0600)
+``data/keys/audit_digest.key`` unless ``--digest-key-file`` or ``$AML_AUDIT_DIGEST_KEY`` is given.
 
 Tool schemas are passed through unchanged. ``tools/list`` hides a tool only when the principal can
 never use it (the token does not grant it, or Cedar denies it even with no accounts and no PII).
@@ -49,12 +58,14 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import mcp_types as types
+import pydantic_core
 from mcp import Client, StdioServerParameters
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from aml_triage.core.audit import digest as _audit_digest
-from aml_triage.core.audit import tool_call_event
+from aml_triage.core.audit import load_or_create_digest_key, tool_call_event
+from aml_triage.core.memory import MEMORY_TOOLS, memory_tool_spec, memory_tool_specs_all_layers
 from aml_triage.core.policy import TOOL_CATALOG, PolicyEngine, ToolSpec, default_engine, tool_spec
 
 SERVER_NAME = "aml-gateway"
@@ -99,6 +110,99 @@ def pii_markers(args: Any) -> list[str]:
             if rx.search(text):
                 found.add(name)
     return sorted(found)
+
+
+# ---- case-scope result filtering ---------------------------------------------------------------
+
+
+def _tx_in_case(rec: Any, allowed: frozenset[str]) -> bool:
+    return (
+        isinstance(rec, Mapping)
+        and rec.get("from_account") in allowed
+        and rec.get("to_account") in allowed
+    )
+
+
+def filter_payload(payload: Mapping[str, Any], allowed: frozenset[str]) -> tuple[dict, int]:
+    """Drop records naming an account outside ``allowed``. Returns (new payload, n dropped).
+
+    - ``transactions`` (list of tx records): keep a record only if both its ``from_account`` and
+      ``to_account`` are in the case. ``returned`` is updated, ``withheld_out_of_case`` says how
+      many were dropped, and ``next_before_tx_id`` (the smallest tx_id of the page) keeps
+      ``before_tx_id`` paging working when the whole page was dropped.
+    - ``transaction`` (one record, ``get_transaction`` / ``get_evidence``): an out-of-case record
+      becomes ``found: false, transaction: null``, the same answer as an unknown id, with nothing
+      added.
+    - ``counterparties`` (list of ``{"account": ...}``): keep in-case accounts only.
+    - ``accounts`` (list of account id strings): keep in-case ids only.
+    """
+    out = dict(payload)
+    dropped = 0
+    txs = out.get("transactions")
+    if isinstance(txs, list):
+        kept = [t for t in txs if _tx_in_case(t, allowed)]
+        n = len(txs) - len(kept)
+        if n:
+            ids = [
+                t["tx_id"]
+                for t in txs
+                if isinstance(t, Mapping) and isinstance(t.get("tx_id"), int)
+            ]
+            out["transactions"] = kept
+            if "returned" in out:
+                out["returned"] = len(kept)
+            out["withheld_out_of_case"] = out.get("withheld_out_of_case", 0) + n
+            if ids:
+                out["next_before_tx_id"] = min(ids)
+        dropped += n
+    one = out.get("transaction")
+    if one is not None and not _tx_in_case(one, allowed):
+        out["transaction"] = None
+        if "found" in out:
+            out["found"] = False
+        dropped += 1
+    cps = out.get("counterparties")
+    if isinstance(cps, list):
+        kept = [c for c in cps if isinstance(c, Mapping) and c.get("account") in allowed]
+        n = len(cps) - len(kept)
+        if n:
+            out["counterparties"] = kept
+            if "returned" in out:
+                out["returned"] = len(kept)
+            out["withheld_out_of_case"] = out.get("withheld_out_of_case", 0) + n
+        dropped += n
+    accts = out.get("accounts")
+    if isinstance(accts, list) and all(isinstance(a, str) for a in accts):
+        kept = [a for a in accts if a in allowed]
+        dropped += len(accts) - len(kept)
+        out["accounts"] = kept
+    return out, dropped
+
+
+def _payload_of(result: types.CallToolResult) -> dict | None:
+    """The result's JSON object: structured content, else the single text block parsed."""
+    if isinstance(result.structured_content, dict):
+        return result.structured_content
+    texts = [c for c in result.content if getattr(c, "type", None) == "text"]
+    if len(texts) == 1 and len(result.content) == 1:
+        try:
+            obj = json.loads(texts[0].text)
+        except ValueError:
+            return None
+        return obj if isinstance(obj, dict) else None
+    return None
+
+
+def _json_result(payload: dict, is_error: bool = False, meta: Any = None) -> types.CallToolResult:
+    """Serialised the way MCPServer serialises a dict return value (``meta`` kept from the
+    upstream result, so the result differs from the upstream's only in its records)."""
+    text = pydantic_core.to_json(payload, fallback=str, indent=2).decode()
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=text)],
+        structured_content=payload,
+        is_error=is_error,
+        meta=meta,
+    )
 
 
 # ---- injectable collaborators ----------------------------------------------------------------
@@ -243,20 +347,35 @@ class Gateway:
             return sorted(token_set)
         return sorted(token_set & self.case_accounts)
 
+    def spec_for(self, tool: str, args: Mapping[str, Any] | None = None) -> ToolSpec:
+        """The call's ToolSpec. Memory tools are resolved per call from their arguments (the
+        layer decides the ToolGroup, ``core.memory.memory_tool_spec``); an unknown or missing
+        layer gives no group, so Cedar denies it. Other tools come from the catalog."""
+        if tool in MEMORY_TOOLS:
+            return memory_tool_spec(tool, args or {})
+        return tool_spec(tool, self.catalog)
+
     def visible(self, tool: str) -> bool:
-        """False when this principal can never use ``tool`` (hidden from tools/list)."""
-        spec = tool_spec(tool, self.catalog)
-        try:
-            principal = self._verify(tool, spec, [])
-        except Exception:
-            return False
-        decision = self.engine.evaluate(
-            principal,
-            spec.action,
-            spec.resource(tool),
-            {"case_accounts": [], "accounts": [], "args_contain_pii": False},
-        )
-        return decision.allow
+        """False when this principal can never use ``tool`` (hidden from tools/list). A memory
+        tool is visible when any of its layers is allowed."""
+        if tool in MEMORY_TOOLS:
+            specs = memory_tool_specs_all_layers(tool)
+        else:
+            specs = [tool_spec(tool, self.catalog)]
+        for spec in specs:
+            try:
+                principal = self._verify(tool, spec, [])
+            except Exception:
+                continue
+            decision = self.engine.evaluate(
+                principal,
+                spec.action,
+                spec.resource(tool),
+                {"case_accounts": [], "accounts": [], "args_contain_pii": False},
+            )
+            if decision.allow:
+                return True
+        return False
 
     @staticmethod
     def _named_accounts(spec: ToolSpec, args: Mapping[str, Any]) -> list[str]:
@@ -269,7 +388,7 @@ class Gateway:
 
     def check(self, tool: str, args: Mapping[str, Any]) -> dict[str, Any]:
         """Decide one call: ``{allow, principal, policy_reasons, explanations}``."""
-        spec = tool_spec(tool, self.catalog)
+        spec = self.spec_for(tool, args)
         accounts = self._named_accounts(spec, args)
         try:
             principal = self._verify(tool, spec, accounts)
@@ -281,8 +400,9 @@ class Gateway:
                 "policy_reasons": [f"identity:{reason}"],
                 "explanations": [f"the capability token does not allow this call ({reason})"],
             }
+        case_accounts = self._case_accounts(principal)
         context = {
-            "case_accounts": self._case_accounts(principal),
+            "case_accounts": case_accounts,
             "accounts": accounts,
             "args_contain_pii": bool(pii_markers(args)),
         }
@@ -292,7 +412,24 @@ class Gateway:
             "principal": principal,
             "policy_reasons": list(decision.reasons),
             "explanations": self.engine.explain(decision.reasons),
+            "case_accounts": case_accounts,
         }
+
+    def filter_result(
+        self, tool: str, result: types.CallToolResult, case_accounts: Iterable[str]
+    ) -> tuple[types.CallToolResult, int]:
+        """Apply case-scope filtering to an allowed call's result: (result for the model,
+        records dropped). A filterable result the gateway cannot parse is withheld."""
+        spec = tool_spec(tool, self.catalog)
+        if not spec.filter_results or result.is_error:
+            return result, 0
+        payload = _payload_of(result)
+        if payload is None:
+            return _text_result("result could not be checked against the case scope; withheld"), 0
+        new, dropped = filter_payload(payload, frozenset(map(str, case_accounts)))
+        if not dropped:
+            return result, 0
+        return _json_result(new, bool(result.is_error), result.meta), dropped
 
     def _who(self) -> Any:
         """Best-effort principal for auditing a call whose token failed verification."""
@@ -304,7 +441,12 @@ class Gateway:
             return None
 
     def _event(
-        self, tool: str, args: Any, verdict: Mapping[str, Any], result: Any
+        self,
+        tool: str,
+        args: Any,
+        verdict: Mapping[str, Any],
+        result: Any,
+        filtered_out: int | None = None,
     ) -> dict[str, Any]:
         p = verdict.get("principal")
         event = tool_call_event(
@@ -317,6 +459,8 @@ class Gateway:
             policy_reasons=verdict["policy_reasons"],
             result=result,
             digest_key=self.digest_key,
+            role=getattr(p, "role", None),
+            filtered_out=filtered_out,
         )
         return event
 
@@ -361,8 +505,10 @@ class Gateway:
             result = await route.client.call_tool(tool, args)
         except Exception as exc:
             result = _text_result(f"upstream error: {type(exc).__name__}")
+        result, dropped = self.filter_result(tool, result, verdict.get("case_accounts") or ())
         try:
-            self.audit.append(self._event(tool, args, verdict, self._result_payload(result)))
+            event = self._event(tool, args, verdict, self._result_payload(result), dropped)
+            self.audit.append(event)
         except Exception as exc:  # no audit record -> the result is not released
             print(f"aml gateway: audit append failed: {exc!r}", file=sys.stderr)
             return _text_result("audit log unavailable; result withheld by the gateway")
@@ -394,7 +540,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--case-accounts",
         type=Path,
-        help="JSON list (or one per line) of the case's '<bank>:<account>' ids",
+        help="the case's '<bank>:<account>' ids: a case.json (open_case), a JSON list, or one "
+        "per line",
     )
     p.add_argument(
         "--agent-id",
@@ -411,7 +558,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--digest-key-file",
         type=Path,
-        help=f"HMAC key for audit digests (or ${DIGEST_KEY_ENV}); plain sha256 without one",
+        help=f"HMAC key for audit digests (or ${DIGEST_KEY_ENV}); default: <key-dir>/"
+        "audit_digest.key, created on first use",
     )
     p.add_argument(
         "--upstream",
@@ -451,14 +599,27 @@ def read_case_accounts(path: Path | None) -> list[str] | None:
     text = path.read_text(encoding="utf-8").strip()
     if text.startswith("["):
         return [str(a) for a in json.loads(text)]
+    if text.startswith("{"):  # a case.json written by aml_triage.case.open_case
+        return [str(a) for a in json.loads(text)["accounts"]]
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
-def read_digest_key(ns: argparse.Namespace) -> bytes | None:
+def read_digest_key(ns: argparse.Namespace, key_dir: Path | None = None) -> bytes:
+    """``--digest-key-file``, else ``$AML_AUDIT_DIGEST_KEY``, else ``<key_dir>/audit_digest.key``
+    (created with mode 0600 on first use). Digests are therefore always keyed."""
     if ns.digest_key_file:
-        return ns.digest_key_file.read_bytes().strip() or None
-    key = os.environ.get(DIGEST_KEY_ENV, "")
-    return key.encode("utf-8") if key else None
+        key = ns.digest_key_file.read_bytes().strip()
+        if not key:
+            raise SystemExit(f"{ns.digest_key_file} is empty")
+        return key
+    env = os.environ.get(DIGEST_KEY_ENV, "")
+    if env:
+        return env.encode("utf-8")
+    from aml_triage.core.identity import DEFAULT_KEY_DIR
+
+    return load_or_create_digest_key(
+        (key_dir or ns.key_dir or DEFAULT_KEY_DIR) / "audit_digest.key"
+    )
 
 
 def upstreams_from_commands(commands: list[list[str]]) -> list[Upstream]:

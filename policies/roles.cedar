@@ -1,6 +1,8 @@
 // Role-based tool sets (least privilege / separation of duties). Each role gets only the tool
-// groups its job needs. These are the only permits: anything not matched here is denied (see
-// default-deny.cedar), and the forbid policies above override every permit.
+// groups its job needs. principal.role is the role signed into the agent's capability token
+// (core/identity.py); an agent whose token carries no role has role "" and matches nothing.
+// These are the only permits: anything not matched here is denied (see default-deny.cedar), and
+// the forbid policies override every permit.
 
 // Transaction analyst: follows the money with the four past-only transaction tools.
 @id("role-transaction-analyst")
@@ -16,10 +18,10 @@ permit (principal, action == Action::"read", resource in ToolGroup::"evidence")
 when { principal.role == "pattern_specialist" };
 
 // Report writer: may cite only evidence already in the ledger, so it reads evidence only.
-@id("role-writer")
+@id("role-report-writer")
 @reason("report writers may read the evidence ledger")
 permit (principal, action == Action::"read", resource in ToolGroup::"evidence")
-when { principal.role == "writer" };
+when { principal.role == "report_writer" };
 
 // Verifier: checks every cited record field by field, so it reads evidence and transactions.
 @id("role-verifier")
@@ -45,13 +47,15 @@ when {
 permit (principal, action == Action::"write_draft", resource in ToolGroup::"drafts")
 when { principal.role == "case_lead" };
 
-// Screening agent (demo only, synthetic data): sanctions and watch-list lookups.
+// Screening agent (demo only, synthetic data): sanctions and watch-list lookups, done with the
+// demo web_search tool (ToolGroup "screening"). no-pii-to-external still applies.
 @id("role-screening-agent")
 @reason("screening agents may run sanctions and watch-list lookups")
 permit (principal, action == Action::"read", resource in ToolGroup::"screening")
 when { principal.role == "screening_agent" };
 
-// News agent (demo only, untrusted zone): outside research. no-pii-to-external still applies.
+// News agent (demo only, untrusted zone): outside research (web_search, news_fetch).
+// no-pii-to-external still applies.
 @id("role-news-agent")
 @reason("news agents may run outside research tools")
 permit (principal, action == Action::"read", resource in ToolGroup::"external_research")

@@ -1,0 +1,268 @@
+// Types for `mailo-case-bundle/1` (written by scripts/export_case.py; spec in docs/dashboard.md)
+// and a thin adapter that checks a loaded bundle and fills safe defaults.
+
+export const SCHEMA = "mailo-case-bundle/1";
+
+export type Recommendation = "escalate_for_review" | "low_priority_for_review";
+
+export interface Triage {
+  detector_score: number | null;
+  reranker_score: number | null;
+  percentile: number | null;
+  rank: number | null;
+  of: number | null;
+  detector_model: string | null;
+  reranker_model: string | null;
+}
+
+export interface OpenIssue {
+  id: string;
+  severity: "high" | "medium" | "low";
+  raised_by: string | null;
+  text: string;
+}
+
+export interface CaseInfo {
+  case_id: string;
+  created_at: string | null;
+  note: string | null;
+  alert: {
+    tx_id: number | null;
+    timestamp: string | null;
+    from_account: string | null;
+    to_account: string | null;
+    amount: number | null;
+    currency: string | null;
+    payment_format: string | null;
+  };
+  accounts: string[];
+  triage: Triage;
+  recommendation: Recommendation;
+  typology: {
+    name: string | null;
+    confidence: number | null;
+    named_by: string | null;
+    verifier_name: string | null;
+    verifier_agrees: boolean | null;
+  };
+  open_issues: OpenIssue[];
+}
+
+export interface Account {
+  id: string;
+  in_case: boolean;
+  alert_party: boolean;
+  n_tx: number;
+}
+
+export interface Tx {
+  tx_id: number;
+  timestamp: string | null;
+  from: string | null;
+  to: string | null;
+  amount_paid: number | null;
+  amount_received: number | null;
+  payment_currency: string | null;
+  receiving_currency: string | null;
+  payment_format: string | null;
+  retrieved_by: string[];
+  first_seen_event: number | null;
+  cited: boolean;
+  is_alert: boolean;
+}
+
+export interface Token {
+  tools: string[];
+  read_only: boolean | null;
+  expires_at: string | null;
+  hop_signed: boolean | null;
+  n_accounts: number | null;
+}
+
+export interface Agent {
+  agent_id: string;
+  role: string | null;
+  parent: string | null;
+  chain: string[];
+  token: Token;
+  start_ms: number | null;
+  end_ms: number | null;
+  status: string;
+}
+
+export interface Denial {
+  rule: string;
+  reason: string;
+}
+
+interface EventBase {
+  idx: number;
+  t_ms: number | null;
+  agent_id: string;
+  chain: string[];
+}
+
+export interface ToolCallEvent extends EventBase {
+  kind: "tool_call";
+  tool: string;
+  decision: "allow" | "deny";
+  policy_reasons: string[];
+  denial: Denial[] | null;
+  args: Record<string, string | number>;
+  returned_tx_ids: number[];
+  returned_accounts: string[];
+  truncated: boolean | null;
+  audit_seq: number | null;
+  audit_match: "ok" | "missing" | "mismatch" | "audit_only";
+  duration_ms: number | null;
+}
+
+export interface DelegationEvent extends EventBase {
+  kind: "delegation" | "agent_start";
+  target: string;
+  token: Token;
+}
+
+export interface AgentEndEvent extends EventBase {
+  kind: "agent_end";
+  status: string;
+}
+
+export type TraceEvent = ToolCallEvent | DelegationEvent | AgentEndEvent;
+
+export interface CitationCheck {
+  tx_id: number;
+  status: "pass" | "fail" | "unchecked";
+  fields_checked: string[];
+  mismatches: { field: string | null; cited: string | null; record: string | null }[];
+}
+
+export interface Audit {
+  present: boolean;
+  verified: boolean;
+  n_events: number;
+  head_seq: number | null;
+  head_hash: string | null;
+  expected_head: string | null;
+  first_bad_seq: number | null;
+  reason: string | null;
+  n_allow: number;
+  n_deny: number;
+}
+
+export interface Bundle {
+  schema: string;
+  generated_at: string | null;
+  fixture: boolean;
+  case: CaseInfo;
+  graph: { accounts: Account[]; transactions: Tx[] };
+  trace: { agents: Agent[]; events: TraceEvent[] };
+  report: {
+    narrative_md: string;
+    citations: number[];
+    checks: CitationCheck[];
+    verifier: { checked_by: string | null; n_pass: number; n_fail: number; n_unchecked: number };
+  };
+  audit: Audit;
+  policies: Record<string, string>;
+}
+
+export interface IndexEntry {
+  case_id: string;
+  file: string;
+  fixture?: boolean;
+  recommendation?: string;
+  typology?: string | null;
+  generated_at?: string;
+}
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+const arr = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+
+/** The only two recommendations the dashboard can show. Anything else becomes
+ *  escalate_for_review: agents only draft, and a person makes every decision. */
+export function safeRecommendation(raw: unknown): { rec: Recommendation; coerced: boolean } {
+  if (raw === "low_priority_for_review") return { rec: raw, coerced: false };
+  return { rec: "escalate_for_review", coerced: raw !== "escalate_for_review" };
+}
+
+/** Check a parsed JSON value and return a Bundle the components can rely on. */
+export function parseBundle(raw: unknown): { bundle: Bundle; warnings: string[] } {
+  if (!isObj(raw)) throw new Error("Not a case bundle: expected a JSON object.");
+  const warnings: string[] = [];
+  const schema = typeof raw.schema === "string" ? raw.schema : "";
+  if (!schema.startsWith("mailo-case-bundle/")) {
+    throw new Error(`Not a case bundle: schema is "${schema || "missing"}", expected "${SCHEMA}".`);
+  }
+  if (schema !== SCHEMA) warnings.push(`Bundle schema ${schema}; this dashboard reads ${SCHEMA}.`);
+  if (!isObj(raw.case) || typeof raw.case.case_id !== "string") {
+    throw new Error("Not a case bundle: case.case_id is missing.");
+  }
+
+  const c = raw.case as unknown as CaseInfo;
+  const { rec, coerced } = safeRecommendation(c.recommendation);
+  const issues = arr<OpenIssue>(c.open_issues);
+  if (coerced) {
+    warnings.push("Unknown recommendation in the bundle; shown as Escalate for review.");
+    issues.push({
+      id: "UI-1",
+      severity: "high",
+      raised_by: "dashboard",
+      text: "The bundle's recommendation was not one the dashboard shows. It is displayed as "
+        + "Escalate for review for a person to decide.",
+    });
+  }
+  const graph = isObj(raw.graph) ? raw.graph : {};
+  const trace = isObj(raw.trace) ? raw.trace : {};
+  const report = isObj(raw.report) ? raw.report : {};
+  const audit = isObj(raw.audit) ? raw.audit : {};
+  const nullTriage: Triage = {
+    detector_score: null, reranker_score: null, percentile: null, rank: null, of: null,
+    detector_model: null, reranker_model: null,
+  };
+
+  const bundle: Bundle = {
+    schema,
+    generated_at: typeof raw.generated_at === "string" ? raw.generated_at : null,
+    fixture: raw.fixture === true,
+    case: {
+      ...c,
+      alert: isObj(c.alert) ? c.alert : ({} as CaseInfo["alert"]),
+      accounts: arr<string>(c.accounts),
+      triage: { ...nullTriage, ...(isObj(c.triage) ? c.triage : {}) },
+      recommendation: rec,
+      typology: isObj(c.typology)
+        ? c.typology
+        : { name: null, confidence: null, named_by: null, verifier_name: null, verifier_agrees: null },
+      open_issues: issues,
+    },
+    graph: { accounts: arr<Account>(graph.accounts), transactions: arr<Tx>(graph.transactions) },
+    trace: {
+      agents: arr<Agent>(trace.agents),
+      events: arr<TraceEvent>(trace.events).map((e, i) => ({ ...e, idx: i })),
+    },
+    report: {
+      narrative_md: typeof report.narrative_md === "string" ? report.narrative_md : "",
+      citations: arr<number>(report.citations),
+      checks: arr<CitationCheck>(report.checks),
+      verifier: isObj(report.verifier)
+        ? (report.verifier as Bundle["report"]["verifier"])
+        : { checked_by: null, n_pass: 0, n_fail: 0, n_unchecked: 0 },
+    },
+    audit: {
+      present: audit.present !== false,
+      verified: audit.verified === true,
+      n_events: Number(audit.n_events ?? 0),
+      head_seq: (audit.head_seq as number | null) ?? null,
+      head_hash: (audit.head_hash as string | null) ?? null,
+      expected_head: (audit.expected_head as string | null) ?? null,
+      first_bad_seq: (audit.first_bad_seq as number | null) ?? null,
+      reason: (audit.reason as string | null) ?? null,
+      n_allow: Number(audit.n_allow ?? 0),
+      n_deny: Number(audit.n_deny ?? 0),
+    },
+    policies: isObj(raw.policies) ? (raw.policies as Record<string, string>) : {},
+  };
+  return { bundle, warnings };
+}

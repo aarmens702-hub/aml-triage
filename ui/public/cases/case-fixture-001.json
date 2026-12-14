@@ -1,0 +1,1408 @@
+{
+ "schema": "mailo-case-bundle/1",
+ "generated_at": "2026-12-14T04:45:56.829413Z",
+ "fixture": true,
+ "case": {
+  "case_id": "case-fixture-001",
+  "created_at": "2026-12-13T15:00:00Z",
+  "note": "SYNTHETIC FIXTURE: hand-made data for the dashboard demo, not a real run.",
+  "alert": {
+   "tx_id": 5121702,
+   "timestamp": "2022-09-06 16:05:00",
+   "from_account": "0451:80E2A6C70",
+   "to_account": "0070:81F4B0D30",
+   "amount": 9750.0,
+   "currency": "US Dollar",
+   "payment_format": "ACH"
+  },
+  "accounts": [
+   "0118:80A11C2F0",
+   "0213:80B3D4410",
+   "0302:80C77E1A0",
+   "0213:80D0F9B20",
+   "0451:80E2A6C70",
+   "0070:81F4B0D30"
+  ],
+  "triage": {
+   "detector_score": 0.913,
+   "reranker_score": 0.968,
+   "percentile": 99.2,
+   "rank": 14,
+   "of": 1830,
+   "detector_model": "XGBoost detector",
+   "reranker_model": "XGBoost re-ranker"
+  },
+  "recommendation": "escalate_for_review",
+  "typology": {
+   "name": "scatter-gather",
+   "confidence": 0.82,
+   "named_by": "pattern_specialist",
+   "verifier_name": "scatter-gather",
+   "verifier_agrees": true
+  },
+  "open_issues": [
+   {
+    "id": "OI-1",
+    "severity": "high",
+    "raised_by": "verifier",
+    "text": "Citation [tx:5121548]: the narrative says USD 9,850 but the record says USD 9,800. The writer must correct it before review."
+   },
+   {
+    "id": "OI-2",
+    "severity": "medium",
+    "raised_by": "transaction_analyst",
+    "text": "Counterparty 0099:8104E7A50 is outside the case account set, so its history was not retrieved (case-scope denial). An analyst can widen the scope if it matters."
+   }
+  ]
+ },
+ "graph": {
+  "accounts": [
+   {
+    "id": "0118:80A11C2F0",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 5
+   },
+   {
+    "id": "0213:80B3D4410",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 2
+   },
+   {
+    "id": "0302:80C77E1A0",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 2
+   },
+   {
+    "id": "0213:80D0F9B20",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 2
+   },
+   {
+    "id": "0451:80E2A6C70",
+    "in_case": true,
+    "alert_party": true,
+    "n_tx": 2
+   },
+   {
+    "id": "0070:81F4B0D30",
+    "in_case": true,
+    "alert_party": true,
+    "n_tx": 6
+   },
+   {
+    "id": "0118:80A99B110",
+    "in_case": false,
+    "alert_party": false,
+    "n_tx": 1
+   },
+   {
+    "id": "0099:8104E7A50",
+    "in_case": false,
+    "alert_party": false,
+    "n_tx": 2
+   }
+  ],
+  "transactions": [
+   {
+    "tx_id": 5118002,
+    "timestamp": "2022-09-02 09:14:00",
+    "from": "0118:80A99B110",
+    "to": "0118:80A11C2F0",
+    "amount_paid": 48200.0,
+    "amount_received": 48200.0,
+    "payment_currency": "US Dollar",
+    "receiving_currency": "US Dollar",
+    "payment_format": "Wire",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 14,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 5119004,
+    "timestamp": "2022-09-03 11:40:00",
+    "from": "0070:81F4B0D30",
+    "to": "0099:8104E7A50",
+    "amount_paid": 2100.0,
+    "amount_received": 2100.0,
+    "payment_currency": "US Dollar",
+    "receiving_currency": "US Dollar",
+    "payment_format": "Credit Card",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 15,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 5119870,
+    "timestamp": "2022-09-04 17:30:00",
+    "from": "0099:8104E7A50",
+    "to": "0070:81F4B0D30",
+    "amount_paid": 1500.0,
+    "amount_received": 1612.4,
+    "payment_currency": "Euro",
+    "receiving_currency": "US Dollar",
+    "payment_format": "Wire",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 5,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 5120100,
+    "timestamp": "2022-09-05 10:02:00",
+    "from": "0118:80A11C2F0",
+    "to": "0213:80B3D4410",
+    "amount_paid": 9800.0,
+    "amount_received": 9800.0,
+    "payment_currency": "US Dollar",
+    "receiving_currency": "US Dollar",
+    "payment_format": "ACH",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 12,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 5120101,
+    "timestamp": "2022-09-05 10:02:00",
+    "from": "0118:80A11C2F0",
+    "to": "0302:80C77E1A0",
+    "amount_paid": 9750.0,
+    "amount_received": 9750.0,
+    "payment_currency": "US Dollar",
+    "receiving_currency": "US Dollar",
+    "payment_format": "ACH",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 12,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 5120102,
+    "timestamp": "2022-09-05 10:03:00",
+    "from": "0118:80A11C2F0",
+    "to": "0213:80D0F9B20",
+    "amount_paid": 9900.0,
+    "amount_received": 9900.0,
+    "payment_currency": "US Dollar",
+    "receiving_currency": "US Dollar",
+    "payment_format": "ACH",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 12,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 5120103,
+    "timestamp": "2022-09-05 10:03:00",
+    "from": "0118:80A11C2F0",
+    "to": "0451:80E2A6C70",
+    "amount_paid": 9850.0,
+    "amount_received": 9850.0,
+    "payment_currency": "US Dollar",
+    "receiving_currency": "US Dollar",
+    "payment_format": "ACH",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 11,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 5121540,
+    "timestamp": "2022-09-06 14:20:00",
+    "from": "0213:80B3D4410",
+    "to": "0070:81F4B0D30",
+    "amount_paid": 9700.0,
+    "amount_received": 9700.0,
+    "payment_currency": "US Dollar",
+    "receiving_currency": "US Dollar",
+    "payment_format": "ACH",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 5,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 5121541,
+    "timestamp": "2022-09-06 14:21:00",
+    "from": "0302:80C77E1A0",
+    "to": "0070:81F4B0D30",
+    "amount_paid": 9650.0,
+    "amount_received": 9650.0,
+    "payment_currency": "US Dollar",
+    "receiving_currency": "US Dollar",
+    "payment_format": "ACH",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 5,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 5121548,
+    "timestamp": "2022-09-06 14:27:00",
+    "from": "0213:80D0F9B20",
+    "to": "0070:81F4B0D30",
+    "amount_paid": 9800.0,
+    "amount_received": 9800.0,
+    "payment_currency": "US Dollar",
+    "receiving_currency": "US Dollar",
+    "payment_format": "ACH",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 5,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 5121702,
+    "timestamp": "2022-09-06 16:05:00",
+    "from": "0451:80E2A6C70",
+    "to": "0070:81F4B0D30",
+    "amount_paid": 9750.0,
+    "amount_received": 9750.0,
+    "payment_currency": "US Dollar",
+    "receiving_currency": "US Dollar",
+    "payment_format": "ACH",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 3,
+    "cited": true,
+    "is_alert": true
+   }
+  ]
+ },
+ "trace": {
+  "agents": [
+   {
+    "agent_id": "case_lead",
+    "role": "case_lead",
+    "parent": null,
+    "chain": [
+     "case_lead"
+    ],
+    "token": {
+     "tools": [
+      "triage_score",
+      "list_evidence",
+      "get_evidence",
+      "save_draft"
+     ],
+     "read_only": false,
+     "expires_at": "2026-12-13T16:00:00Z",
+     "hop_signed": false,
+     "n_accounts": 6
+    },
+    "start_ms": 0.0,
+    "end_ms": 96000.0,
+    "status": "OK"
+   },
+   {
+    "agent_id": "transaction_analyst",
+    "role": "transaction_analyst",
+    "parent": "case_lead",
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "token": {
+     "tools": [
+      "account_summary",
+      "list_transactions",
+      "counterparties",
+      "get_transaction"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-13T15:20:03Z",
+     "hop_signed": true,
+     "n_accounts": 6
+    },
+    "start_ms": 3000.0,
+    "end_ms": 47000.0,
+    "status": "OK"
+   },
+   {
+    "agent_id": "news_agent",
+    "role": "news_agent",
+    "parent": "case_lead",
+    "chain": [
+     "case_lead",
+     "news_agent"
+    ],
+    "token": {
+     "tools": [
+      "web_search",
+      "news_fetch"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-13T15:20:20Z",
+     "hop_signed": true,
+     "n_accounts": 6
+    },
+    "start_ms": 20000.0,
+    "end_ms": 31000.0,
+    "status": "OK"
+   },
+   {
+    "agent_id": "pattern_specialist",
+    "role": "pattern_specialist",
+    "parent": "case_lead",
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "token": {
+     "tools": [
+      "list_evidence",
+      "get_evidence"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-13T15:20:49Z",
+     "hop_signed": true,
+     "n_accounts": 6
+    },
+    "start_ms": 49000.0,
+    "end_ms": 60000.0,
+    "status": "OK"
+   },
+   {
+    "agent_id": "report_writer",
+    "role": "report_writer",
+    "parent": "case_lead",
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "token": {
+     "tools": [
+      "list_evidence",
+      "get_evidence"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-13T15:21:01Z",
+     "hop_signed": true,
+     "n_accounts": 6
+    },
+    "start_ms": 61000.0,
+    "end_ms": 78000.0,
+    "status": "OK"
+   },
+   {
+    "agent_id": "verifier",
+    "role": "verifier",
+    "parent": "case_lead",
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "token": {
+     "tools": [
+      "get_evidence",
+      "get_transaction"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-13T15:21:19Z",
+     "hop_signed": true,
+     "n_accounts": 6
+    },
+    "start_ms": 79000.0,
+    "end_ms": 92000.0,
+    "status": "OK"
+   }
+  ],
+  "events": [
+   {
+    "kind": "agent_start",
+    "agent_id": "case_lead",
+    "target": "case_lead",
+    "chain": [
+     "case_lead"
+    ],
+    "token": {
+     "tools": [
+      "triage_score",
+      "list_evidence",
+      "get_evidence",
+      "save_draft"
+     ],
+     "read_only": false,
+     "expires_at": "2026-12-13T16:00:00Z",
+     "hop_signed": false,
+     "n_accounts": 6
+    },
+    "idx": 0,
+    "t_ms": 0.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "case_lead",
+    "tool": "triage_score",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-case-lead-read"
+    ],
+    "chain": [
+     "case_lead"
+    ],
+    "audit_seq": 1,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "tx_id": 5121702
+    },
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 1,
+    "t_ms": 1200.0
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "transaction_analyst",
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "token": {
+     "tools": [
+      "account_summary",
+      "list_transactions",
+      "counterparties",
+      "get_transaction"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-13T15:20:03Z",
+     "hop_signed": true,
+     "n_accounts": 6
+    },
+    "idx": 2,
+    "t_ms": 3000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "transaction_analyst",
+    "tool": "get_transaction",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 2,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "tx_id": 5121702
+    },
+    "returned_tx_ids": [
+     5121702
+    ],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 3,
+    "t_ms": 4100.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "transaction_analyst",
+    "tool": "account_summary",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 3,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "account": "0070:81F4B0D30"
+    },
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 4,
+    "t_ms": 6000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "transaction_analyst",
+    "tool": "list_transactions",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 4,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "account": "0070:81F4B0D30",
+     "direction": "in"
+    },
+    "returned_tx_ids": [
+     5121702,
+     5121548,
+     5121541,
+     5121540,
+     5119870
+    ],
+    "returned_accounts": [
+     "0451:80E2A6C70",
+     "0213:80D0F9B20",
+     "0302:80C77E1A0",
+     "0213:80B3D4410",
+     "0099:8104E7A50"
+    ],
+    "truncated": false,
+    "idx": 5,
+    "t_ms": 9400.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "transaction_analyst",
+    "tool": "counterparties",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 5,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "account": "0070:81F4B0D30",
+     "direction": "both"
+    },
+    "returned_tx_ids": [],
+    "returned_accounts": [
+     "0451:80E2A6C70",
+     "0213:80D0F9B20",
+     "0302:80C77E1A0",
+     "0213:80B3D4410",
+     "0099:8104E7A50"
+    ],
+    "truncated": false,
+    "idx": 6,
+    "t_ms": 13000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "transaction_analyst",
+    "tool": "account_summary",
+    "decision": "deny",
+    "policy_reasons": [
+     "case-scope"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 6,
+    "audit_match": "ok",
+    "denial": [
+     {
+      "rule": "case-scope",
+      "reason": "the call names an account outside this case's account set"
+     }
+    ],
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 7,
+    "t_ms": 16200.0
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "news_agent",
+    "chain": [
+     "case_lead",
+     "news_agent"
+    ],
+    "token": {
+     "tools": [
+      "web_search",
+      "news_fetch"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-13T15:20:20Z",
+     "hop_signed": true,
+     "n_accounts": 6
+    },
+    "idx": 8,
+    "t_ms": 20000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "news_agent",
+    "tool": "web_search",
+    "decision": "deny",
+    "policy_reasons": [
+     "no-pii-to-external"
+    ],
+    "chain": [
+     "case_lead",
+     "news_agent"
+    ],
+    "audit_seq": 7,
+    "audit_match": "ok",
+    "denial": [
+     {
+      "rule": "no-pii-to-external",
+      "reason": "the arguments look like they contain customer data (account id, long number or email) and this tool sends them outside the bank"
+     }
+    ],
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 9,
+    "t_ms": 21000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "news_agent",
+    "tool": "web_search",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-news-agent"
+    ],
+    "chain": [
+     "case_lead",
+     "news_agent"
+    ],
+    "audit_seq": 8,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 10,
+    "t_ms": 24500.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "transaction_analyst",
+    "tool": "list_transactions",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 9,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "account": "0451:80E2A6C70",
+     "direction": "in"
+    },
+    "returned_tx_ids": [
+     5120103
+    ],
+    "returned_accounts": [
+     "0118:80A11C2F0"
+    ],
+    "truncated": false,
+    "idx": 11,
+    "t_ms": 26000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "transaction_analyst",
+    "tool": "list_transactions",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 10,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "account": "0118:80A11C2F0",
+     "direction": "out"
+    },
+    "returned_tx_ids": [
+     5120103,
+     5120102,
+     5120101,
+     5120100
+    ],
+    "returned_accounts": [
+     "0451:80E2A6C70",
+     "0213:80D0F9B20",
+     "0302:80C77E1A0",
+     "0213:80B3D4410"
+    ],
+    "truncated": false,
+    "idx": 12,
+    "t_ms": 30300.0
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "news_agent",
+    "chain": [
+     "case_lead",
+     "news_agent"
+    ],
+    "status": "OK",
+    "idx": 13,
+    "t_ms": 31000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "transaction_analyst",
+    "tool": "list_transactions",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 11,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "account": "0118:80A11C2F0",
+     "direction": "in"
+    },
+    "returned_tx_ids": [
+     5118002
+    ],
+    "returned_accounts": [
+     "0118:80A99B110"
+    ],
+    "truncated": false,
+    "idx": 14,
+    "t_ms": 35800.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "transaction_analyst",
+    "tool": "list_transactions",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 12,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "account": "0070:81F4B0D30",
+     "direction": "out"
+    },
+    "returned_tx_ids": [
+     5119004
+    ],
+    "returned_accounts": [
+     "0099:8104E7A50"
+    ],
+    "truncated": false,
+    "idx": 15,
+    "t_ms": 41000.0
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "transaction_analyst",
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "status": "OK",
+    "idx": 16,
+    "t_ms": 47000.0
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "pattern_specialist",
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "token": {
+     "tools": [
+      "list_evidence",
+      "get_evidence"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-13T15:20:49Z",
+     "hop_signed": true,
+     "n_accounts": 6
+    },
+    "idx": 17,
+    "t_ms": 49000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "pattern_specialist",
+    "tool": "list_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-pattern-specialist"
+    ],
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "audit_seq": 13,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 18,
+    "t_ms": 51000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "pattern_specialist",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-pattern-specialist"
+    ],
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "audit_seq": 14,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "evidence_id": "ev-analyst"
+    },
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 19,
+    "t_ms": 55500.0
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "pattern_specialist",
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "status": "OK",
+    "idx": 20,
+    "t_ms": 60000.0
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "report_writer",
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "token": {
+     "tools": [
+      "list_evidence",
+      "get_evidence"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-13T15:21:01Z",
+     "hop_signed": true,
+     "n_accounts": 6
+    },
+    "idx": 21,
+    "t_ms": 61000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "report_writer",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-writer"
+    ],
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "audit_seq": 15,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "evidence_id": "ev-analyst"
+    },
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 22,
+    "t_ms": 63000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "report_writer",
+    "tool": "get_transaction",
+    "decision": "deny",
+    "policy_reasons": [
+     "default-deny"
+    ],
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "audit_seq": 16,
+    "audit_match": "ok",
+    "denial": [
+     {
+      "rule": "default-deny",
+      "reason": "no policy permits this call (default deny)"
+     }
+    ],
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 23,
+    "t_ms": 70200.0
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "report_writer",
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "status": "OK",
+    "idx": 24,
+    "t_ms": 78000.0
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "verifier",
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "token": {
+     "tools": [
+      "get_evidence",
+      "get_transaction"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-13T15:21:19Z",
+     "hop_signed": true,
+     "n_accounts": 6
+    },
+    "idx": 25,
+    "t_ms": 79000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "verifier",
+    "tool": "get_transaction",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-verifier"
+    ],
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "audit_seq": 17,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "tx_id": 5121702
+    },
+    "returned_tx_ids": [
+     5121702
+    ],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 26,
+    "t_ms": 81000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "verifier",
+    "tool": "get_transaction",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-verifier"
+    ],
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "audit_seq": 18,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "tx_id": 5121540
+    },
+    "returned_tx_ids": [
+     5121540
+    ],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 27,
+    "t_ms": 82400.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "verifier",
+    "tool": "get_transaction",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-verifier"
+    ],
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "audit_seq": 19,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "tx_id": 5121541
+    },
+    "returned_tx_ids": [
+     5121541
+    ],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 28,
+    "t_ms": 83700.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "verifier",
+    "tool": "get_transaction",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-verifier"
+    ],
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "audit_seq": 20,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "tx_id": 5121548
+    },
+    "returned_tx_ids": [
+     5121548
+    ],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 29,
+    "t_ms": 85000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "verifier",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-verifier"
+    ],
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "audit_seq": 21,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "evidence_id": "ev-analyst"
+    },
+    "returned_tx_ids": [
+     5120100,
+     5120101,
+     5120102,
+     5120103
+    ],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 30,
+    "t_ms": 86200.0
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "verifier",
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "status": "OK",
+    "idx": 31,
+    "t_ms": 92000.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 350.0,
+    "agent_id": "case_lead",
+    "tool": "save_draft",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-case-lead-draft"
+    ],
+    "chain": [
+     "case_lead"
+    ],
+    "audit_seq": 22,
+    "audit_match": "ok",
+    "denial": null,
+    "args": {
+     "case_id": "case-fixture-001"
+    },
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 32,
+    "t_ms": 93500.0
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "case_lead",
+    "chain": [
+     "case_lead"
+    ],
+    "status": "OK",
+    "idx": 33,
+    "t_ms": 96000.0
+   }
+  ]
+ },
+ "report": {
+  "narrative_md": "## Summary\n\n**Synthetic fixture case.** Account 0070:81F4B0D30 received four ACH payments of USD 9,650 to 9,750 from four\ndifferent accounts within two hours on 2022-09-06 [tx:5121540] [tx:5121541] [tx:5121548]\n[tx:5121702]. The day before, each of those four senders had received a payment of a similar\nsize from one account, 0118:80A11C2F0 [tx:5120100] [tx:5120101] [tx:5120102] [tx:5120103].\n\n## Pattern\n\nThe funds left one account, split across four intermediaries, and came back together at 0070:81F4B0D30\nwithin about 30 hours. Every leg was below USD 10,000. This matches a **scatter-gather**\npattern. The intermediaries kept almost all of each payment (USD 50 to 200 less went out than\ncame in).\n\n## Evidence notes\n\n- The third gathering payment was USD 9,850 [tx:5121548].\n- 0070:81F4B0D30 also had small two-way activity with 0099:8104E7A50, an account outside this case. Its history was\n  not retrieved (access outside the case account set was denied).\n- 0118:80A11C2F0 was funded by a single USD 48,200 wire four days before the split.\n\n## Recommendation\n\nEscalate for review by an analyst. The pattern, the timing and the amounts kept below the\nreporting threshold together justify a closer look. This is a draft; a person decides.\n",
+  "citations": [
+   5121702,
+   5121540,
+   5121541,
+   5121548,
+   5120100,
+   5120101,
+   5120102,
+   5120103
+  ],
+  "checks": [
+   {
+    "tx_id": 5121702,
+    "status": "pass",
+    "fields_checked": [
+     "from",
+     "to",
+     "amount",
+     "time"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 5121540,
+    "status": "pass",
+    "fields_checked": [
+     "from",
+     "to",
+     "amount",
+     "time"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 5121541,
+    "status": "pass",
+    "fields_checked": [
+     "from",
+     "to",
+     "amount",
+     "time"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 5120100,
+    "status": "pass",
+    "fields_checked": [
+     "from",
+     "to",
+     "amount",
+     "time"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 5120101,
+    "status": "pass",
+    "fields_checked": [
+     "from",
+     "to",
+     "amount",
+     "time"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 5120102,
+    "status": "pass",
+    "fields_checked": [
+     "from",
+     "to",
+     "amount",
+     "time"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 5120103,
+    "status": "pass",
+    "fields_checked": [
+     "from",
+     "to",
+     "amount",
+     "time"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 5121548,
+    "status": "fail",
+    "fields_checked": [
+     "from",
+     "to",
+     "amount",
+     "time"
+    ],
+    "mismatches": [
+     {
+      "field": "amount",
+      "cited": "USD 9,850",
+      "record": "USD 9,800"
+     }
+    ]
+   }
+  ],
+  "verifier": {
+   "checked_by": "verifier",
+   "n_pass": 7,
+   "n_fail": 1,
+   "n_unchecked": 0
+  }
+ },
+ "audit": {
+  "present": true,
+  "verified": true,
+  "n_events": 22,
+  "head_seq": 22,
+  "head_hash": "0b86d6f1b58412d0c62166a348690a5519372d881c2eced18b6bcf9f4ab9f09b",
+  "expected_head": "0b86d6f1b58412d0c62166a348690a5519372d881c2eced18b6bcf9f4ab9f09b",
+  "first_bad_seq": null,
+  "reason": null,
+  "n_allow": 19,
+  "n_deny": 3
+ },
+ "policies": {
+  "default-deny": "no policy permits this call (default deny)",
+  "case-scope": "the call names an account outside this case's account set",
+  "draft-only": "agents only draft: closing alerts, filing reports and external sends are for a human analyst",
+  "memory-case-read": "this role may read the case's working notes",
+  "memory-case-write": "this role may write working notes for the case",
+  "memory-customer-read": "this role may read facts about the case's customers",
+  "memory-customer-write": "transaction analysts may record facts about the case's customers",
+  "memory-bank-knowledge-read": "investigating roles may read bank knowledge (typologies and approved lessons)",
+  "memory-analyst-prefs-read": "the case lead and report writer may read the analyst's preferences",
+  "memory-bank-knowledge-no-agent-write": "no agent may write bank knowledge; only a person can promote an approved lesson",
+  "memory-analyst-prefs-no-agent-write": "no agent may change an analyst's preferences",
+  "memory-no-untrusted-zone": "agents in the untrusted zone may not use investigation memory",
+  "no-pii-to-external": "the arguments look like they contain customer data (account id, long number or email) and this tool sends them outside the bank",
+  "no-tipping-off": "agents may not send messages outside the bank (tipping-off rule)",
+  "read-only-token": "this agent's token is read-only",
+  "role-transaction-analyst": "transaction analysts may read transaction data",
+  "role-pattern-specialist": "pattern specialists may read the evidence ledger",
+  "role-report-writer": "report writers may read the evidence ledger",
+  "role-verifier": "verifiers may read evidence and transaction data",
+  "role-case-lead-read": "the case lead may read triage scores and the evidence ledger",
+  "role-case-lead-draft": "the case lead may save the case draft",
+  "role-screening-agent": "screening agents may run sanctions and watch-list lookups",
+  "role-news-agent": "news agents may run outside research tools"
+ }
+}

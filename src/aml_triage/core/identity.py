@@ -14,6 +14,12 @@ A hop block may be a Biscuit third-party block signed by the delegating agent's 
 so the chain of delegators is authenticated, not just asserted. With
 `Authority(require_signed_hops=True)` unsigned hops are rejected.
 
+**Roles.** Each block may carry `role(i, "<role>")`, the role of that block's holder. The root
+role is set at mint time and signed by the root key. A hop to the *same* agent may not change the
+role. A hop to a *different* agent takes the role the delegator names at `attenuate(..., role=)`,
+and that role counts only if the hop is signed by the delegator's registered key (`signer=`): an
+unsigned hop to another agent carries no role, so the policy layer denies it by default.
+
 `verify` runs both the Biscuit authorizer (cryptographic and Datalog checks) and a Python check
 against the parsed `Principal`. A call is allowed only if both allow it.
 """
@@ -76,7 +82,7 @@ class AuthzError(IdentityError):
     `reason` is a short machine-readable code; `detail` is a human-readable explanation.
     Codes: bad_token, bad_signature, malformed, expired, case_mismatch, agent_mismatch,
     tool_not_allowed, account_not_allowed, read_only, unsigned_hop, bad_hop_signature,
-    datalog_denied.
+    role_changed, datalog_denied.
     """
 
     def __init__(self, reason: str, detail: str = "") -> None:
@@ -93,6 +99,7 @@ class Principal:
     account belongs to `case_id`. `chain` lists agent ids from the root holder to the current
     holder. `hop_signed[i]` says whether hop i+1 was signed by the delegator (chain[i]).
     `token_id` is the revocation id of the last block (unique per token, safe to log).
+    `role` is the holder's signed role (None = no trusted role; policy denies by default).
     """
 
     agent_id: str
@@ -104,6 +111,7 @@ class Principal:
     chain: tuple[str, ...]
     hop_signed: tuple[bool, ...] = ()
     token_id: str = ""
+    role: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +134,7 @@ class _BlockScope:
     read_only: bool
     expires_at: datetime
     case_id: str | None = None
+    role: str | None = None
 
 
 # --------------------------------------------------------------------------- helpers
@@ -180,6 +189,7 @@ def _parse_block(src: str, index: int) -> _BlockScope:
     raise AuthzError("malformed"). Ignoring lines can only make the parsed scope narrower."""
     p = "" if index == 0 else "hop_"
     holders: list[tuple[int, str]] = []
+    roles: list[tuple[int, str]] = []
     cases: list[str] = []
     expires: list[str] = []
     read_only: list[str] = []
@@ -190,6 +200,8 @@ def _parse_block(src: str, index: int) -> _BlockScope:
         line = line.strip()
         if m := re.fullmatch(rf"holder\((\d+), {_STR}\);", line):
             holders.append((int(m[1]), m[2]))
+        elif m := re.fullmatch(rf"role\((\d+), {_STR}\);", line):
+            roles.append((int(m[1]), m[2]))
         elif m := re.fullmatch(rf"{p}tool\({_STR}\);", line):
             tools.add(m[1])
         elif m := re.fullmatch(rf"{p}account\({_STR}\);", line):
@@ -205,6 +217,8 @@ def _parse_block(src: str, index: int) -> _BlockScope:
             cases.append(m[1])
     if len(holders) != 1 or holders[0][0] != index:
         raise AuthzError("malformed", f"block {index}: expected exactly one holder({index}, ..)")
+    if len(roles) > 1 or (roles and roles[0][0] != index):
+        raise AuthzError("malformed", f"block {index}: expected at most one role({index}, ..)")
     if len(expires) != 1 or len(read_only) != 1:
         raise AuthzError("malformed", f"block {index}: missing or duplicate expiry/read_only")
     if index == 0 and len(cases) != 1:
@@ -216,6 +230,7 @@ def _parse_block(src: str, index: int) -> _BlockScope:
         read_only=read_only[0] == "true",
         expires_at=datetime.strptime(expires[0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC),
         case_id=cases[0] if index == 0 else None,
+        role=roles[0][1] if roles else None,
     )
 
 
@@ -343,9 +358,11 @@ class Authority:
         ttl: timedelta = DEFAULT_TTL,
         *,
         read_only: bool = False,
+        role: str | None = None,
         now: datetime | None = None,
     ) -> str:
-        """Mint a root token for `agent_id` on `case_id`."""
+        """Mint a root token for `agent_id` on `case_id`. `role` (e.g. "case_lead") is signed
+        into the authority block; without one the policy layer denies every call."""
         if self._keypair is None:
             raise IdentityError("this Authority is verify-only and cannot mint")
         if ttl <= timedelta(0):
@@ -357,10 +374,13 @@ class Authority:
             read_only=bool(read_only),
             expires_at=_floor_s(_utc(now) + ttl),
             case_id=_check_id(case_id, "case_id"),
+            role=None if role is None else _check_id(role, "role"),
         )
         builder = ba.BiscuitBuilder()
         builder.add_fact(ba.Fact("case({c})", {"c": scope.case_id}))
         builder.add_fact(ba.Fact("holder(0, {a})", {"a": scope.holder}))
+        if scope.role is not None:
+            builder.add_fact(ba.Fact("role(0, {r})", {"r": scope.role}))
         _scope_code(builder, "", scope)
         return builder.build(self._keypair.private_key).to_base64()
 
@@ -384,6 +404,7 @@ class Authority:
         accounts = root.accounts
         read_only = root.read_only
         expires = root.expires_at
+        role = root.role
         signed: list[bool] = []
         for i, s in enumerate(scopes[1:], start=1):
             tools = tools & s.tools
@@ -405,6 +426,13 @@ class Authority:
                         f"hop {i} is not signed by the registered key of {delegator!r}",
                     )
                 signed.append(True)
+            if s.holder == scopes[i - 1].holder:
+                # Narrowing one's own token never changes the role.
+                if s.role is not None and s.role != role:
+                    raise AuthzError("role_changed", f"hop {i} changes the role of {s.holder!r}")
+            else:
+                # A new holder's role is the one its delegator signed; unsigned -> no role.
+                role = s.role if signed[-1] else None
         chain = tuple(s.holder for s in scopes)
         return Principal(
             agent_id=chain[-1],
@@ -416,6 +444,7 @@ class Authority:
             chain=chain,
             hop_signed=tuple(signed),
             token_id=tok.revocation_ids[-1],
+            role=role,
         )
 
     def inspect(self, token: str) -> Principal:
@@ -433,9 +462,14 @@ class Authority:
         read_only: bool | None = None,
         ttl: timedelta | None = None,
         signer: AgentKey | None = None,
+        role: str | None = None,
         now: datetime | None = None,
     ) -> str:
         """Append a narrower hop for `to_agent`. `None` arguments inherit the current value.
+
+        `role`: for a hop to a different agent, the child's role, set by the delegator and
+        signed with `signer` (required when a role is given). For a hop to the same agent the
+        role is inherited and may not change.
 
         Raises AttenuationError if any argument would widen the token (tools or accounts not a
         subset, read_only True -> False, expiry later than the current one), if the token has
@@ -483,10 +517,23 @@ class Authority:
                     f"expiry would extend: {new_exp.isoformat()} > {cur.expires_at.isoformat()}"
                 )
 
+        if to_agent == cur.agent_id:
+            if role is not None and role != cur.role:
+                raise AttenuationError(f"attenuation cannot change the role ({cur.role!r})")
+            new_role = cur.role
+        else:
+            new_role = None if role is None else _check_id(role, "role")
+            if new_role is not None and signer is None:
+                raise AttenuationError(
+                    "a role for another agent must be signed by the delegator (pass signer=)"
+                )
+
         idx = len(cur.chain)
-        scope = _BlockScope(to_agent, new_tools, new_accounts, new_ro, new_exp)
+        scope = _BlockScope(to_agent, new_tools, new_accounts, new_ro, new_exp, role=new_role)
         block = ba.BlockBuilder(None)
         block.add_fact(ba.Fact("holder({i}, {a})", {"i": idx, "a": to_agent}))
+        if new_role is not None:
+            block.add_fact(ba.Fact("role({i}, {r})", {"i": idx, "r": new_role}))
         _scope_code(block, "hop_", scope)
 
         if signer is None:
@@ -572,6 +619,7 @@ def attenuate(
     read_only: bool | None = None,
     ttl: timedelta | None = None,
     signer: AgentKey | None = None,
+    role: str | None = None,
     now: datetime | None = None,
     authority: Authority | None = None,
 ) -> str:
@@ -586,6 +634,7 @@ def attenuate(
         read_only=read_only,
         ttl=ttl,
         signer=signer,
+        role=role,
         now=now,
     )
 

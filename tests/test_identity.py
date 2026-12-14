@@ -402,3 +402,125 @@ def test_random_attenuation_sequences_never_widen(auth):
                     assert t not in nxt.tools
             tok, cur = nxt_tok, nxt
     assert widen_attempts > 10  # the generator really did try to widen
+
+
+# ---------------------------------------------------------------- signed roles
+
+
+@pytest.fixture
+def lead_root(auth):
+    return auth.mint_case_token(
+        "case-7", "case_lead", TOOLS, ACCOUNTS, ttl=timedelta(hours=1), role="case_lead", now=NOW
+    )
+
+
+def test_role_is_minted_into_the_authority_block(auth, root, lead_root):
+    assert auth.inspect(lead_root).role == "case_lead"
+    p = auth.verify(lead_root, tool="save_draft", account=None, now=NOW, writes=True)
+    assert p.role == "case_lead"
+    assert auth.inspect(root).role is None  # no role minted: the policy layer denies
+    assert 'role(0, "case_lead")' in ba.Biscuit.from_base64(
+        lead_root, ba.PublicKey(auth.public_key)
+    ).block_source(0)
+    with pytest.raises(ValueError):
+        auth.mint_case_token("case-7", "case_lead", TOOLS, role='x"; tool("y")', now=NOW)
+
+
+def test_attenuating_your_own_token_keeps_the_role(auth, lead_root):
+    lead = auth.agent_key("case_lead")
+    t = auth.attenuate(lead_root, "case_lead", tools=["save_draft"], now=NOW)
+    assert auth.inspect(t).role == "case_lead"
+    t = auth.attenuate(lead_root, "case_lead", tools=["save_draft"], role="case_lead", now=NOW)
+    assert auth.inspect(t).role == "case_lead"
+    with pytest.raises(AttenuationError, match="cannot change the role"):
+        auth.attenuate(lead_root, "case_lead", role="verifier", signer=lead, now=NOW)
+
+
+def test_delegator_sets_the_childs_role_and_signs_it(auth, lead_root):
+    lead = auth.agent_key("case_lead")
+    t1 = auth.attenuate(
+        lead_root, "analyst-1", tools=TOOLS[:4], role="transaction_analyst", signer=lead, now=NOW
+    )
+    p1 = auth.verify(t1, tool="account_summary", account="B1:A1", now=NOW, agent_id="analyst-1")
+    assert p1.role == "transaction_analyst" and p1.hop_signed == (True,)
+    # the analyst narrows its own token: role carried, unchangeable
+    t2 = auth.attenuate(t1, "analyst-1", tools=["get_transaction"], now=NOW)
+    assert auth.inspect(t2).role == "transaction_analyst"
+    # the analyst delegates on: it names (and signs) the next role
+    analyst = auth.agent_key("analyst-1")
+    t3 = auth.attenuate(
+        t1, "verifier-1", tools=["get_transaction"], role="verifier", signer=analyst, now=NOW
+    )
+    assert auth.inspect(t3).role == "verifier"
+    assert [auth.inspect(t).role for t in (lead_root, t1, t3)] == [
+        "case_lead",
+        "transaction_analyst",
+        "verifier",
+    ]
+
+
+def test_a_role_for_another_agent_needs_the_delegators_signature(auth, lead_root):
+    with pytest.raises(AttenuationError, match="signed by the delegator"):
+        auth.attenuate(lead_root, "analyst-1", role="transaction_analyst", now=NOW)
+    # an unsigned hop to another agent carries no role (and is rejected in strict mode)
+    unsigned = auth.attenuate(lead_root, "analyst-1", now=NOW)
+    assert auth.inspect(unsigned).role is None
+    # a signed hop that names no role: no role either
+    signed = auth.attenuate(lead_root, "analyst-1", signer=auth.agent_key("case_lead"), now=NOW)
+    assert auth.inspect(signed).role is None
+
+
+def _raw_hop(auth, token, holder, idx, role_facts, signer=None):
+    tok = ba.Biscuit.from_base64(token, ba.PublicKey(auth.public_key))
+    block = ba.BlockBuilder(None)
+    block.add_fact(ba.Fact("holder({i}, {a})", {"i": idx, "a": holder}))
+    for i, r in role_facts:
+        block.add_fact(ba.Fact("role({i}, {r})", {"i": i, "r": r}))
+    scope = identity._BlockScope(holder, frozenset(TOOLS), None, False, NOW + timedelta(hours=1))
+    identity._scope_code(block, "hop_", scope)
+    if signer is None:
+        return tok.append(block).to_base64()
+    third = tok.third_party_request().create_block(signer.keypair.private_key, block)
+    return tok.append_third_party(signer.keypair.public_key, third).to_base64()
+
+
+def test_hand_made_blocks_cannot_change_or_forge_a_role(auth, lead_root):
+    # the holder appends a block to itself claiming another role
+    evil = _raw_hop(auth, lead_root, "case_lead", 1, [(1, "verifier")])
+    assert deny_reason(auth, evil, tool="save_draft", account=None) == "role_changed"
+    # ... or signs it with its own key: still not allowed to change its role
+    evil = _raw_hop(auth, lead_root, "case_lead", 1, [(1, "verifier")], auth.agent_key("case_lead"))
+    assert deny_reason(auth, evil, tool="save_draft", account=None) == "role_changed"
+    # unsigned hop to someone else claiming a role: the claim is ignored (no role)
+    claim = _raw_hop(auth, lead_root, "intruder", 1, [(1, "case_lead")])
+    assert auth.inspect(claim).role is None
+    # a hop signed by someone other than the delegator is rejected outright
+    mallory = auth.agent_key("mallory")
+    forged = _raw_hop(auth, lead_root, "intruder", 1, [(1, "case_lead")], mallory)
+    assert deny_reason(auth, forged, tool="save_draft", account=None) == "bad_hop_signature"
+    # two roles, or a role for another block index, are malformed
+    two = _raw_hop(auth, lead_root, "case_lead", 1, [(1, "case_lead"), (1, "verifier")])
+    assert deny_reason(auth, two, tool="save_draft", account=None) == "malformed"
+    wrong_idx = _raw_hop(auth, lead_root, "x", 1, [(0, "case_lead")])
+    assert deny_reason(auth, wrong_idx, tool="save_draft", account=None) == "malformed"
+
+
+def test_strict_authority_requires_signed_role_hops(auth, lead_root):
+    lead = auth.agent_key("case_lead")
+    strict = Authority.from_public_key(
+        auth.public_key, auth.agent_public_keys, require_signed_hops=True
+    )
+    t = auth.attenuate(lead_root, "writer-1", role="report_writer", signer=lead, now=NOW)
+    assert strict.inspect(t).role == "report_writer"
+    unsigned = auth.attenuate(lead_root, "writer-1", now=NOW)
+    with pytest.raises(AuthzError) as ei:
+        strict.inspect(unsigned)
+    assert ei.value.reason == "unsigned_hop"
+
+
+def test_module_level_attenuate_passes_the_role(auth, lead_root):
+    lead = auth.agent_key("case_lead")
+    t = identity.attenuate(
+        lead_root, "analyst-1", role="transaction_analyst", signer=lead, authority=auth, now=NOW
+    )
+    assert auth.inspect(t).role == "transaction_analyst"
