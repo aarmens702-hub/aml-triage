@@ -13,6 +13,9 @@ dependencies = [
     "kaggle>=1.7",
     "six>=1.17.0",
     "mcp>=2.3.0",
+    "biscuit-python>=0.4.0",
+    "opentelemetry-sdk>=1.46.1",
+    "cedarpy>=4.12.2",
 ]
 
 [dependency-groups]

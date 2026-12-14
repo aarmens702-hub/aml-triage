@@ -174,7 +174,7 @@ run index is the outer loop, so a full pass over the sample finishes before any 
 
 ```bash
 cd aml-triage
-# sample file: one alert id (edge_id from outputs/baseline/alerts.parquet) per line,
+# sample file: one alert id (edge_id from outputs/alerts.parquet) per line,
 # or a csv/parquet/json(l) with an edge_id or alert_id column.
 nice -n 10 uv run python scripts/run_agent.py --sample <sample.txt> --limit 10   # usage check
 nice -n 10 uv run python scripts/run_agent.py --sample <sample.txt>              # main: 200 past

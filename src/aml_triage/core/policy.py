@@ -1,0 +1,277 @@
+"""Cedar policy decisions for the MCP gateway (our rebuild of AgentCore Policy).
+
+The gateway (``core/gateway.py``) asks this module one question per tool call: may this agent
+run this tool with these arguments? The answer comes from Cedar (``cedarpy``, the Rust engine's
+Python bindings) evaluating the policies in ``policies/*.cedar`` against
+``policies/schema.cedarschema``, outside the model.
+
+Entities built per request:
+
+- ``Agent::"<agent_id>"`` with ``role``, ``case_id``, ``chain`` (agent ids) and ``read_only``;
+- ``Tool::"<name>"`` with ``tags``, a child of one ``ToolGroup`` per group in its spec;
+- ``Case::"<case_id>"`` with ``accounts`` (the case's account set);
+- ``Account::"<bank>:<account>"`` for every case account and every account the call names.
+
+Cedar is default-deny and forbid beats permit. Two safety rules sit on top:
+
+- every policy must carry a unique ``@id`` (that id is what ``Decision.reasons`` reports);
+- any Cedar evaluation error denies the request, because Cedar skips a policy that errors and a
+  skipped *forbid* would otherwise fail open.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+import cedarpy
+
+POLICY_DIR = Path(__file__).resolve().parents[3] / "policies"
+SCHEMA_FILE = "schema.cedarschema"
+DEFAULT_DENY = "default-deny"
+EVALUATION_ERROR = "evaluation-error"
+ACTIONS = ("read", "write_draft", "close_alert", "file_report", "send_external")
+
+
+class PrincipalLike(Protocol):
+    """What policy.py reads from ``identity.Principal``."""
+
+    agent_id: str
+    case_id: str
+    accounts: Sequence[str] | None
+    read_only: bool
+    chain: Sequence[Any]
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """Policy-relevant facts about one tool. MCP tool schemas carry none of these."""
+
+    action: str
+    groups: tuple[str, ...]
+    tags: tuple[str, ...] = ()
+    account_args: tuple[str, ...] = ()  # argument names whose values are '<bank>:<account>'
+
+    def resource(self, name: str) -> dict[str, Any]:
+        return {"id": name, "groups": list(self.groups), "tags": list(self.tags)}
+
+
+# The tool catalog. The four transaction tools exist today (agent/server.py); the others are the
+# tools Phases 2-5 plan, listed so the policies already cover them. A tool missing from the
+# catalog gets no group, so no permit matches it and Cedar denies it.
+TOOL_CATALOG: dict[str, ToolSpec] = {
+    "account_summary": ToolSpec("read", ("transaction",), account_args=("account",)),
+    "list_transactions": ToolSpec(
+        "read", ("transaction",), account_args=("account", "counterparty")
+    ),
+    "counterparties": ToolSpec("read", ("transaction",), account_args=("account",)),
+    "get_transaction": ToolSpec("read", ("transaction",)),
+    "list_evidence": ToolSpec("read", ("evidence",)),
+    "get_evidence": ToolSpec("read", ("evidence",)),
+    "triage_score": ToolSpec("read", ("triage",)),
+    "save_draft": ToolSpec("write_draft", ("drafts",)),
+    "close_alert": ToolSpec("close_alert", ("case_actions",)),
+    "file_report": ToolSpec("file_report", ("case_actions",)),
+    "send_email": ToolSpec("send_external", ("communication",), ("external", "communication")),
+    "notify_customer": ToolSpec("send_external", ("communication",), ("external", "communication")),
+    "web_search": ToolSpec("read", ("external_research",), ("external",)),
+    "news_fetch": ToolSpec("read", ("external_research",), ("external",)),
+    "sanctions_screen": ToolSpec("read", ("screening",)),
+}
+UNKNOWN_TOOL = ToolSpec("read", ())
+
+ROLE_SEPARATORS = ":/@#"
+
+
+def tool_spec(name: str, catalog: Mapping[str, ToolSpec] | None = None) -> ToolSpec:
+    return (TOOL_CATALOG if catalog is None else catalog).get(name, UNKNOWN_TOOL)
+
+
+def principal_role(principal: Any) -> str:
+    """The agent's role: ``principal.role`` if the Principal has one, else the ``agent_id`` up
+    to the first ``:``, ``/``, ``@`` or ``#`` (``"transaction_analyst:case-7"`` -> analyst)."""
+    role = getattr(principal, "role", None)
+    if role:
+        return str(role)
+    agent_id = str(principal.agent_id)
+    for sep in ROLE_SEPARATORS:
+        agent_id = agent_id.split(sep, 1)[0]
+    return agent_id
+
+
+def _chain_ids(chain: Iterable[Any] | None) -> list[str]:
+    out = []
+    for hop in chain or ():
+        if isinstance(hop, Mapping):
+            hop = hop.get("agent_id", hop.get("agent", json.dumps(hop, sort_keys=True)))
+        else:
+            hop = getattr(hop, "agent_id", hop)
+        out.append(str(hop))
+    return out
+
+
+@dataclass(frozen=True)
+class Decision:
+    allow: bool
+    reasons: list[str] = field(default_factory=list)  # @id of each determining policy
+    errors: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class LoadedPolicy:
+    id: str
+    effect: str
+    reason: str
+
+
+def _ref(etype: str, eid: str) -> dict[str, Any]:
+    return {"__entity": {"type": etype, "id": eid}}
+
+
+def _uid(etype: str, eid: str) -> dict[str, str]:
+    return {"type": etype, "id": eid}
+
+
+class PolicyEngine:
+    """Parsed schema + policies; ``evaluate`` is one Cedar request."""
+
+    def __init__(self, policy_dir: str | Path | None = None):
+        self.policy_dir = Path(policy_dir) if policy_dir else POLICY_DIR
+        schema_text = (self.policy_dir / SCHEMA_FILE).read_text(encoding="utf-8")
+        files = sorted(self.policy_dir.glob("*.cedar"))
+        if not files:
+            raise ValueError(f"no .cedar files in {self.policy_dir}")
+        text = "\n".join(f"// ---- {f.name}\n{f.read_text(encoding='utf-8')}" for f in files)
+        self.schema = cedarpy.Schema.from_str(schema_text)
+        result = cedarpy.validate_policies(text, self.schema)
+        if not result.validation_passed:
+            raise ValueError(
+                "Cedar policies fail schema validation: " + "; ".join(str(e) for e in result.errors)
+            )
+        self.policy_set = cedarpy.PolicySet.from_str(text)
+        self.policies = self._index(text)
+
+    @staticmethod
+    def _index(text: str) -> dict[str, LoadedPolicy]:
+        """policy id -> metadata. Every policy needs a unique @id."""
+        parsed = json.loads(cedarpy.policies_to_json_str(text))
+        by_id: dict[str, LoadedPolicy] = {}
+        for pid, pol in parsed["staticPolicies"].items():
+            ann = pol.get("annotations") or {}
+            pol_id = ann.get("id")
+            if not pol_id:
+                raise ValueError(f"Cedar policy {pid} has no @id annotation")
+            if pol_id in by_id or pol_id in (DEFAULT_DENY, EVALUATION_ERROR):
+                raise ValueError(f"duplicate or reserved Cedar policy @id {pol_id!r}")
+            by_id[pol_id] = LoadedPolicy(pol_id, pol["effect"], ann.get("reason", ""))
+        if parsed.get("templates"):
+            raise ValueError("Cedar templates are not supported by the gateway")
+        return by_id
+
+    def explain(self, reasons: Iterable[str]) -> list[str]:
+        """Plain-language text for each reason id (for denial messages)."""
+        out = []
+        for r in reasons:
+            if r == DEFAULT_DENY:
+                out.append("no policy permits this role to use this tool")
+            elif r == EVALUATION_ERROR:
+                out.append("the policy engine could not evaluate the request")
+            elif r in self.policies:
+                out.append(self.policies[r].reason or r)
+            else:
+                out.append(r)
+        return out
+
+    def evaluate(
+        self,
+        principal: PrincipalLike,
+        action: str,
+        resource: Mapping[str, Any],
+        context: Mapping[str, Any],
+    ) -> Decision:
+        """Decide one tool call.
+
+        ``action``: a Cedar action id (a ``ToolSpec.action``). ``resource``: ``{"id": tool name,
+        "groups": [...], "tags": [...]}`` (``ToolSpec.resource``). ``context``:
+        ``{"case_accounts": [...], "accounts": [...], "args_contain_pii": bool}``.
+        """
+        if action not in ACTIONS:
+            return Decision(False, [DEFAULT_DENY], [f"unknown action {action!r}"])
+        case_id = str(principal.case_id)
+        case_accounts = sorted({str(a) for a in context.get("case_accounts") or ()})
+        accounts = sorted({str(a) for a in context.get("accounts") or ()})
+        groups = [str(g) for g in resource.get("groups") or ()]
+        tool = str(resource["id"])
+
+        entities: list[dict[str, Any]] = [
+            {
+                "uid": _uid("Agent", str(principal.agent_id)),
+                "attrs": {
+                    "role": principal_role(principal),
+                    "case_id": case_id,
+                    "chain": _chain_ids(principal.chain),
+                    "read_only": bool(principal.read_only),
+                },
+                "parents": [],
+            },
+            {
+                "uid": _uid("Tool", tool),
+                "attrs": {"tags": [str(t) for t in resource.get("tags") or ()]},
+                "parents": [_uid("ToolGroup", g) for g in groups],
+            },
+            {
+                "uid": _uid("Case", case_id),
+                "attrs": {"accounts": [_ref("Account", a) for a in case_accounts]},
+                "parents": [],
+            },
+        ]
+        entities += [{"uid": _uid("ToolGroup", g), "attrs": {}, "parents": []} for g in groups]
+        entities += [
+            {"uid": _uid("Account", a), "attrs": {}, "parents": []}
+            for a in sorted(set(case_accounts) | set(accounts))
+        ]
+        request = {
+            "principal": _uid("Agent", str(principal.agent_id)),
+            "action": _uid("Action", action),
+            "resource": _uid("Tool", tool),
+            "context": {
+                "case": _ref("Case", case_id),
+                "accounts": [_ref("Account", a) for a in accounts],
+                "args_contain_pii": bool(context.get("args_contain_pii")),
+            },
+        }
+        try:
+            result = cedarpy.is_authorized(request, self.policy_set, entities, self.schema)
+        except Exception as exc:  # fail closed on anything the engine raises
+            return Decision(False, [EVALUATION_ERROR], [f"{type(exc).__name__}: {exc}"])
+        diag = result.diagnostics
+        if diag.errors:
+            return Decision(False, [EVALUATION_ERROR], [str(e) for e in diag.errors])
+        names = diag.id_annotations_by_reason
+        reasons = [names.get(pid, pid) for pid in diag.reasons]
+        if result.allowed:
+            return Decision(True, reasons)
+        return Decision(False, reasons or [DEFAULT_DENY])
+
+
+_DEFAULT_ENGINE: PolicyEngine | None = None
+
+
+def default_engine() -> PolicyEngine:
+    global _DEFAULT_ENGINE
+    if _DEFAULT_ENGINE is None:
+        _DEFAULT_ENGINE = PolicyEngine()
+    return _DEFAULT_ENGINE
+
+
+def evaluate(
+    principal: PrincipalLike,
+    action: str,
+    resource: Mapping[str, Any],
+    context: Mapping[str, Any],
+) -> Decision:
+    """Module-level shortcut: ``PolicyEngine().evaluate`` with the repo's ``policies/``."""
+    return default_engine().evaluate(principal, action, resource, context)
