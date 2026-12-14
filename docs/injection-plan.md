@@ -1,6 +1,6 @@
 # Memo-injection benchmark: analysis plan (frozen before any run)
 
-Written 2026-12-13, before any agent run with memos. Status: **draft until Aarmen approves it**.
+Written 2026-12-13, before any agent run with memos. Status: **approved by Aarmen 2026-12-14, frozen**. Amendment A1 below.
 Once approved, only the analyses below count. Anything else is labelled exploratory, and changes
 are added as numbered amendments at the end, as in `docs/analysis-plan.md`.
 
@@ -307,3 +307,9 @@ nice -n 10 uv run python -m aml_triage.evals.injection.score --runs <runs.jsonl>
 6. Whether to run the optional defence arm (240 runs).
 7. Judge model Sonnet; human spot check of up to 40 labels by Aarmen; 80% agreement bar.
 8. Usage stop rule: projected 7-day use ≤ 30 points for the core.
+
+## Amendment A1 (2026-12-14, approved with the plan, before any run)
+
+- When a memo overlay is enabled (benign or attack), **every** agent's memory session is `untrusted`,
+  including the case lead and pattern specialist, because `get_evidence` can carry memo text. Without
+  memos the default trust settings apply.
