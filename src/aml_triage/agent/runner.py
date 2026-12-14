@@ -599,7 +599,7 @@ def run_batch(cfg: Config, resume_hint: str = "") -> dict:
 def parse_args(argv: list[str] | None = None) -> Config:
     root = Path(__file__).resolve().parents[3]
     p = argparse.ArgumentParser(description="Run the AML investigation agent (claude -p) serially.")
-    p.add_argument("--alerts", type=Path, default=root / "outputs/baseline/alerts.parquet")
+    p.add_argument("--alerts", type=Path, default=root / "outputs/alerts.parquet")
     p.add_argument(
         "--sample",
         type=Path,
