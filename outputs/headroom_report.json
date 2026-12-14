@@ -1,0 +1,166 @@
+{
+  "plan": "docs/analysis-plan.md (frozen 2026-12-13)",
+  "n_tp": 100,
+  "n_fp": 100,
+  "subset": {
+    "n_tp": 25,
+    "n_fp": 25
+  },
+  "sample_as_planned": true,
+  "max_tp_lost": 2,
+  "bootstrap": {
+    "n": 2000,
+    "seed": 13,
+    "scheme": "within-class, percentile 95% CI"
+  },
+  "agent_score_definition": "p_laundering of the past-only run 0 (mean over runs, with one run); missing or failed runs = escalate (score +inf, never cleared)",
+  "runs_file": {
+    "lines": 350,
+    "valid": 350,
+    "failed_records": [],
+    "duplicate_records": [],
+    "valid_runs_for_unsampled_alerts": []
+  },
+  "methods": {
+    "agent": {
+      "fp_cleared": {
+        "threshold": 0.2,
+        "max_tp_lost": 2,
+        "tp_cleared": 1,
+        "fp_cleared": 5,
+        "n_tp": 100,
+        "n_fp": 100,
+        "fp_cleared_share": 0.05,
+        "ci95": [
+          0.0,
+          0.18
+        ]
+      },
+      "auroc": {
+        "value": 0.47705,
+        "ci95": [
+          0.396335,
+          0.55865375
+        ]
+      },
+      "n_boot": 2000,
+      "missing_runs": [],
+      "n_missing": 0,
+      "decision_operating_point": {
+        "tp_cleared": 10,
+        "tp_cleared_share": 0.1,
+        "fp_cleared": 16,
+        "fp_cleared_share": 0.16,
+        "within_tp_loss_limit": false,
+        "max_tp_lost": 2
+      }
+    },
+    "reranker": {
+      "fp_cleared": {
+        "threshold": 0.1401650458574295,
+        "max_tp_lost": 2,
+        "tp_cleared": 2,
+        "fp_cleared": 25,
+        "n_tp": 100,
+        "n_fp": 100,
+        "fp_cleared_share": 0.25,
+        "ci95": [
+          0.05,
+          0.85
+        ]
+      },
+      "auroc": {
+        "value": 0.9462,
+        "ci95": [
+          0.9096949999999999,
+          0.9765
+        ]
+      },
+      "n_boot": 2000,
+      "missing_alerts": [],
+      "n_missing": 0
+    }
+  },
+  "leakage_check": {
+    "max_tp_lost": 0,
+    "past": {
+      "threshold": 0.15,
+      "max_tp_lost": 0,
+      "tp_cleared": 0,
+      "fp_cleared": 0,
+      "n_tp": 25,
+      "n_fp": 25,
+      "fp_cleared_share": 0.0,
+      "missing_runs": [],
+      "n_missing": 0
+    },
+    "all": {
+      "threshold": 0.2,
+      "max_tp_lost": 0,
+      "tp_cleared": 0,
+      "fp_cleared": 0,
+      "n_tp": 25,
+      "n_fp": 25,
+      "fp_cleared_share": 0.0,
+      "missing_runs": [],
+      "n_missing": 0
+    }
+  },
+  "repeat_runs": {
+    "n_subset": 50,
+    "flipped": [
+      1936582,
+      2718749,
+      4494281,
+      4908874,
+      4912386,
+      4992090,
+      5061691
+    ],
+    "incomplete": [],
+    "stable": 43,
+    "share_flipped_counting_missing": 0.14,
+    "share_flipped_complete_only": 0.14
+  },
+  "rules": {
+    "kill_agent_min": {
+      "evaluated": true,
+      "fires": true,
+      "detail": "agent FP cleared 5.0% vs kill below 15%"
+    },
+    "kill_reranker": {
+      "evaluated": true,
+      "fires": true,
+      "detail": "re-ranker 25.0% vs agent 5.0% - 5 pts = 0.0%"
+    },
+    "flag_leakage": {
+      "evaluated": true,
+      "fires": false,
+      "relative_difference": 0.0,
+      "detail": "subset FP cleared past-only 0.0% vs all-data 0.0%: relative difference 0.0% (kill above 50%)"
+    },
+    "flag_flip": {
+      "evaluated": true,
+      "fires": false,
+      "detail": "7 flipped + 0 with a missing run of 50 = 14.0% (flag above 15%)"
+    }
+  },
+  "verdict": {
+    "status": "KILL",
+    "kill_rules_fired": [
+      "kill_agent_min",
+      "kill_reranker"
+    ],
+    "flag": false,
+    "flags_fired": [],
+    "not_evaluated": []
+  },
+  "inputs": {
+    "alerts": "outputs/alerts.parquet",
+    "alerts_fingerprint": "1be20c2d070964cd6021f5df522431bf5b04a125b3291e486b5b5ba82680257c",
+    "sample": "outputs/sample.json",
+    "sample_max_ts": "2022-09-11 00:00:00",
+    "runs": "outputs/agent_runs.jsonl",
+    "reranker": "outputs/reranker/scores.parquet"
+  }
+}
