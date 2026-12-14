@@ -1,0 +1,1073 @@
+"""Orchestrator: one case, one root token, one gateway and one SDK query per agent.
+
+``investigate(alert_id)``:
+
+1. Opens the case (``aml_triage.case.open_case``): case id, alert, account set, cutoff.
+2. The Authority mints the **root case token** for ``case_lead`` with the case's full authority
+   (every tool any agent on the case may need, the case's accounts, 2 h expiry). Only the
+   orchestrator holds it.
+3. Every agent run gets its own **hop**: the root token attenuated to that role's minimal tools
+   (read-only except the lead, which may ``save_draft``), signed with the delegator's (the case
+   lead's) agent key, with the role set in the token when ``identity`` supports it. The lead's own
+   connection is a self-hop with the lead's four tools, so the lead holds delegation authority
+   (through the orchestrator) but cannot use specialist tools itself.
+4. For each run the orchestrator writes the token to a 0600 file in a private temp dir, starts
+   that agent's **own gateway** (MCP stdio config: ``python -m aml_triage.core.gateway
+   --token-file ... --agent-id <role> --case-id ... --case-accounts ... --upstream <tool
+   server>...``) and runs the agent as its own Agent SDK query (sdk_runner.py). The agent sees
+   tools only through that gateway; the raw tool servers are the gateway's subprocesses.
+5. The lead (an LLM) plans and calls ``delegate(role, task)``, an in-process SDK tool that calls
+   back into the orchestrator. The lead never sees a token. A writer delegation always runs the
+   ELMI-style check: deterministic checker (checker.py) + an independent LLM verifier that sees
+   only the cited records, never the writer's reasoning or any label; one revision round; what
+   is left becomes open issues.
+6. Writes ``outputs/cases/<case_id>/report.json`` and ``report.md``, verifies the case's audit
+   chain and checks that every gateway tool call has an audit record.
+
+The recommendation is ``escalate_for_review`` or ``low_priority_for_review``: a queue position
+for a human. Nothing here can clear, close or file an alert.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import shlex
+import shutil
+import sys
+import tempfile
+from collections import Counter
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from aml_triage.assistant import agents as A
+from aml_triage.assistant.checker import CheckResult, check_draft, ledger_tx_ids
+from aml_triage.assistant.sdk_runner import (
+    AgentRunResult,
+    AgentRunSpec,
+    CleanRunError,
+    QueryFn,
+    UsageLimitError,
+    clean_environment,
+    run_agent,
+)
+from aml_triage.core import audit as audit_mod
+from aml_triage.core import tracing
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_CASES_ROOT = REPO_ROOT / "outputs" / "cases"
+DEFAULT_AGENT_VIEW = REPO_ROOT / "data" / "processed" / "agent_tx.parquet"
+REPORT_SCHEMA_VERSION = 1
+LEDGER_DIR = "ledger"  # <case_dir>/ledger/<agent_id>.jsonl: tool ledgers = the evidence (2A)
+
+
+# ---- configuration ----------------------------------------------------------------------------
+
+
+@dataclass
+class OrchestratorConfig:
+    model: str = "haiku"
+    cases_root: Path = DEFAULT_CASES_ROOT
+    agent_view: Path = DEFAULT_AGENT_VIEW
+    key_dir: Path | None = None  # identity key dir (default data/keys/)
+    python: str = sys.executable
+    cli_path: str | None = None  # Claude Code binary (default: the SDK's bundled CLI)
+    root_ttl: timedelta = timedelta(hours=2)
+    hop_ttl: timedelta = timedelta(minutes=30)
+    max_delegations: int = 6
+    max_turns: dict[str, int] = field(default_factory=dict)  # per-role overrides
+    digest_key_file: Path | None = None
+    tracing_global: bool = True
+    memory_dir: Path | None = None  # Phase 3 memory store (default outputs/memory)
+    analyst_id: str | None = None  # whose analyst_prefs the lead and writer may read
+    seal_memory: bool = True  # seal the case's memory notes when the investigation ends
+
+
+@dataclass
+class CaseResult:
+    case_id: str
+    alert_id: int
+    case_dir: Path
+    report: dict[str, Any]
+    report_path: Path
+    report_md_path: Path
+
+
+class ToolServers:
+    """Command lines of the raw tool servers. Only gateways start them, as their upstreams."""
+
+    def __init__(
+        self,
+        python: str,
+        agent_view: Path,
+        memory_dir: Path | None = None,
+        analyst_id: str | None = None,
+    ):
+        self.python = python
+        self.agent_view = Path(agent_view).resolve()
+        self.memory_dir = None if memory_dir is None else Path(memory_dir).resolve()
+        self.analyst_id = analyst_id
+
+    def command(
+        self,
+        name: str,
+        *,
+        case: Any,
+        case_dir: Path,
+        ledger: Path,
+        role: str,
+        agent_id: str,
+        accounts_file: Path,
+    ) -> list[str]:
+        py = self.python
+        if name == "tx":
+            cutoff = case.cutoff
+            cutoff_s = cutoff.isoformat(sep=" ") if isinstance(cutoff, datetime) else str(cutoff)
+            return [
+                py, "-m", "aml_triage.agent.server", "--tx", str(self.agent_view),
+                "--cutoff", cutoff_s, "--log", str(ledger),
+            ]  # fmt: skip
+        if name == "evidence":
+            return [py, "-m", "aml_triage.agent.evidence_server", "--case-dir", str(case_dir)]
+        if name == "triage":
+            return [py, "-m", "aml_triage.agent.triage_server", "--alert-id", str(case.alert_id)]
+        if name == "memory":
+            cmd = [
+                py, "-m", "aml_triage.agent.memory_server", "--case-id", case.case_id,
+                "--case-accounts", str(accounts_file), "--agent-id", agent_id,
+                "--session-label", A.ROLES[role].memory_session_label,
+            ]  # fmt: skip
+            if self.analyst_id and role in (A.CASE_LEAD, A.REPORT_WRITER):
+                cmd += ["--analyst-id", self.analyst_id]
+            if self.memory_dir is not None:
+                cmd += ["--memory-dir", str(self.memory_dir)]
+            return cmd
+        raise ValueError(f"unknown tool server {name!r}")
+
+
+def _default_open_case(cfg: OrchestratorConfig) -> Callable[[int], Any]:
+    def open_(alert_id: int) -> Any:
+        from aml_triage.case import open_case  # Phase 2A
+
+        return open_case(alert_id, root=cfg.cases_root, view=cfg.agent_view)
+
+    return open_
+
+
+def _supports(fn: Callable[..., Any], param: str) -> bool:
+    try:
+        return param in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+@dataclass
+class Hop:
+    """One token hop handed to one agent run (recorded in report.json; no token)."""
+
+    seq: int
+    role: str
+    agent_id: str
+    purpose: str
+    token_id: str
+    chain: list[str]
+    hop_signed: list[bool]
+    tools: list[str]
+    read_only: bool
+    expires_at: str
+    role_in_token: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(self.__dict__)
+
+
+# ---- the orchestrator -------------------------------------------------------------------------
+
+
+class Orchestrator:
+    def __init__(
+        self,
+        config: OrchestratorConfig | None = None,
+        *,
+        open_case: Callable[[int], Any] | None = None,
+        query_fn: QueryFn | None = None,
+        authority: Any = None,
+        tool_servers: ToolServers | None = None,
+        lookup_factory: Callable[[Any], Callable[[int], Mapping[str, Any] | None]] | None = None,
+    ):
+        self.cfg = config or OrchestratorConfig()
+        self._open_case = open_case or _default_open_case(self.cfg)
+        self.query_fn = query_fn
+        self._authority = authority
+        self.tool_servers = tool_servers or ToolServers(
+            self.cfg.python, self.cfg.agent_view, self.cfg.memory_dir, self.cfg.analyst_id
+        )
+        self._lookup_factory = lookup_factory or _store_lookup(self.cfg.agent_view)
+
+    # -- identity --------------------------------------------------------------------------------
+
+    @property
+    def authority(self) -> Any:
+        if self._authority is None:
+            from aml_triage.core import identity
+
+            self._authority = identity.Authority(
+                self.cfg.key_dir or identity.DEFAULT_KEY_DIR, require_signed_hops=True
+            )
+        return self._authority
+
+    async def investigate(self, alert_id: int) -> CaseResult:
+        with clean_environment():
+            return await _CaseRun(self, int(alert_id)).run()
+
+
+def _store_lookup(agent_view: Path) -> Callable[[Any], Callable[[int], Mapping[str, Any] | None]]:
+    """Ground truth for the checker: the same past-only view the tools read."""
+
+    def factory(case: Any) -> Callable[[int], Mapping[str, Any] | None]:
+        store = None
+
+        def lookup(tx_id: int) -> Mapping[str, Any] | None:
+            nonlocal store
+            if store is None:
+                from aml_triage.agent.store import TxStore
+
+                store = TxStore(agent_view, case.cutoff, memory_limit="512MB", threads=2)
+            return store.get_transaction(int(tx_id)).get("transaction")
+
+        return lookup
+
+    return factory
+
+
+class _CaseRun:
+    """State of one investigation."""
+
+    def __init__(self, orch: Orchestrator, alert_id: int):
+        self.o = orch
+        self.cfg = orch.cfg
+        self.alert_id = alert_id
+        self.case: Any = None
+        self.case_dir: Path = Path()
+        self.runs: list[AgentRunResult] = []
+        self.hops: list[Hop] = []
+        self.delegations: list[dict[str, Any]] = []
+        self.outputs: dict[str, Any] = {}  # latest structured output per role
+        self.final_draft: dict[str, Any] | None = None
+        self.checks: list[dict[str, Any]] = []
+        self.verifications: list[dict[str, Any]] = []
+        self._abort: BaseException | None = None
+        self._lock: Any = None
+        self._lead_ctx: Any = None
+        self._tok_dir: Path | None = None
+        self._lookup: Callable[[int], Mapping[str, Any] | None] | None = None
+        self._linked_seqs: set[int] = set()
+
+    # -- paths -----------------------------------------------------------------------------------
+
+    @property
+    def runs_dir(self) -> Path:
+        return self.case_dir / "runs"
+
+    @property
+    def audit_path(self) -> Path:
+        return self.case_dir / "audit.jsonl"
+
+    @property
+    def ledger_dir(self) -> Path:
+        return self.case_dir / LEDGER_DIR
+
+    def ledger_for(self, agent_id: str) -> Path:
+        return self.ledger_dir / f"{agent_id.replace(':', '_').replace('/', '_')}.jsonl"
+
+    # -- main ------------------------------------------------------------------------------------
+
+    async def run(self) -> CaseResult:
+        import anyio
+
+        self._lock = anyio.Lock()
+        self.case = self.o._open_case(self.alert_id)
+        self.case_dir = Path(
+            getattr(self.case, "case_dir", None) or self.cfg.cases_root / self.case.case_id
+        )
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        self.accounts_file = self.runs_dir / "case_accounts.json"
+        self.accounts_file.write_text(json.dumps(sorted(self.case.accounts)))
+        self._audit_start = self._audit_head_seq()
+        self._tok_dir = Path(tempfile.mkdtemp(prefix="aml-tokens-"))
+        os.chmod(self._tok_dir, 0o700)
+        tracing.init_tracing(
+            "aml-assistant", self.case_dir / "traces.jsonl", set_global=self.cfg.tracing_global
+        )
+        started = datetime.now(UTC)
+        try:
+            with tracing.span(
+                "investigate",
+                case_id=self.case.case_id,
+                alert_id=self.alert_id,
+                model=self.cfg.model,
+            ):
+                self._mint_root()
+                lead = await self._run_lead()
+                if self._abort is not None:
+                    raise self._abort
+                self.memory = self._seal_memory()
+            report = self._report(lead, started)
+        finally:
+            tracing.shutdown_tracing()
+            shutil.rmtree(self._tok_dir, ignore_errors=True)
+        report_path = self.case_dir / "report.json"
+        report_path.write_text(json.dumps(report, indent=1, default=str) + "\n")
+        md_path = self.case_dir / "report.md"
+        md_path.write_text(render_markdown(report))
+        return CaseResult(
+            self.case.case_id, self.alert_id, self.case_dir, report, report_path, md_path
+        )
+
+    # -- tokens ----------------------------------------------------------------------------------
+
+    def _mint_root(self) -> None:
+        auth = self.o.authority
+        kw: dict[str, Any] = {
+            "tools": A.CASE_TOOLS,
+            "accounts": sorted(self.case.accounts),
+            "ttl": self.cfg.root_ttl,
+            "read_only": False,
+        }
+        if _supports(auth.mint_case_token, "role"):
+            kw["role"] = A.CASE_LEAD
+        self._root = auth.mint_case_token(self.case.case_id, A.CASE_LEAD, **kw)
+        self._lead_key = auth.agent_key(A.CASE_LEAD)
+
+    def _hop(self, role: str, purpose: str) -> tuple[str, Hop]:
+        """Attenuate the root token for one run of ``role``, signed by the delegator's key."""
+        auth = self.o.authority
+        spec = A.ROLES[role]
+        kw: dict[str, Any] = {
+            "tools": spec.tools,
+            "accounts": sorted(self.case.accounts),
+            "read_only": spec.read_only,
+            "signer": self._lead_key,
+        }
+        if role != A.CASE_LEAD:
+            kw["ttl"] = self.cfg.hop_ttl
+        role_in_token = _supports(auth.attenuate, "role")
+        if role_in_token:
+            kw["role"] = role
+        token = auth.attenuate(self._root, role, **kw)
+        p = auth.inspect(token)
+        hop = Hop(
+            seq=len(self.hops) + 1,
+            role=role,
+            agent_id=p.agent_id,
+            purpose=purpose,
+            token_id=p.token_id,
+            chain=list(p.chain),
+            hop_signed=list(p.hop_signed),
+            tools=sorted(p.tools),
+            read_only=p.read_only,
+            expires_at=p.expires_at.isoformat(),
+            role_in_token=role_in_token,
+        )
+        self.hops.append(hop)
+        audit_mod.AuditLog(self.audit_path).append(
+            {
+                "type": "delegation",
+                "case_id": self.case.case_id,
+                "from": A.CASE_LEAD,
+                "to": role,
+                "purpose": purpose,
+                "chain": hop.chain,
+                "token_id": hop.token_id,
+                "tools": hop.tools,
+                "read_only": hop.read_only,
+            }
+        )
+        return token, hop
+
+    # -- gateways --------------------------------------------------------------------------------
+
+    def _gateway_config(self, role: str, agent_id: str, token_file: Path, ledger: Path) -> dict:
+        cmds = [
+            self.o.tool_servers.command(
+                u,
+                case=self.case,
+                case_dir=self.case_dir,
+                ledger=ledger,
+                role=role,
+                agent_id=agent_id,
+                accounts_file=self.accounts_file,
+            )
+            for u in A.ROLES[role].upstreams
+        ]
+        args = [
+            "-m", "aml_triage.core.gateway",
+            "--audit", str(self.audit_path),
+            "--agent-id", agent_id,
+            "--case-id", self.case.case_id,
+            "--case-accounts", str(self.accounts_file),
+            "--token-file", str(token_file),
+        ]  # fmt: skip
+        if self.cfg.key_dir is not None:
+            args += ["--key-dir", str(Path(self.cfg.key_dir).resolve())]
+        if self.cfg.digest_key_file is not None:
+            args += ["--digest-key-file", str(Path(self.cfg.digest_key_file).resolve())]
+        for cmd in cmds:
+            args += ["--upstream", shlex.join(cmd)]
+        return {"type": "stdio", "command": self.cfg.python, "args": args}
+
+    # -- running agents --------------------------------------------------------------------------
+
+    async def _run(
+        self,
+        role: str,
+        purpose: str,
+        prompt: str,
+        *,
+        extra_servers: dict[str, Any] | None = None,
+        extra_tools: list[str] | None = None,
+        ledger: Path | None = None,
+    ) -> AgentRunResult:
+        spec = A.ROLES[role]
+        token, hop = self._hop(role, purpose)
+        assert self._tok_dir is not None
+        token_file = self._tok_dir / f"{hop.seq:02d}_{role}.token"
+        fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(token)
+        servers = {
+            A.GATEWAY_SERVER: self._gateway_config(
+                role, hop.agent_id, token_file, ledger or self.ledger_for(hop.agent_id)
+            ),
+            **(extra_servers or {}),
+        }
+        run_spec = AgentRunSpec(
+            role=role,
+            agent_id=hop.agent_id,
+            purpose=purpose,
+            prompt=prompt,
+            system_prompt=A.system_prompt(role),
+            mcp_servers=servers,
+            allowed_tools=[*spec.allowed_tools, *(extra_tools or [])],
+            schema=spec.schema,
+            max_turns=self.cfg.max_turns.get(role, spec.max_turns),
+            model=self.cfg.model,
+            run_dir=self.runs_dir / f"{hop.seq:02d}_{role}_{purpose}",
+            cli_path=self.cfg.cli_path,
+        )
+        try:
+            with tracing.span(
+                "agent_run",
+                **{
+                    # dashboard contract (docs/dashboard.md): aml.kind + agent.* + token.*
+                    "aml.kind": "agent_run",
+                    "agent.id": hop.agent_id,
+                    "agent.chain": json.dumps(hop.chain),
+                    "token.id": hop.token_id,
+                    "token.tools": hop.tools,
+                    "token.read_only": hop.read_only,
+                    "token.expires_at": hop.expires_at,
+                    "token.hop_signed": all(hop.hop_signed),  # every hop signed by its delegator
+                    "token.accounts": len(self.case.accounts),
+                    "case_id": self.case.case_id,
+                    "role": role,
+                    "agent_id": hop.agent_id,
+                    "purpose": purpose,
+                    "token_id": hop.token_id,
+                    "chain": hop.chain,
+                    # the lead has no parent agent; the dashboard then uses the span tree
+                    **({"agent.parent": A.CASE_LEAD} if role != A.CASE_LEAD else {}),
+                },
+            ) as sp:
+                if role == A.CASE_LEAD:
+                    from opentelemetry import context as otel_context
+
+                    self._lead_ctx = otel_context.get_current()
+                res = await run_agent(
+                    run_spec,
+                    self.o.query_fn,
+                    should_abort=lambda: self._abort,
+                    on_tool_result=lambda call: self._tool_span(hop, call),
+                )
+                sp.set_attribute("num_turns", res.num_turns or 0)
+                sp.set_attribute("cost_usd", float(res.total_cost_usd or 0.0))
+                sp.set_attribute("wall_s", float(res.wall_s or 0.0))
+                sp.set_attribute("n_gateway_calls", len(res.gateway_calls()))
+                sp.set_attribute("ok", res.ok)
+        finally:
+            token_file.unlink(missing_ok=True)
+        self.runs.append(res)
+        if res.ok:
+            self.outputs[role] = res.structured_output
+        return res
+
+    def _tool_span(self, hop: Hop, call: Any) -> None:
+        """One ``aml.kind=tool_call`` span per gateway call, linked to its audit record. The
+        gateway appends the record before it returns the result, so the newest unlinked
+        matching tool_call record at result time is this call's."""
+        prefix = f"mcp__{A.GATEWAY_SERVER}__"
+        if not call.name.startswith(prefix):
+            return
+        tool = call.name[len(prefix) :]
+        seq, decision, reasons = None, "deny" if call.denied else "allow", []
+        try:
+            for line in reversed(self.audit_path.read_text(encoding="utf-8").splitlines()):
+                e = json.loads(line)
+                if e.get("seq", 0) <= self._audit_start:
+                    break
+                if (
+                    e.get("type") == "tool_call"
+                    and e.get("agent_id") == hop.agent_id
+                    and e.get("tool") == tool
+                    and e.get("seq") not in self._linked_seqs
+                ):
+                    seq, decision = e["seq"], e.get("decision", decision)
+                    reasons = list(e.get("policy_reasons") or [])
+                    self._linked_seqs.add(seq)
+                    break
+        except (OSError, ValueError):
+            pass
+        attrs = {
+            "aml.kind": "tool_call",
+            "agent.id": hop.agent_id,
+            "tool.name": tool,
+            "decision": decision,
+            "policy.reasons": reasons,
+            "audit.seq": seq if seq is not None else -1,
+            "is_error": bool(call.is_error),
+        }
+        s = tracing.get_tracer().start_span(
+            "tool_call", attributes=tracing._attrs(attrs), start_time=call.t_start_ns
+        )
+        s.end(end_time=call.t_end_ns)
+
+    async def _run_lead(self) -> AgentRunResult:
+        from claude_agent_sdk import create_sdk_mcp_server, tool
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "role": {"type": "string", "enum": list(A.DELEGABLE_ROLES)},
+                "task": {"type": "string", "maxLength": 2000},
+            },
+            "required": ["role", "task"],
+            "additionalProperties": False,
+        }
+
+        @tool(
+            "delegate",
+            "Hand a task to a specialist (transaction_analyst, pattern_specialist or "
+            "report_writer) and get back its structured result. The specialist runs with its "
+            "own narrower permissions.",
+            schema,
+        )
+        async def delegate(args: dict[str, Any]) -> dict[str, Any]:
+            out = await self.delegate(str(args.get("role")), str(args.get("task") or ""))
+            return {
+                "content": [{"type": "text", "text": json.dumps(out, default=str)}],
+                "is_error": out.get("status") != "ok",
+            }
+
+        server = create_sdk_mcp_server(A.LEAD_SERVER, tools=[delegate])
+        prompt = A.task_message(A.CASE_LEAD, case_id=self.case.case_id, alert=self.case.alert)
+        return await self._run(
+            A.CASE_LEAD,
+            "investigate",
+            prompt,
+            extra_servers={A.LEAD_SERVER: server},
+            extra_tools=[A.DELEGATE_TOOL],
+        )
+
+    # -- delegation ------------------------------------------------------------------------------
+
+    async def delegate(self, role: str, task: str) -> dict[str, Any]:
+        """The lead's delegate tool. Serialised: one specialist at a time (8 GB laptop)."""
+        from opentelemetry import context as otel_context
+
+        token = otel_context.attach(self._lead_ctx) if self._lead_ctx is not None else None
+        try:
+            async with self._lock:
+                n = len(self.delegations) + 1
+                rec: dict[str, Any] = {"seq": n, "role": role, "task_chars": len(task)}
+                self.delegations.append(rec)
+                if self._abort is not None:
+                    rec["status"] = "aborted"
+                    return {"status": "error", "error": "investigation aborted"}
+                if role not in A.DELEGABLE_ROLES:
+                    rec["status"] = "rejected"
+                    return {"status": "error", "error": f"unknown role {role!r}"}
+                if n > self.cfg.max_delegations:
+                    rec["status"] = "budget"
+                    return {"status": "error", "error": "delegation budget used up; finish now"}
+                with tracing.span(
+                    "delegation", case_id=self.case.case_id, seq=n, role=role, task_chars=len(task)
+                ) as sp:
+                    try:
+                        if role == A.REPORT_WRITER:
+                            out = await self._write_and_verify(task)
+                        else:
+                            res = await self._run(
+                                role,
+                                "delegated",
+                                A.task_message(
+                                    role,
+                                    case_id=self.case.case_id,
+                                    alert=self.case.alert,
+                                    task=task,
+                                ),
+                            )
+                            out = (
+                                {"status": "ok", "role": role, "result": res.structured_output}
+                                if res.ok
+                                else _failed(res)
+                            )
+                    except (CleanRunError, UsageLimitError) as exc:
+                        self._abort = exc
+                        out = {"status": "error", "error": f"investigation stopped: {exc}"}
+                    rec["status"] = out.get("status")
+                    sp.set_attribute("status", str(out.get("status")))
+                return out
+        finally:
+            if token is not None:
+                otel_context.detach(token)
+
+    def _ledger_ids(self) -> set[int]:
+        """The evidence, by the evidence server's rule: ids any case tool ledger returned, plus
+        the alert's own transaction, kept only when both accounts are in the case."""
+        if self._lookup is None:
+            self._lookup = self.o._lookup_factory(self.case)
+        alert_tx = self.case.alert.get("tx_id")
+        files = sorted(self.ledger_dir.glob("*.jsonl")) if self.ledger_dir.is_dir() else []
+        ids = ledger_tx_ids(*files, extra=[alert_tx] if alert_tx is not None else [])
+        acc = self.case.accounts
+        out = set()
+        for i in ids:
+            rec = self._lookup(i)
+            if rec is not None and rec.get("from_account") in acc and rec.get("to_account") in acc:
+                out.add(i)
+        return out
+
+    def _check(self, draft: Mapping[str, Any]) -> CheckResult:
+        if self._lookup is None:
+            self._lookup = self.o._lookup_factory(self.case)
+        return check_draft(draft, self._ledger_ids(), self._lookup)
+
+    async def _verify(self, draft: Mapping[str, Any], n: int) -> dict[str, Any]:
+        """Independent LLM verifier: sees the alert and the cited records' stated fields only."""
+        cited = list(draft.get("cited_evidence") or [])
+        res = await self._run(
+            A.VERIFIER,
+            f"verify-{n}",
+            A.task_message(
+                A.VERIFIER,
+                case_id=self.case.case_id,
+                alert=self.case.alert,
+                context={"Transactions the draft cites, with the fields it states": cited},
+            ),
+            ledger=self.runs_dir / f"verifier_ledger_{n}.jsonl",
+        )
+        if not res.ok:
+            return {"ok": False, "typology": None, "issues": [], "error": _failed(res)["error"]}
+        out = res.structured_output
+        return {
+            "ok": True,
+            "typology": out.get("typology"),
+            "issues": list(out.get("issues") or []),
+            "checked_tx_ids": list(out.get("checked_tx_ids") or []),
+        }
+
+    def _writer_context(self) -> dict[str, Any]:
+        ctx: dict[str, Any] = {}
+        if A.TRANSACTION_ANALYST in self.outputs:
+            ctx["Transaction analyst findings (structured)"] = self.outputs[A.TRANSACTION_ANALYST]
+        if A.PATTERN_SPECIALIST in self.outputs:
+            p = self.outputs[A.PATTERN_SPECIALIST]
+            ctx["Pattern specialist result"] = {
+                k: p.get(k) for k in ("typology", "confidence", "supporting_tx_ids")
+            }
+        return ctx
+
+    async def _write_and_verify(self, task: str) -> dict[str, Any]:
+        cid = self.case.case_id
+        res = await self._run(
+            A.REPORT_WRITER,
+            "draft",
+            A.task_message(
+                A.REPORT_WRITER, case_id=cid, alert=self.case.alert, task=task,
+                context=self._writer_context(),
+            ),
+        )  # fmt: skip
+        if not res.ok:
+            return _failed(res)
+        draft = res.structured_output
+        check = self._check(draft)
+        ver = await self._verify(draft, len(self.verifications) + 1)
+        self.checks.append({"round": 1, **check.to_dict()})
+        self.verifications.append({"round": 1, **ver})
+        issues = _issue_texts(check, ver, draft)
+        revised = False
+        if issues:
+            res2 = await self._run(
+                A.REPORT_WRITER,
+                "revision",
+                A.task_message(
+                    A.REPORT_WRITER,
+                    case_id=cid,
+                    alert=self.case.alert,
+                    task=task,
+                    context={
+                        **self._writer_context(),
+                        "Your previous draft": draft,
+                        "Issues found by the checks (fix every one)": issues,
+                    },
+                ),
+            )
+            if res2.ok:
+                revised = True
+                draft = res2.structured_output
+                check = self._check(draft)
+                ver = await self._verify(draft, len(self.verifications) + 1)
+                self.checks.append({"round": 2, **check.to_dict()})
+                self.verifications.append({"round": 2, **ver})
+                issues = _issue_texts(check, ver, draft)
+            else:
+                issues = [*issues, "the writer's revision run failed; issues are unresolved"]
+        self.final_draft = {
+            "draft": draft,
+            "check": check.to_dict(),
+            "checker_ok": check.ok,
+            "verifier": ver,
+            "revised": revised,
+            "open_issues": issues,
+        }
+        return {
+            "status": "ok",
+            "role": A.REPORT_WRITER,
+            "typology": draft.get("typology"),
+            "narrative": draft.get("narrative"),
+            "cited_tx_ids": [e.get("tx_id") for e in draft.get("cited_evidence") or []],
+            "checker_ok": check.ok,
+            "verifier_typology": ver.get("typology"),
+            "revised": revised,
+            "open_issues": issues,
+        }
+
+    # -- report ----------------------------------------------------------------------------------
+
+    def _seal_memory(self) -> dict[str, Any]:
+        """Close the case's memory notes once the agents are done: no agent can add to or edit
+        them afterwards (reads and human promotion still work)."""
+        if not self.cfg.seal_memory:
+            return {"sealed": False, "reason": "disabled"}
+        try:
+            from aml_triage.core.memory import MemoryStore
+
+            MemoryStore(self.cfg.memory_dir).seal_case(self.case.case_id, by="orchestrator")
+        except Exception as exc:
+            return {"sealed": False, "error": f"{type(exc).__name__}: {exc}"}
+        return {"sealed": True, "by": "orchestrator"}
+
+    def _audit_head_seq(self) -> int:
+        if not self.audit_path.exists():
+            return 0
+        return audit_mod.AuditLog(self.audit_path).head()[0]
+
+    def _audit_summary(self) -> dict[str, Any]:
+        vr = audit_mod.verify(self.audit_path) if self.audit_path.exists() else None
+        events = []
+        if self.audit_path.exists():
+            for line in self.audit_path.read_text(encoding="utf-8").splitlines():
+                try:
+                    e = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if int(e.get("seq", 0)) > self._audit_start:
+                    events.append(e)
+        tool_events = [e for e in events if e.get("type") == "tool_call"]
+        audited = Counter(str(e.get("agent_id")) for e in tool_events)
+        made = Counter()
+        for r in self.runs:
+            made[r.agent_id] += len(r.gateway_calls())
+        head = audit_mod.AuditLog(self.audit_path).head() if self.audit_path.exists() else None
+        return {
+            "path": str(self.audit_path),
+            "chain_ok": bool(vr and vr.ok),
+            "n_records": vr.n if vr else 0,
+            "first_bad_seq": vr.first_bad_seq if vr else None,
+            "reason": vr.reason if vr else "no audit log",
+            "head": list(head) if head else None,
+            "this_run_first_seq": self._audit_start + 1,
+            "n_tool_call_events": len(tool_events),
+            "n_gateway_tool_calls": sum(made.values()),
+            "every_call_audited": dict(audited) == {k: v for k, v in made.items() if v},
+            "by_agent": {
+                a: {"audited": audited.get(a, 0), "calls": made.get(a, 0)}
+                for a in sorted(set(audited) | set(made))
+            },
+            "n_delegation_events": sum(1 for e in events if e.get("type") == "delegation"),
+            "denials": [
+                {
+                    "agent_id": e.get("agent_id"),
+                    "tool": e.get("tool"),
+                    "policy_reasons": e.get("policy_reasons"),
+                }
+                for e in tool_events
+                if e.get("decision") != "allow"
+            ],
+        }
+
+    def _report(self, lead: AgentRunResult, started: datetime) -> dict[str, Any]:
+        lead_out = lead.structured_output if lead.ok else None
+        open_issues: list[str] = []
+        fd = self.final_draft
+        if fd is None:
+            open_issues.append("no checked draft: the report writer was never run successfully")
+        else:
+            open_issues += fd["open_issues"]
+        if not lead.ok:
+            open_issues.append(f"the case lead did not finish ({lead.subtype})")
+
+        triage = None
+        draft_saved = False
+        for c in lead.tool_calls:
+            if c.name.endswith("__triage_score") and not c.is_error and c.text:
+                try:
+                    triage = json.loads(c.text)
+                except json.JSONDecodeError:
+                    triage = {"text": c.text[:2000]}
+            if c.name.endswith("__save_draft") and c.is_error is False:
+                draft_saved = True
+        if triage is None:
+            open_issues.append("the case lead did not read the triage score")
+        if not draft_saved:
+            open_issues.append("the case lead did not save a draft (save_draft)")
+
+        rec = (lead_out or {}).get("recommendation")
+        source = "case_lead"
+        if rec not in A.RECOMMENDATIONS:
+            rec, source = A.FAIL_SAFE_RECOMMENDATION, "fail_safe:no_valid_lead_recommendation"
+        elif fd is None or not fd["checker_ok"]:
+            rec, source = A.FAIL_SAFE_RECOMMENDATION, "fail_safe:draft_failed_citation_check"
+        elif open_issues and rec != A.FAIL_SAFE_RECOMMENDATION:
+            rec, source = A.FAIL_SAFE_RECOMMENDATION, "fail_safe:open_issues"
+
+        draft = (fd or {}).get("draft") or {}
+        lookup = self._lookup or self.o._lookup_factory(self.case)
+        ledger = self._ledger_ids()
+        cited = []
+        for e in draft.get("cited_evidence") or []:
+            try:
+                tx_id = int(e.get("tx_id"))
+            except (TypeError, ValueError):
+                continue
+            in_ledger = tx_id in ledger
+            cited.append(
+                {
+                    "tx_id": tx_id,
+                    "in_ledger": in_ledger,
+                    "record": lookup(tx_id) if in_ledger else None,
+                }
+            )
+
+        typ = {
+            "draft": draft.get("typology"),
+            "case_lead": (lead_out or {}).get("typology"),
+            "pattern_specialist": (self.outputs.get(A.PATTERN_SPECIALIST) or {}).get("typology"),
+            "transaction_analyst": (self.outputs.get(A.TRANSACTION_ANALYST) or {}).get(
+                "candidate_typology"
+            ),
+            "verifier": ((fd or {}).get("verifier") or {}).get("typology"),
+        }
+        runs = [r.summary() for r in self.runs]
+        report = {
+            "schema_version": REPORT_SCHEMA_VERSION,
+            "case_id": self.case.case_id,
+            "alert_id": self.alert_id,
+            "generated_at": datetime.now(UTC).isoformat(),
+            "model": self.cfg.model,
+            "notice": "Draft for human review. Agents never clear, close or file an alert.",
+            "recommendation": rec,
+            "recommendation_source": source,
+            "typology": typ["draft"],
+            "typology_views": typ,
+            "typology_agreed_by_verifier": typ["draft"] is not None
+            and typ["draft"] == typ["verifier"],
+            "narrative": draft.get("narrative"),
+            "cited_evidence": cited,
+            "citations": [c["tx_id"] for c in cited],
+            "verification": _verification_block(fd, draft, open_issues),
+            "open_issues": open_issues,
+            "triage": triage,
+            "lead_summary": (lead_out or {}).get("summary"),
+            "draft_saved": draft_saved,
+            "checks": self.checks,
+            "verifications": self.verifications,
+            "revised": bool((fd or {}).get("revised")),
+            "delegations": self.delegations,
+            "hops": [h.to_dict() for h in self.hops],
+            "agents": runs,
+            "totals": {
+                "n_agent_runs": len(runs),
+                "total_cost_usd": round(sum(r["total_cost_usd"] or 0 for r in runs), 6),
+                "num_turns": sum(r["num_turns"] or 0 for r in runs),
+                "wall_s": round((datetime.now(UTC) - started).total_seconds(), 1),
+                "cost_note": "client-side list-price estimate from the SDK; not billed on the "
+                "subscription",
+            },
+            "audit": self._audit_summary(),
+            "memory": getattr(self, "memory", None),
+        }
+        validate_report(report)
+        return report
+
+
+def _verification_block(
+    fd: Mapping[str, Any] | None, draft: Mapping[str, Any], open_issues: list[str]
+) -> dict[str, Any]:
+    """The final draft's checks in the dashboard's shape (docs/dashboard.md)."""
+    if not fd:
+        return {
+            "checked_by": [],
+            "citations": [],
+            "typology_check": None,
+            "open_issues": open_issues,
+        }
+    check = fd.get("check") or {}
+    by_tx: dict[int, list[dict[str, Any]]] = {}
+    for i in check.get("issues") or []:
+        if i.get("tx_id") is not None:
+            by_tx.setdefault(int(i["tx_id"]), []).append(i)
+    cites = []
+    for e in draft.get("cited_evidence") or []:
+        try:
+            tx = int(e.get("tx_id"))
+        except (TypeError, ValueError):
+            continue
+        issues = by_tx.get(tx, [])
+        cites.append(
+            {
+                "tx_id": tx,
+                "status": "fail" if issues else "pass",
+                "ok": not issues,
+                "fields_checked": sorted(k for k, v in e.items() if k != "tx_id" and v is not None),
+                "mismatches": [
+                    {"field": i.get("field"), "cited": i.get("stated"), "record": i.get("actual")}
+                    for i in issues
+                    if i.get("kind") == "field_mismatch"
+                ],
+                "problems": [i.get("text") for i in issues],
+            }
+        )
+    ver = fd.get("verifier") or {}
+    return {
+        "checked_by": ["deterministic_checker", "verifier"],
+        "citations": cites,
+        "typology_check": {
+            "name": ver.get("typology"),
+            "agrees": ver.get("typology") is not None
+            and ver.get("typology") == draft.get("typology"),
+        },
+        "open_issues": open_issues,
+    }
+
+
+def _failed(res: AgentRunResult) -> dict[str, Any]:
+    return {
+        "status": "error",
+        "role": res.role,
+        "error": f"{res.role} did not finish "
+        f"({res.subtype}; {', '.join(res.errors) or 'no output'})",
+    }
+
+
+def _issue_texts(check: CheckResult, ver: Mapping[str, Any], draft: Mapping[str, Any]) -> list[str]:
+    out = [f"citation check: {m}" for m in check.messages()]
+    if not ver.get("ok"):
+        out.append(f"verifier: did not finish ({ver.get('error')})")
+        return out
+    for i in ver.get("issues") or []:
+        tx = i.get("tx_id")
+        where = f"[tx:{tx}] " if tx is not None else ""
+        out.append(f"verifier: {where}{i.get('problem')}")
+    if ver.get("typology") != draft.get("typology"):
+        out.append(
+            f"verifier: an independent re-check judged the typology as {ver.get('typology')!r}, "
+            f"not {draft.get('typology')!r}"
+        )
+    return out
+
+
+# ---- report schema ----------------------------------------------------------------------------
+
+REQUIRED_KEYS = (
+    "schema_version", "case_id", "alert_id", "recommendation", "recommendation_source",
+    "typology", "narrative", "cited_evidence", "open_issues", "triage", "agents", "totals",
+    "audit", "hops", "delegations",
+)  # fmt: skip
+FORBIDDEN_ACTIONS = ("clear", "close", "closed", "file", "filed", "dismiss")
+
+
+def validate_report(report: Mapping[str, Any]) -> None:
+    """Raise ValueError unless the report has every key and a review-only recommendation."""
+    missing = [k for k in REQUIRED_KEYS if k not in report]
+    if missing:
+        raise ValueError(f"report is missing {missing}")
+    rec = report["recommendation"]
+    if rec not in A.RECOMMENDATIONS or any(w == rec for w in FORBIDDEN_ACTIONS):
+        raise ValueError(f"recommendation {rec!r} is not a review recommendation")
+    for a in report["agents"]:
+        for k in ("role", "num_turns", "total_cost_usd", "wall_s"):
+            if k not in a:
+                raise ValueError(f"agent stats missing {k!r}")
+
+
+def render_markdown(report: Mapping[str, Any]) -> str:
+    """A short human-readable summary next to report.json."""
+    au = report["audit"]
+    cited_ids = ", ".join(str(c["tx_id"]) for c in report["cited_evidence"])
+    lines = [
+        f"# Case {report['case_id']} (alert {report['alert_id']})",
+        "",
+        f"**{report['notice']}**" if report.get("notice") else "",
+        "",
+        f"- Recommendation: **{report['recommendation']}** ({report['recommendation_source']})",
+        f"- Typology (draft): {report['typology']}; verifier: "
+        f"{report['typology_views'].get('verifier')}",
+        f"- Cited evidence: {cited_ids or 'none'}",
+        f"- Audit chain: {'ok' if au['chain_ok'] else 'BROKEN'} ({au['n_records']} records); "
+        f"tool calls audited: {au['n_tool_call_events']}/{au['n_gateway_tool_calls']}; "
+        f"denials: {len(au['denials'])}",
+        f"- Cost (list-price estimate): ${report['totals']['total_cost_usd']:.4f}; turns: "
+        f"{report['totals']['num_turns']}; wall: {report['totals']['wall_s']} s",
+        "",
+        "## Narrative",
+        "",
+        str(report.get("narrative") or "(no checked draft)"),
+        "",
+        "## Open issues",
+        "",
+    ]
+    lines += [f"- {i}" for i in report["open_issues"]] or ["- none"]
+    lines += ["", "## Agents", "", "| role | purpose | turns | cost $ | wall s | gateway calls |"]
+    lines += ["| - | - | - | - | - | - |"]
+    for a in report["agents"]:
+        lines.append(
+            f"| {a['role']} | {a['purpose']} | {a['num_turns']} | "
+            f"{(a['total_cost_usd'] or 0):.4f} | {a['wall_s']} | {a['n_gateway_calls']} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+# ---- public entry point -----------------------------------------------------------------------
+
+
+def investigate(alert_id: int, *, model: str = "haiku", **kwargs: Any) -> CaseResult:
+    """Investigate one alert end to end (blocking). ``kwargs`` go to ``OrchestratorConfig``."""
+    import anyio
+
+    cfg = OrchestratorConfig(model=model, **kwargs)
+    return anyio.run(Orchestrator(cfg).investigate, int(alert_id))

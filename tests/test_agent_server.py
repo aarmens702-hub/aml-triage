@@ -255,3 +255,19 @@ def test_mcp_tools_labels_unreachable_and_ledger(fixture_view, tmp_path):
     lt = next(c for c in calls if c["tool"] == "list_transactions" and not c.get("error"))
     assert lt["returned_tx_ids"] and lt["truncated"] in (True, False)
     assert any(c.get("error") for c in calls)
+
+
+def test_parallel_tool_calls_share_the_store_safely(hub_view):
+    """Haiku sends several tool calls in one turn; the MCP server runs them in worker threads
+    against one DuckDB connection. Every call must succeed and match a serial call."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    acct, _ = _busiest(hub_view)
+    s = TxStore(hub_view, None)
+    serial = s.list_transactions(acct, "out")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = [pool.submit(s.list_transactions, acct, "out") for _ in range(24)]
+        futs += [pool.submit(s.counterparties, acct, "out") for _ in range(24)]
+        futs += [pool.submit(s.account_summary, acct) for _ in range(24)]
+        results = [f.result() for f in futs]
+    assert all(r == serial for r in results[:24])

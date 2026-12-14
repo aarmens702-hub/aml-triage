@@ -29,6 +29,7 @@ seen. Without an overlay every output is unchanged.
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -213,6 +214,9 @@ class TxStore:
             datetime.fromisoformat(cutoff) if isinstance(cutoff, str) else cutoff
         )  # None = all data
         self.con = connect(":memory:", memory_limit=memory_limit, threads=threads)
+        # The MCP server runs sync tools in worker threads, so parallel tool calls share this
+        # connection; DuckDB raises ResourceInUseException without serialisation.
+        self._lock = threading.RLock()
         cols = [
             r[0]
             for r in self.con.execute(
@@ -239,9 +243,15 @@ class TxStore:
     # ---- helpers -------------------------------------------------------------------------
 
     def _rows(self, sql: str, params: list) -> list[dict]:
-        cur = self.con.execute(sql, params)
-        names = [d[0] for d in cur.description]
-        return [dict(zip(names, r, strict=True)) for r in cur.fetchall()]
+        with self._lock:
+            cur = self.con.execute(sql, params)
+            names = [d[0] for d in cur.description]
+            rows = cur.fetchall()
+        return [dict(zip(names, r, strict=True)) for r in rows]
+
+    def _scalar(self, sql: str, params: list):
+        with self._lock:
+            return self.con.execute(sql, params).fetchone()[0]
 
     @staticmethod
     def _tx_record(r: dict) -> dict:
@@ -356,7 +366,7 @@ class TxStore:
             conds.append("tx_id < ?")
             params.append(int(before_tx_id))
         where = " AND ".join(conds)
-        total = self.con.execute(f"SELECT count(*) FROM tx WHERE {where}", params).fetchone()[0]
+        total = self._scalar(f"SELECT count(*) FROM tx WHERE {where}", params)
         rows = self._rows(
             f"SELECT * FROM tx WHERE {where} ORDER BY timestamp DESC, tx_id DESC LIMIT ?",
             params + [limit],
@@ -392,7 +402,7 @@ class TxStore:
             )
         params = [bank, acct] * len(parts)
         base = " UNION ALL ".join(parts)
-        total = self.con.execute(f"SELECT count(DISTINCT cp) FROM ({base})", params).fetchone()[0]
+        total = self._scalar(f"SELECT count(DISTINCT cp) FROM ({base})", params)
         rows = self._rows(
             f"""
             WITH e AS ({base}),
