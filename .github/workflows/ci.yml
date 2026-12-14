@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python (lint, format, tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.12.3"
+          python-version: "3.12"
+          enable-cache: true
+
+      # --locked: fail if uv.lock is out of date with pyproject.toml instead of rewriting it.
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format
+        run: uv run ruff format --check src tests scripts
+
+      # The suite runs on tests/fixtures only: no HI-Small download, no network, no Claude login.
+      # The agent runner tests use a fake `claude` binary; the assistant tests fake the SDK layer.
+      - name: Tests
+        run: uv run pytest -q
+
+  ui:
+    name: Dashboard (ui/ build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      # tsc --noEmit type-check, then vite build -> ui/dist/
+      - name: Build
+        run: npm run build
