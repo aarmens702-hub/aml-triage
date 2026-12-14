@@ -104,4 +104,4 @@ order, sorted by score descending:
 ## Past-only rule for agent tools
 
 Graph features use only transactions with `ts` strictly less than the alert's `ts` (same-minute
-transactions excluded). Agent tools should apply the same cut: `WHERE ts < alert.ts`.
+transactions excluded). Agent tools and the re-ranker see transactions with `timestamp <= alert timestamp` (same minute included; Amendment 2). The baseline features use strictly earlier transactions.

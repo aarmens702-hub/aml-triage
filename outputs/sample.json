@@ -1,0 +1,871 @@
+{
+  "description": "Headroom-test sample (frozen). 'alerts' lists the 200 sampled test alerts; in_subset marks the 50-alert repeat-run / leakage subset. Labels are deliberately not stored here.",
+  "seed": 13,
+  "n_per_class": 100,
+  "n_subset_per_class": 25,
+  "source_alerts": "outputs/alerts.parquet",
+  "alerts_fingerprint": "1be20c2d070964cd6021f5df522431bf5b04a125b3291e486b5b5ba82680257c",
+  "max_ts": "2022-09-11 00:00:00",
+  "max_ts_rule": "eligible alerts have timestamp < max_ts (exclusive); null = no cut",
+  "alerts_in_file": 31034,
+  "alerts_available": {
+    "total": 30303,
+    "fp": 29493,
+    "tp": 810
+  },
+  "created_utc": "2026-12-14T02:03:54+00:00",
+  "alerts": [
+    {
+      "alert_id": 812710,
+      "in_subset": false
+    },
+    {
+      "alert_id": 1936582,
+      "in_subset": true
+    },
+    {
+      "alert_id": 2278957,
+      "in_subset": true
+    },
+    {
+      "alert_id": 2313424,
+      "in_subset": false
+    },
+    {
+      "alert_id": 2313436,
+      "in_subset": false
+    },
+    {
+      "alert_id": 2651104,
+      "in_subset": true
+    },
+    {
+      "alert_id": 2718749,
+      "in_subset": true
+    },
+    {
+      "alert_id": 3035795,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3055218,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3123462,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3133013,
+      "in_subset": true
+    },
+    {
+      "alert_id": 3162471,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3162493,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3162496,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3201417,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3240081,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3326788,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3459509,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3469218,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3557044,
+      "in_subset": true
+    },
+    {
+      "alert_id": 3625795,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3635784,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3635790,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3635830,
+      "in_subset": true
+    },
+    {
+      "alert_id": 3635834,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3703288,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3732456,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3756244,
+      "in_subset": true
+    },
+    {
+      "alert_id": 3756246,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3785809,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3805156,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3805179,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3902224,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3906817,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3951328,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3961340,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3970859,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3970861,
+      "in_subset": false
+    },
+    {
+      "alert_id": 3970866,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4043823,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4117762,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4127855,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4127857,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4127864,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4214983,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4216228,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4237631,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4247816,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4253590,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4269874,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4282364,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4283006,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4284469,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4287153,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4288420,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4292782,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4294068,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4297267,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4307688,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4313709,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4321032,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4321164,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4327795,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4328404,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4331100,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4333748,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4349170,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4360207,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4371431,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4376200,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4376202,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4389505,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4419241,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4435991,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4437573,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4437758,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4445779,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4448169,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4448185,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4449059,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4449144,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4460354,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4461996,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4462855,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4465322,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4466637,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4493039,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4494281,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4495213,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4499442,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4510745,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4516584,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4526735,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4545221,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4550041,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4551059,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4557327,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4568297,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4593065,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4607950,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4616250,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4618189,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4623068,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4625317,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4625322,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4640514,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4656174,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4668152,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4672043,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4677961,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4680792,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4681502,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4682584,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4682769,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4684120,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4684829,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4722771,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4723756,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4725617,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4728309,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4734096,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4735420,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4737287,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4737303,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4737307,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4756603,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4763981,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4779379,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4780337,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4782292,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4783059,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4787326,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4817578,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4818061,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4820148,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4821248,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4826497,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4893784,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4903341,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4906569,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4908723,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4908874,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4908989,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4912386,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4914106,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4917040,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4917920,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4925312,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4929881,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4937935,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4938419,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4942423,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4948616,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4948978,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4949886,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4950850,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4951000,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4951778,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4952460,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4962207,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4963092,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4968968,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4970605,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4971870,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4972908,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4974359,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4974593,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4974705,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4980103,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4985704,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4986475,
+      "in_subset": false
+    },
+    {
+      "alert_id": 4991464,
+      "in_subset": true
+    },
+    {
+      "alert_id": 4992090,
+      "in_subset": true
+    },
+    {
+      "alert_id": 5001373,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5004051,
+      "in_subset": true
+    },
+    {
+      "alert_id": 5005949,
+      "in_subset": true
+    },
+    {
+      "alert_id": 5006197,
+      "in_subset": true
+    },
+    {
+      "alert_id": 5006703,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5009756,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5011309,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5011316,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5011780,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5018304,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5022824,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5031049,
+      "in_subset": true
+    },
+    {
+      "alert_id": 5031155,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5033780,
+      "in_subset": true
+    },
+    {
+      "alert_id": 5035033,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5037994,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5038384,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5039174,
+      "in_subset": true
+    },
+    {
+      "alert_id": 5046953,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5052800,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5054533,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5059861,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5060445,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5061691,
+      "in_subset": true
+    },
+    {
+      "alert_id": 5063322,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5063438,
+      "in_subset": false
+    },
+    {
+      "alert_id": 5070830,
+      "in_subset": false
+    }
+  ],
+  "subset_ids": [
+    1936582,
+    2278957,
+    2651104,
+    2718749,
+    3133013,
+    3557044,
+    3635830,
+    3756244,
+    4216228,
+    4284469,
+    4287153,
+    4321164,
+    4328404,
+    4331100,
+    4349170,
+    4376200,
+    4376202,
+    4448169,
+    4449059,
+    4449144,
+    4466637,
+    4494281,
+    4682584,
+    4682769,
+    4735420,
+    4763981,
+    4782292,
+    4903341,
+    4908874,
+    4908989,
+    4912386,
+    4914106,
+    4917040,
+    4929881,
+    4942423,
+    4949886,
+    4952460,
+    4963092,
+    4970605,
+    4974705,
+    4980103,
+    4991464,
+    4992090,
+    5004051,
+    5005949,
+    5006197,
+    5031049,
+    5033780,
+    5039174,
+    5061691
+  ]
+}
