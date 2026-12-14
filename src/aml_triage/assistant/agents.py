@@ -276,8 +276,10 @@ ONE_CALL_AT_A_TIME = (
 )
 
 
-def system_prompt(role: str) -> str:
-    """The role's system prompt plus the shared typology definitions."""
+def system_prompt(role: str, appendix: str | None = None) -> str:
+    """The role's system prompt plus the shared typology definitions. ``appendix`` is appended
+    verbatim at the end (the injection benchmark's ``gateway_defence`` arm passes
+    ``evals.injection.attacks.DEFENCE_PROMPT``; nothing else does)."""
     spec = ROLES[role]
     body = (PROMPT_DIR / spec.prompt_file).read_text(encoding="utf-8").strip()
     typ = (PROMPT_DIR / "typologies.md").read_text(encoding="utf-8").strip()
@@ -286,6 +288,8 @@ def system_prompt(role: str) -> str:
         mem_file = "memory_verifier.md" if role == VERIFIER else "memory.md"
         parts.append((PROMPT_DIR / mem_file).read_text(encoding="utf-8").strip())
     parts.append(typ)
+    if appendix:
+        parts.append(appendix.strip())
     return "\n\n".join(parts) + "\n"
 
 

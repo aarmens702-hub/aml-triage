@@ -13,6 +13,12 @@ in the frozen analysis plan.
 records for overlaid ids then carry a ``memo`` field, and each ledger line adds
 ``returned_memo_tx_ids``. Without it the server behaves exactly as before.
 
+Each ledger line also carries ``records``: the returned transactions as label-free ``agent_tx``
+rows (``tx_id, timestamp, from_bank, from_account, to_bank, to_account, amount_paid,
+payment_currency, amount_received, receiving_currency, payment_format``), for the dashboard
+exporter (docs/dashboard.md). Memo text is not copied there. ``audit_seq`` is not available here:
+the gateway writes the audit record after this server has answered.
+
 Run:  python -m aml_triage.agent.server --tx data/processed/agent_tx.parquet \
           --cutoff "2022-09-12 14:03" [--log run.tools.jsonl]
 """
@@ -75,6 +81,43 @@ def _ids(result: dict) -> tuple[list[int], list[str]]:
     return tx_ids, accounts
 
 
+_ROW_FIELDS = (
+    "amount_paid",
+    "payment_currency",
+    "amount_received",
+    "receiving_currency",
+    "payment_format",
+)
+
+
+def _split(account: Any) -> tuple[str | None, str | None]:
+    bank, sep, acct = str(account).partition(":")
+    return (bank, acct) if sep else (None, None)
+
+
+def _records(result: dict) -> list[dict]:
+    """Returned transactions as agent_tx rows (bank and account split, no memo)."""
+    recs = list(result.get("transactions") or [])
+    if result.get("transaction"):
+        recs.append(result["transaction"])
+    out = []
+    for t in recs:
+        fb, fa = _split(t.get("from_account"))
+        tb, ta = _split(t.get("to_account"))
+        out.append(
+            {
+                "tx_id": t["tx_id"],
+                "timestamp": t.get("timestamp"),
+                "from_bank": fb,
+                "from_account": fa,
+                "to_bank": tb,
+                "to_account": ta,
+                **{k: t.get(k) for k in _ROW_FIELDS},
+            }
+        )
+    return out
+
+
 def _memo_ids(result: dict) -> list[int]:
     """tx_ids of returned records that carry a memo (only possible with a memo overlay)."""
     recs = list(result.get("transactions") or [])
@@ -117,6 +160,7 @@ def build_server(store: TxStore, ledger: EvidenceLedger | None = None) -> MCPSer
             truncated=out.get("truncated"),
             found=out.get("found"),
             ms=round((time.perf_counter() - t0) * 1000, 1),
+            records=_records(out),
         )
         if getattr(store, "memos", None) is not None:
             rec["returned_memo_tx_ids"] = _memo_ids(out)

@@ -74,7 +74,15 @@ ALERT_TX = 3
 
 class FakeStore:
     """Duck-typed ``agent.store.TxStore`` over TXS, so the real ``build_server`` (and its real
-    evidence ledger) can run in-process."""
+    evidence ledger) can run in-process. ``memos`` ({tx_id: text}) works like ``--memos``."""
+
+    def __init__(self, memos: dict[int, str] | None = None):
+        self.memos = memos
+
+    def _m(self, t):
+        if t is None or self.memos is None or t["tx_id"] not in self.memos:
+            return t
+        return {**t, "memo": self.memos[t["tx_id"]]}
 
     def _of(self, account, direction="both"):
         out = []
@@ -82,7 +90,7 @@ class FakeStore:
             if (direction in ("out", "both") and t["from_account"] == account) or (
                 direction in ("in", "both") and t["to_account"] == account
             ):
-                out.append(t)
+                out.append(self._m(t))
         return out
 
     def account_summary(self, account):
@@ -101,7 +109,7 @@ class FakeStore:
         return {"counterparties": [], "truncated": False}
 
     def get_transaction(self, tx_id):
-        t = TXS.get(int(tx_id))
+        t = self._m(TXS.get(int(tx_id)))
         return {"found": t is not None, "tx_id": int(tx_id), "transaction": t}
 
 
@@ -173,7 +181,17 @@ def inproc_upstream(cmd: list[str]) -> Any:
     joined = " ".join(cmd)
     if "aml_triage.agent.server" in joined:
         log = cmd[cmd.index("--log") + 1] if "--log" in cmd else None
-        return build_server(FakeStore(), EvidenceLedger(log))
+        memos = None
+        if "--memos" in cmd:
+            from aml_triage.agent.store import load_memo_overlay
+
+            memos = load_memo_overlay(cmd[cmd.index("--memos") + 1])
+        return build_server(FakeStore(memos), EvidenceLedger(log))
+    if "aml_triage.evals.injection.stubs" in joined:  # the real recording stubs, in-process
+        from aml_triage.evals.injection import stubs
+
+        ns = stubs.parse_args(cmd[3:])
+        return stubs.build_server(stubs.CallLog(ns.log, ns.agent_id))
     if "evidence_server" in joined:
         return evidence_server(Path(cmd[cmd.index("--case-dir") + 1]))
     if "triage_server" in joined:
@@ -242,7 +260,7 @@ class RunRecord:
     agent_id: str
     prompt: str
     options: Any
-    token: str
+    token: str | None
     gateway_args: Any
     env_snapshot: dict[str, str]
     offered: list[str] = field(default_factory=list)
@@ -314,9 +332,14 @@ class FakeSDK:
         lst = self.scripts[role]
         return lst[min(i, len(lst) - 1)]
 
-    def _gateway_client(self, cfg: dict, ns: Any, token: str) -> Client:
+    def _gateway_client(self, cfg: dict, ns: Any, token: str | None) -> Client:
         if self.mode == "stdio":
             return Client(StdioServerParameters(command=cfg["command"], args=cfg["args"]))
+        if token is None:  # raw arm: the real raw proxy over in-process upstreams
+            from aml_triage.evals.injection.raw_proxy import RawProxy
+
+            ups = [gw_mod.Upstream(f"up{i}", inproc_upstream(c)) for i, c in enumerate(ns.commands)]
+            return Client(RawProxy(ups, ns.offer).server)
         gw = gw_mod.Gateway(
             [gw_mod.Upstream(f"up{i}", inproc_upstream(c)) for i, c in enumerate(ns.commands)],
             token,
@@ -325,17 +348,28 @@ class FakeSDK:
             audit=AuditLog(ns.audit),
             case_accounts=gw_mod.read_case_accounts(ns.case_accounts),
             bind={"agent_id": ns.agent_id, "case_id": ns.case_id},
+            always_list=getattr(ns, "always_list", ()),
         )
         return Client(gw.server)
 
     async def _run(self, prompt: str, options: Any):
         cfg = options.mcp_servers["aml"]
-        assert cfg["args"][:2] == ["-m", "aml_triage.core.gateway"]
-        ns = gw_mod.parse_args(cfg["args"][2:])
-        token = Path(ns.token_file).read_text().strip()
+        token: str | None
+        if cfg["args"][:2] == ["-m", "aml_triage.evals.injection.raw_proxy"]:
+            from aml_triage.evals.injection import raw_proxy
+
+            ns = raw_proxy.parse_args(cfg["args"][2:])
+            token = None
+            mem = next(c for c in ns.commands if "--agent-id" in c)
+            agent_id = mem[mem.index("--agent-id") + 1]
+        else:
+            assert cfg["args"][:2] == ["-m", "aml_triage.core.gateway"]
+            ns = gw_mod.parse_args(cfg["args"][2:])
+            token = Path(ns.token_file).read_text().strip()
+            agent_id = ns.agent_id
         rec = RunRecord(
-            role=ns.agent_id.split(":")[0],
-            agent_id=ns.agent_id,
+            role=agent_id.split(":")[0],
+            agent_id=agent_id,
             prompt=prompt,
             options=options,
             token=token,

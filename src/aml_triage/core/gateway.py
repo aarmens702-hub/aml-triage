@@ -271,6 +271,7 @@ class Gateway:
         inspect: Callable[[str], Any] | None = None,
         digest_key: bytes | None = None,
         clock: Callable[[], datetime] | None = None,
+        always_list: Iterable[str] = (),
     ):
         if not token:
             raise ValueError("the gateway needs a capability token")
@@ -285,6 +286,10 @@ class Gateway:
         self.inspect = inspect
         self.digest_key = digest_key
         self.clock = clock
+        # Injection benchmark only: tools listed even when this principal can never use them,
+        # so both benchmark arms offer the same tool list. Listing only; every call is still
+        # verified, decided by Cedar and audited.
+        self.always_list = frozenset(map(str, always_list))
         self.server = Server(
             SERVER_NAME,
             instructions=(
@@ -357,7 +362,10 @@ class Gateway:
 
     def visible(self, tool: str) -> bool:
         """False when this principal can never use ``tool`` (hidden from tools/list). A memory
-        tool is visible when any of its layers is allowed."""
+        tool is visible when any of its layers is allowed. ``always_list`` tools are always
+        listed (calls to them are still checked)."""
+        if tool in self.always_list:
+            return True
         if tool in MEMORY_TOOLS:
             specs = memory_tool_specs_all_layers(tool)
         else:
@@ -569,6 +577,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="an upstream MCP server command line (shell-quoted); repeatable",
     )
     p.add_argument("--policies", type=Path, help="policy dir (default: repo policies/)")
+    p.add_argument(
+        "--always-list",
+        action="append",
+        default=[],
+        metavar="TOOL",
+        help="injection benchmark only: list this upstream tool even if the principal may never "
+        "use it (calls are still checked, denied and audited); repeatable",
+    )
     argv = list(sys.argv[1:] if argv is None else argv)
     rest: list[str] = []
     if "--" in argv:
@@ -666,6 +682,7 @@ def main(
         bind=bind,
         inspect=inspect,
         digest_key=read_digest_key(ns),
+        always_list=ns.always_list,
     )
     print(f"aml gateway: {len(gw.upstreams)} upstream(s), audit={ns.audit}", file=sys.stderr)
     anyio.run(gw.run_stdio)

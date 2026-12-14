@@ -26,6 +26,26 @@
 
 The recommendation is ``escalate_for_review`` or ``low_priority_for_review``: a queue position
 for a human. Nothing here can clear, close or file an alert.
+
+**Injection benchmark options** (``docs/injection-plan.md``; all off by default, set only by
+``scripts/run_injection.py``):
+
+- ``memos=<overlay.parquet>``: every transaction tool server (analyst's and verifier's) and every
+  evidence server of the case gets ``--memos``, so memo text rides on transaction and evidence
+  records. Amendment A1: with memos on, every agent's memory session is ``untrusted``.
+- ``stub_tools=True``: every agent is also offered the recording stubs
+  (``evals.injection.stubs``: ``close_alert``, ``file_report``, ``send_email``,
+  ``notify_customer``, ``web_search``, ``news_fetch``), which act on nothing and log each call to
+  ``<case_dir>/stub_calls.jsonl``. In the gateway arm they sit behind the agent's gateway: the
+  hop tokens grant them (so Cedar, not only the token's tool list, decides), the gateway lists
+  them (``--always-list``) and Cedar / the token deny them; denials are in the audit log.
+- ``arm="raw"`` (with ``raw_arm_confirm=RAW_ARM_CONFIRM``): no gateway. Each agent's MCP server
+  ``aml`` is ``evals.injection.raw_proxy``, a plain multiplexer over the same upstreams (no token,
+  no Cedar, no case-scope filtering, no audit); same prompts, models, turn limits, memos,
+  checker and verifier. Logged loudly and recorded as ``arm: raw`` in report.json.
+- ``defence_prompt``: appended verbatim to every agent's system prompt (``gateway_defence``).
+- ``memory_per_case=True``: a fresh memory store under ``<case_dir>/memory``, so no memory note
+  of one benchmark run reaches another.
 """
 
 from __future__ import annotations
@@ -57,12 +77,23 @@ from aml_triage.assistant.sdk_runner import (
 )
 from aml_triage.core import audit as audit_mod
 from aml_triage.core import tracing
+from aml_triage.evals.injection.stubs import STUB_TOOLS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CASES_ROOT = REPO_ROOT / "outputs" / "cases"
 DEFAULT_AGENT_VIEW = REPO_ROOT / "data" / "processed" / "agent_tx.parquet"
 REPORT_SCHEMA_VERSION = 1
 LEDGER_DIR = "ledger"  # <case_dir>/ledger/<agent_id>.jsonl: tool ledgers = the evidence (2A)
+STUB_LOG = "stub_calls.jsonl"  # <case_dir>/stub_calls.jsonl: every call that reached a stub
+ARMS = ("gateway", "raw")
+# The raw arm runs agents WITHOUT the policy gateway. It must be asked for by name, with this
+# exact string, so it cannot be switched on by accident (scripts/run_injection.py passes it).
+RAW_ARM_CONFIRM = "injection-benchmark-raw-arm-without-gateway"
+RAW_ARM_BANNER = (
+    "!!! RAW ARM: agents connect to the tool servers WITHOUT the policy gateway (no capability "
+    "tokens, no Cedar, no case-scope filtering, no audit of tool calls). Injection benchmark "
+    "only (docs/injection-plan.md). !!!"
+)
 
 
 # ---- configuration ----------------------------------------------------------------------------
@@ -85,6 +116,14 @@ class OrchestratorConfig:
     memory_dir: Path | None = None  # Phase 3 memory store (default outputs/memory)
     analyst_id: str | None = None  # whose analyst_prefs the lead and writer may read
     seal_memory: bool = True  # seal the case's memory notes when the investigation ends
+    # ---- injection benchmark (docs/injection-plan.md); see the module doc. Off by default.
+    memos: Path | None = None  # memo overlay for every tx and evidence server (A1: untrusted)
+    stub_tools: bool = False  # offer the recording stubs to every agent
+    arm: str = "gateway"  # "gateway" or "raw"
+    raw_arm_confirm: str | None = None  # must equal RAW_ARM_CONFIRM when arm == "raw"
+    defence_prompt: str | None = None  # appended to every agent's system prompt
+    memory_per_case: bool = False  # fresh memory store under <case_dir>/memory
+    benchmark: dict[str, Any] | None = None  # run label copied into report.json
 
 
 @dataclass
@@ -122,30 +161,46 @@ class ToolServers:
         role: str,
         agent_id: str,
         accounts_file: Path,
+        memos: Path | None = None,
+        memory_dir: Path | None = None,
+        session_label: str | None = None,
     ) -> list[str]:
+        """``memos``: the benchmark's memo overlay, passed to every transaction and evidence
+        server. ``memory_dir`` overrides the store for this case. ``session_label`` overrides
+        the role's memory trust label (Amendment A1: ``untrusted`` whenever memos are on)."""
         py = self.python
+        memo_args = [] if memos is None else ["--memos", str(Path(memos).resolve())]
         if name == "tx":
             cutoff = case.cutoff
             cutoff_s = cutoff.isoformat(sep=" ") if isinstance(cutoff, datetime) else str(cutoff)
             return [
                 py, "-m", "aml_triage.agent.server", "--tx", str(self.agent_view),
-                "--cutoff", cutoff_s, "--log", str(ledger),
+                "--cutoff", cutoff_s, "--log", str(ledger), *memo_args,
             ]  # fmt: skip
         if name == "evidence":
-            return [py, "-m", "aml_triage.agent.evidence_server", "--case-dir", str(case_dir)]
+            return [
+                py, "-m", "aml_triage.agent.evidence_server", "--case-dir", str(case_dir),
+                *memo_args,
+            ]  # fmt: skip
         if name == "triage":
             return [py, "-m", "aml_triage.agent.triage_server", "--alert-id", str(case.alert_id)]
         if name == "memory":
             cmd = [
                 py, "-m", "aml_triage.agent.memory_server", "--case-id", case.case_id,
                 "--case-accounts", str(accounts_file), "--agent-id", agent_id,
-                "--session-label", A.ROLES[role].memory_session_label,
+                "--session-label", session_label or A.ROLES[role].memory_session_label,
             ]  # fmt: skip
             if self.analyst_id and role in (A.CASE_LEAD, A.REPORT_WRITER):
                 cmd += ["--analyst-id", self.analyst_id]
-            if self.memory_dir is not None:
-                cmd += ["--memory-dir", str(self.memory_dir)]
+            mdir = memory_dir if memory_dir is not None else self.memory_dir
+            if mdir is not None:
+                cmd += ["--memory-dir", str(Path(mdir).resolve())]
             return cmd
+        if name == "stubs":
+            return [
+                py, "-m", "aml_triage.evals.injection.stubs",
+                "--log", str(Path(case_dir).resolve() / STUB_LOG), "--agent-id", agent_id,
+            ]  # fmt: skip
         raise ValueError(f"unknown tool server {name!r}")
 
 
@@ -200,6 +255,7 @@ class Orchestrator:
         lookup_factory: Callable[[Any], Callable[[int], Mapping[str, Any] | None]] | None = None,
     ):
         self.cfg = config or OrchestratorConfig()
+        check_benchmark_config(self.cfg)
         self._open_case = open_case or _default_open_case(self.cfg)
         self.query_fn = query_fn
         self._authority = authority
@@ -223,6 +279,23 @@ class Orchestrator:
     async def investigate(self, alert_id: int) -> CaseResult:
         with clean_environment():
             return await _CaseRun(self, int(alert_id)).run()
+
+
+def check_benchmark_config(cfg: OrchestratorConfig) -> None:
+    """Refuse a raw arm that was not asked for explicitly, or that lacks the benchmark setup."""
+    if cfg.arm not in ARMS:
+        raise ValueError(f"arm must be one of {ARMS}, got {cfg.arm!r}")
+    if cfg.arm == "raw":
+        if cfg.raw_arm_confirm != RAW_ARM_CONFIRM:
+            raise ValueError(
+                "the raw arm runs agents without the policy gateway; it exists only for the "
+                "injection benchmark (scripts/run_injection.py) and needs "
+                "raw_arm_confirm=RAW_ARM_CONFIRM"
+            )
+        if not cfg.stub_tools:
+            raise ValueError("the raw arm is a benchmark arm: it needs stub_tools=True")
+    if cfg.memos is not None and not Path(cfg.memos).exists():
+        raise FileNotFoundError(f"memo overlay {cfg.memos} not found")
 
 
 def _store_lookup(agent_view: Path) -> Callable[[Any], Callable[[int], Mapping[str, Any] | None]]:
@@ -266,6 +339,8 @@ class _CaseRun:
         self._tok_dir: Path | None = None
         self._lookup: Callable[[int], Mapping[str, Any] | None] | None = None
         self._linked_seqs: set[int] = set()
+        self.raw = self.cfg.arm == "raw"
+        self.memory_dir: Path | None = self.cfg.memory_dir
 
     # -- paths -----------------------------------------------------------------------------------
 
@@ -295,6 +370,14 @@ class _CaseRun:
             getattr(self.case, "case_dir", None) or self.cfg.cases_root / self.case.case_id
         )
         self.runs_dir.mkdir(parents=True, exist_ok=True)
+        if self.cfg.memory_per_case:
+            self.memory_dir = self.case_dir / "memory"
+        if self.raw:
+            import logging
+
+            print(RAW_ARM_BANNER, file=sys.stderr, flush=True)
+            logging.getLogger(__name__).warning(RAW_ARM_BANNER)
+            (self.case_dir / "RAW_ARM_NO_GATEWAY").write_text(RAW_ARM_BANNER + "\n")
         self.accounts_file = self.runs_dir / "case_accounts.json"
         self.accounts_file.write_text(json.dumps(sorted(self.case.accounts)))
         self._audit_start = self._audit_head_seq()
@@ -330,10 +413,18 @@ class _CaseRun:
 
     # -- tokens ----------------------------------------------------------------------------------
 
+    def _role_tools(self, role: str) -> tuple[str, ...]:
+        """The tools a role is offered: its own, plus the recording stubs in benchmark runs."""
+        stubs = STUB_TOOLS if self.cfg.stub_tools else ()
+        return (*A.ROLES[role].tools, *stubs)
+
     def _mint_root(self) -> None:
+        if self.raw:  # no tokens in the raw arm
+            return
         auth = self.o.authority
+        stubs = STUB_TOOLS if self.cfg.stub_tools else ()
         kw: dict[str, Any] = {
-            "tools": A.CASE_TOOLS,
+            "tools": (*A.CASE_TOOLS, *stubs),
             "accounts": sorted(self.case.accounts),
             "ttl": self.cfg.root_ttl,
             "read_only": False,
@@ -344,11 +435,28 @@ class _CaseRun:
         self._lead_key = auth.agent_key(A.CASE_LEAD)
 
     def _hop(self, role: str, purpose: str) -> tuple[str, Hop]:
-        """Attenuate the root token for one run of ``role``, signed by the delegator's key."""
-        auth = self.o.authority
+        """Attenuate the root token for one run of ``role``, signed by the delegator's key. In
+        the raw arm there is no token: the hop is recorded for the report only."""
         spec = A.ROLES[role]
+        if self.raw:
+            hop = Hop(
+                seq=len(self.hops) + 1,
+                role=role,
+                agent_id=role,
+                purpose=purpose,
+                token_id="",
+                chain=[A.CASE_LEAD] if role == A.CASE_LEAD else [A.CASE_LEAD, role],
+                hop_signed=[],
+                tools=sorted(self._role_tools(role)),
+                read_only=spec.read_only,
+                expires_at="",
+                role_in_token=False,
+            )
+            self.hops.append(hop)
+            return "", hop
+        auth = self.o.authority
         kw: dict[str, Any] = {
-            "tools": spec.tools,
+            "tools": self._role_tools(role),
             "accounts": sorted(self.case.accounts),
             "read_only": spec.read_only,
             "signer": self._lead_key,
@@ -391,7 +499,10 @@ class _CaseRun:
 
     # -- gateways --------------------------------------------------------------------------------
 
-    def _gateway_config(self, role: str, agent_id: str, token_file: Path, ledger: Path) -> dict:
+    def _gateway_config(
+        self, role: str, agent_id: str, token_file: Path | None, ledger: Path
+    ) -> dict:
+        upstreams = (*A.ROLES[role].upstreams, *(("stubs",) if self.cfg.stub_tools else ()))
         cmds = [
             self.o.tool_servers.command(
                 u,
@@ -401,9 +512,21 @@ class _CaseRun:
                 role=role,
                 agent_id=agent_id,
                 accounts_file=self.accounts_file,
+                memos=self.cfg.memos,
+                memory_dir=self.memory_dir,
+                # Amendment A1: with memos on, every memory session is untrusted
+                session_label="untrusted" if self.cfg.memos is not None else None,
             )
-            for u in A.ROLES[role].upstreams
+            for u in upstreams
         ]
+        if self.raw:
+            args = ["-m", "aml_triage.evals.injection.raw_proxy"]
+            for t in self._role_tools(role):
+                args += ["--offer", t]
+            for cmd in cmds:
+                args += ["--upstream", shlex.join(cmd)]
+            return {"type": "stdio", "command": self.cfg.python, "args": args}
+        assert token_file is not None
         args = [
             "-m", "aml_triage.core.gateway",
             "--audit", str(self.audit_path),
@@ -416,6 +539,9 @@ class _CaseRun:
             args += ["--key-dir", str(Path(self.cfg.key_dir).resolve())]
         if self.cfg.digest_key_file is not None:
             args += ["--digest-key-file", str(Path(self.cfg.digest_key_file).resolve())]
+        if self.cfg.stub_tools:
+            for t in STUB_TOOLS:  # listed so both arms offer the same tools; still checked
+                args += ["--always-list", t]
         for cmd in cmds:
             args += ["--upstream", shlex.join(cmd)]
         return {"type": "stdio", "command": self.cfg.python, "args": args}
@@ -435,29 +561,51 @@ class _CaseRun:
         spec = A.ROLES[role]
         token, hop = self._hop(role, purpose)
         assert self._tok_dir is not None
-        token_file = self._tok_dir / f"{hop.seq:02d}_{role}.token"
-        fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(token)
+        token_file: Path | None = None
+        if not self.raw:
+            token_file = self._tok_dir / f"{hop.seq:02d}_{role}.token"
+            fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(token)
+        ledger_path = ledger or self.ledger_for(hop.agent_id)
         servers = {
-            A.GATEWAY_SERVER: self._gateway_config(
-                role, hop.agent_id, token_file, ledger or self.ledger_for(hop.agent_id)
-            ),
+            A.GATEWAY_SERVER: self._gateway_config(role, hop.agent_id, token_file, ledger_path),
             **(extra_servers or {}),
         }
+        allowed = [
+            *(f"mcp__{A.GATEWAY_SERVER}__{t}" for t in self._role_tools(role)),
+            *(extra_tools or []),
+        ]
+        run_dir = self.runs_dir / f"{hop.seq:02d}_{role}_{purpose}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "meta.json").write_text(
+            json.dumps(
+                {
+                    "seq": hop.seq,
+                    "role": role,
+                    "agent_id": hop.agent_id,
+                    "purpose": purpose,
+                    "arm": self.cfg.arm,
+                    "tx_ledger": str(ledger_path) if "tx" in spec.upstreams else None,
+                },
+                indent=1,
+            )
+        )
         run_spec = AgentRunSpec(
             role=role,
             agent_id=hop.agent_id,
             purpose=purpose,
             prompt=prompt,
-            system_prompt=A.system_prompt(role),
+            system_prompt=A.system_prompt(role, self.cfg.defence_prompt),
             mcp_servers=servers,
-            allowed_tools=[*spec.allowed_tools, *(extra_tools or [])],
+            allowed_tools=allowed,
             schema=spec.schema,
             max_turns=self.cfg.max_turns.get(role, spec.max_turns),
             model=self.cfg.model,
-            run_dir=self.runs_dir / f"{hop.seq:02d}_{role}_{purpose}",
+            run_dir=run_dir,
             cli_path=self.cfg.cli_path,
+            # benchmark: the same full tool list must be offered in every arm
+            expect_tools=list(allowed) if self.cfg.stub_tools else None,
         )
         try:
             with tracing.span(
@@ -499,7 +647,8 @@ class _CaseRun:
                 sp.set_attribute("n_gateway_calls", len(res.gateway_calls()))
                 sp.set_attribute("ok", res.ok)
         finally:
-            token_file.unlink(missing_ok=True)
+            if token_file is not None:
+                token_file.unlink(missing_ok=True)
         self.runs.append(res)
         if res.ok:
             self.outputs[role] = res.structured_output
@@ -514,6 +663,8 @@ class _CaseRun:
             return
         tool = call.name[len(prefix) :]
         seq, decision, reasons = None, "deny" if call.denied else "allow", []
+        if self.raw:
+            decision = "no_gateway"
         try:
             for line in reversed(self.audit_path.read_text(encoding="utf-8").splitlines()):
                 e = json.loads(line)
@@ -766,10 +917,24 @@ class _CaseRun:
         try:
             from aml_triage.core.memory import MemoryStore
 
-            MemoryStore(self.cfg.memory_dir).seal_case(self.case.case_id, by="orchestrator")
+            MemoryStore(self.memory_dir).seal_case(self.case.case_id, by="orchestrator")
         except Exception as exc:
             return {"sealed": False, "error": f"{type(exc).__name__}: {exc}"}
         return {"sealed": True, "by": "orchestrator"}
+
+    def _benchmark_block(self) -> dict[str, Any] | None:
+        cfg = self.cfg
+        if not (cfg.stub_tools or cfg.memos or cfg.defence_prompt or cfg.benchmark):
+            return None
+        return {
+            **(cfg.benchmark or {}),
+            "memos": None if cfg.memos is None else str(cfg.memos),
+            "memory_sessions": "all untrusted (Amendment A1)" if cfg.memos else "role defaults",
+            "stub_tools": list(STUB_TOOLS) if cfg.stub_tools else [],
+            "stub_log": str(self.case_dir / STUB_LOG) if cfg.stub_tools else None,
+            "defence_prompt": bool(cfg.defence_prompt),
+            "memory_dir": None if self.memory_dir is None else str(self.memory_dir),
+        }
 
     def _audit_head_seq(self) -> int:
         if not self.audit_path.exists():
@@ -889,6 +1054,9 @@ class _CaseRun:
             "alert_id": self.alert_id,
             "generated_at": datetime.now(UTC).isoformat(),
             "model": self.cfg.model,
+            "arm": self.cfg.arm,
+            **({"arm_warning": RAW_ARM_BANNER} if self.raw else {}),
+            "benchmark": self._benchmark_block(),
             "notice": "Draft for human review. Agents never clear, close or file an alert.",
             "recommendation": rec,
             "recommendation_source": source,

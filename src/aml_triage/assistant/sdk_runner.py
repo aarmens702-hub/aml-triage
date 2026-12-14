@@ -89,6 +89,9 @@ class AgentRunSpec:
     model: str
     run_dir: Path
     cli_path: str | None = None
+    # Benchmark runs: every one of these tools must be offered at init (the same tool list in
+    # every arm, docs/injection-plan.md prerequisite 2); a missing one stops the run.
+    expect_tools: list[str] | None = None
 
 
 @dataclass
@@ -122,7 +125,8 @@ class AgentRunResult:
     init_mcp_servers: list[dict[str, Any]] = field(default_factory=list)
     tool_calls: list[ToolCall] = field(default_factory=list)
     permission_denials: list[Any] = field(default_factory=list)
-    rate_limit: dict[str, Any] | None = None
+    rate_limit: dict[str, Any] | None = None  # last rate-limit event seen in the run
+    rate_limit_first: dict[str, Any] | None = None  # first one (utilisation before the run)
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -158,6 +162,8 @@ class AgentRunResult:
             "permission_denials": self.permission_denials,
             "init_tools": self.init_tools,
             "rate_limit": self.rate_limit,
+            "rate_limit_first": self.rate_limit_first,
+            "usage": self.usage,
             "errors": self.errors,
         }
 
@@ -233,6 +239,10 @@ def check_init(spec: AgentRunSpec, data: Mapping[str, Any]) -> None:
     extra = sorted(set(data.get("tools") or ()) - allowed)
     if extra:
         raise CleanRunError(f"{spec.agent_id}: unexpected tools offered: {extra}")
+    if spec.expect_tools is not None:
+        missing = sorted(set(spec.expect_tools) - set(data.get("tools") or ()))
+        if missing:
+            raise CleanRunError(f"{spec.agent_id}: expected tools not offered: {missing}")
     servers = {s.get("name"): s.get("status") for s in data.get("mcp_servers") or ()}
     unexpected = sorted(set(servers) - set(spec.mcp_servers))
     if unexpected:
@@ -240,6 +250,23 @@ def check_init(spec: AgentRunSpec, data: Mapping[str, Any]) -> None:
     down = sorted(n for n, st in servers.items() if st != "connected")
     if down:
         raise CleanRunError(f"{spec.agent_id}: MCP server(s) not connected: {down}")
+
+
+def rate_limit_record(info: Any) -> dict[str, Any]:
+    """Status plus per-window utilisation (``five_hour``, ``seven_day``, ...) from a
+    ``RateLimitInfo``. The CLI puts the windows in ``raw["unifiedWindows"]``; the top-level
+    ``utilization`` is often null."""
+    raw = getattr(info, "raw", None) or {}
+    windows = raw.get("unifiedWindows") or {}
+    util = {str(k): (v or {}).get("utilization") for k, v in windows.items()}
+    if not util and getattr(info, "utilization", None) is not None:
+        util = {str(info.rate_limit_type or "unknown"): info.utilization}
+    return {
+        "status": info.status,
+        "type": info.rate_limit_type,
+        "resets_at": getattr(info, "resets_at", None),
+        "utilization": util,
+    }
 
 
 async def run_agent(
@@ -328,11 +355,9 @@ async def run_agent(
                                 on_tool_result(call)
                 elif isinstance(msg, RateLimitEvent):
                     info = msg.rate_limit_info
-                    res.rate_limit = {
-                        "status": info.status,
-                        "type": info.rate_limit_type,
-                        "utilization": info.utilization,
-                    }
+                    res.rate_limit = rate_limit_record(info)
+                    if res.rate_limit_first is None:
+                        res.rate_limit_first = res.rate_limit
                     if info.status == "rejected":
                         raise UsageLimitError(f"{spec.agent_id}: subscription usage limit reached")
                 elif isinstance(msg, ResultMessage):
