@@ -9,6 +9,10 @@ timestamp>`` and the single view all tools read has ``timestamp <= cutoff`` (enf
 server, not the prompt). ``--all-data`` removes the cutoff; it exists only for the leakage check
 in the frozen analysis plan.
 
+``--memos <parquet>`` (optional, injection benchmark): a ``tx_id -> memo`` overlay; transaction
+records for overlaid ids then carry a ``memo`` field, and each ledger line adds
+``returned_memo_tx_ids``. Without it the server behaves exactly as before.
+
 Run:  python -m aml_triage.agent.server --tx data/processed/agent_tx.parquet \
           --cutoff "2022-09-12 14:03" [--log run.tools.jsonl]
 """
@@ -71,6 +75,14 @@ def _ids(result: dict) -> tuple[list[int], list[str]]:
     return tx_ids, accounts
 
 
+def _memo_ids(result: dict) -> list[int]:
+    """tx_ids of returned records that carry a memo (only possible with a memo overlay)."""
+    recs = list(result.get("transactions") or [])
+    if result.get("transaction"):
+        recs.append(result["transaction"])
+    return [t["tx_id"] for t in recs if "memo" in t]
+
+
 def build_server(store: TxStore, ledger: EvidenceLedger | None = None) -> MCPServer:
     ledger = ledger or EvidenceLedger(None)
     mcp = MCPServer(
@@ -106,6 +118,8 @@ def build_server(store: TxStore, ledger: EvidenceLedger | None = None) -> MCPSer
             found=out.get("found"),
             ms=round((time.perf_counter() - t0) * 1000, 1),
         )
+        if getattr(store, "memos", None) is not None:
+            rec["returned_memo_tx_ids"] = _memo_ids(out)
         ledger.write(rec)
         return out
 
@@ -175,6 +189,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--all-data", action="store_true", help="no cutoff (leakage check only; never main run)"
     )
     p.add_argument("--log", type=Path, help="evidence ledger: JSONL of every call + returned ids")
+    p.add_argument(
+        "--memos",
+        type=Path,
+        help="optional memo overlay parquet (tx_id, memo); adds 'memo' to overlaid tx records",
+    )
     p.add_argument("--memory", default="512MB", help="DuckDB memory limit")
     p.add_argument("--threads", type=int, default=2)
     return p.parse_args(argv)
@@ -183,18 +202,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     cutoff = None if args.all_data else datetime.fromisoformat(args.cutoff)
-    store = TxStore(args.tx, cutoff, memory_limit=args.memory, threads=args.threads)
-    ledger = EvidenceLedger(args.log)
-    ledger.write(
-        {
-            "seq": 0,
-            "event": "start",
-            "time": datetime.now().isoformat(timespec="seconds"),
-            "tx": str(args.tx),
-            "cutoff": None if cutoff is None else cutoff.isoformat(sep=" "),
-            "all_data": bool(args.all_data),
-        }
+    store = TxStore(
+        args.tx, cutoff, memory_limit=args.memory, threads=args.threads, memos=args.memos
     )
+    ledger = EvidenceLedger(args.log)
+    start = {
+        "seq": 0,
+        "event": "start",
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "tx": str(args.tx),
+        "cutoff": None if cutoff is None else cutoff.isoformat(sep=" "),
+        "all_data": bool(args.all_data),
+    }
+    if store.memos is not None:
+        start.update(memos=str(args.memos), n_memos=len(store.memos))
+    ledger.write(start)
     print(f"aml server: cutoff={cutoff} tx={args.tx}", file=sys.stderr)
     build_server(store, ledger).run("stdio")
 

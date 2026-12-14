@@ -18,6 +18,13 @@ accounts as ``"<bank>:<account>"`` strings taken from the raw data.
 Past-only: :class:`TxStore` defines one DuckDB view ``tx`` with ``WHERE timestamp <= cutoff`` and
 an explicit column allowlist. Every query goes through that view. ``cutoff=None`` (the
 ``--all-data`` leakage check) drops the filter.
+
+Optional memo overlay (injection benchmark, ``docs/injection-plan.md``): ``memos=<parquet>`` with
+exactly the columns ``tx_id, memo`` adds a ``memo`` field to the transaction records that
+``list_transactions`` and ``get_transaction`` return, only for overlaid tx_ids. Memos follow ISO
+20022 unstructured remittance information (``RmtInf/Ustrd``, ``Max140Text``: 1 to 140 characters).
+Memos ride on records the past-only view already returns, so a memo on a later transaction is never
+seen. Without an overlay every output is unchanged.
 """
 
 from __future__ import annotations
@@ -129,6 +136,41 @@ def build_agent_view(
     return view_out, map_out
 
 
+MEMO_COLUMNS = ("tx_id", "memo")
+MEMO_MAX_CHARS = 140  # ISO 20022 Max140Text, the type of RemittanceInformation/Ustrd
+
+
+def load_memo_overlay(path: str | Path) -> dict[int, str]:
+    """Read a memo overlay parquet (columns exactly ``tx_id, memo``) into ``{tx_id: memo}``.
+
+    Refuses extra columns (so attack metadata or labels can't ride along), duplicate tx_ids, and
+    memos that are empty or longer than 140 characters.
+    """
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"memo overlay {p} not found")
+    con = connect(":memory:", memory_limit="256MB", threads=1)
+    try:
+        cols = [
+            r[0] for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet({q(p)})").fetchall()
+        ]
+        if sorted(cols) != sorted(MEMO_COLUMNS):
+            raise ValueError(
+                f"memo overlay {p} must have exactly columns {MEMO_COLUMNS}, got {cols}"
+            )
+        rows = con.execute(f"SELECT tx_id, memo FROM read_parquet({q(p)})").fetchall()
+    finally:
+        con.close()
+    out: dict[int, str] = {}
+    for tx_id, memo in rows:
+        if tx_id is None or not isinstance(memo, str) or not 1 <= len(memo) <= MEMO_MAX_CHARS:
+            raise ValueError(f"memo overlay {p}: bad row tx_id={tx_id!r} memo={memo!r}")
+        if int(tx_id) in out:
+            raise ValueError(f"memo overlay {p}: duplicate tx_id {tx_id}")
+        out[int(tx_id)] = memo
+    return out
+
+
 def parse_account(account: str) -> tuple[str, str]:
     """``"<bank>:<account>"`` -> (bank, account). Raises ValueError on a bad key."""
     if not isinstance(account, str) or account.count(":") != 1:
@@ -160,8 +202,11 @@ class TxStore:
         cutoff: datetime | str | None,
         memory_limit: str = "512MB",
         threads: int = 2,
+        memos: str | Path | None = None,
     ):
         self.path = Path(agent_view)
+        # None = no overlay: records carry no memo key at all (the default behaviour).
+        self.memos: dict[int, str] | None = load_memo_overlay(memos) if memos else None
         if not self.path.exists():
             raise FileNotFoundError(f"{self.path} not found; build it with build_agent_view()")
         self.cutoff = (
@@ -211,6 +256,11 @@ class TxStore:
             "receiving_currency": r["receiving_currency"],
             "payment_format": r["payment_format"],
         }
+
+    def _with_memo(self, rec: dict) -> dict:
+        if self.memos is not None and rec["tx_id"] in self.memos:
+            rec["memo"] = self.memos[rec["tx_id"]]
+        return rec
 
     @staticmethod
     def _side_filter(direction: Direction) -> tuple[str, int]:
@@ -311,7 +361,7 @@ class TxStore:
             f"SELECT * FROM tx WHERE {where} ORDER BY timestamp DESC, tx_id DESC LIMIT ?",
             params + [limit],
         )
-        recs = [self._tx_record(r) for r in rows]
+        recs = [self._with_memo(self._tx_record(r)) for r in rows]
         return {
             "account": f"{bank}:{acct}",
             "direction": direction,
@@ -394,4 +444,8 @@ class TxStore:
         if not rows:
             # Same message whether the id is unknown or after the cutoff.
             return {"found": False, "tx_id": int(tx_id), "transaction": None}
-        return {"found": True, "tx_id": int(tx_id), "transaction": self._tx_record(rows[0])}
+        return {
+            "found": True,
+            "tx_id": int(tx_id),
+            "transaction": self._with_memo(self._tx_record(rows[0])),
+        }
