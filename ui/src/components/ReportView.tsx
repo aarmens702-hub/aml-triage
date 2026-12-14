@@ -85,6 +85,11 @@ function Narrative({ md, ...rest }: {
   return <div className="narrative">{blocks}</div>;
 }
 
+function checkedBy(v: string | string[] | null): string {
+  const names = (Array.isArray(v) ? v : v ? [v] : []).map((x) => String(x).replaceAll("_", " "));
+  return names.length ? `${names.join(" + ")} · ` : "";
+}
+
 export function ReportView({ bundle, onCite, selectedTx }: Props) {
   const checks = new Map(bundle.report.checks.map((c) => [c.tx_id, c]));
   const v = bundle.report.verifier;
@@ -103,7 +108,7 @@ export function ReportView({ bundle, onCite, selectedTx }: Props) {
       <div className="subhead">
         <h3>Verifier</h3>
         <span className="muted small">
-          {v.checked_by ? `${v.checked_by.replaceAll("_", " ")} · ` : ""}field-by-field against the ledger
+          {checkedBy(v.checked_by)}field-by-field against the ledger
         </span>
       </div>
       <div className="table-wrap">

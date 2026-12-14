@@ -6,7 +6,27 @@
       "fixture": true,
       "recommendation": "escalate_for_review",
       "typology": "scatter-gather",
-      "generated_at": "2026-12-14T04:45:56.829413Z"
+      "alert_tx": 5121702,
+      "generated_at": "2026-12-14T05:16:31.726043Z"
+    },
+    {
+      "case_id": "case-tx4455549-20261214T045443Z-29a2",
+      "file": "case-tx4455549-20261214T045443Z-29a2.json",
+      "fixture": false,
+      "recommendation": "escalate_for_review",
+      "typology": "gather-scatter",
+      "alert_tx": 4455549,
+      "generated_at": "2026-12-14T05:22:42.671840Z"
+    },
+    {
+      "case_id": "case-tx4344122-20261214T045821Z-3c35",
+      "file": "case-tx4344122-20261214T045821Z-3c35.json",
+      "fixture": false,
+      "recommendation": "escalate_for_review",
+      "typology": "gather-scatter",
+      "alert_tx": 4344122,
+      "generated_at": "2026-12-14T05:22:42.540832Z",
+      "default": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 {
  "schema": "mailo-case-bundle/1",
- "generated_at": "2026-12-14T04:45:56.829413Z",
+ "generated_at": "2026-12-14T05:16:31.726043Z",
  "fixture": true,
  "case": {
   "case_id": "case-fixture-001",
@@ -38,7 +38,8 @@
    "confidence": 0.82,
    "named_by": "pattern_specialist",
    "verifier_name": "scatter-gather",
-   "verifier_agrees": true
+   "verifier_agrees": true,
+   "views": {}
   },
   "open_issues": [
    {
@@ -53,7 +54,13 @@
     "raised_by": "transaction_analyst",
     "text": "Counterparty 0099:8104E7A50 is outside the case account set, so its history was not retrieved (case-scope denial). An analyst can widen the scope if it matters."
    }
-  ]
+  ],
+  "run": {
+   "model": null,
+   "n_agent_runs": null,
+   "wall_s": null,
+   "revised": null
+  }
  },
  "graph": {
   "accounts": [
@@ -302,6 +309,58 @@
     "cited": true,
     "is_alert": true
    }
+  ],
+  "links": [
+   {
+    "id": "cp-1",
+    "from": "0070:81F4B0D30",
+    "to": "0451:80E2A6C70",
+    "kind": "counterparty",
+    "first_seen_event": 6,
+    "retrieved_by": [
+     "transaction_analyst"
+    ]
+   },
+   {
+    "id": "cp-2",
+    "from": "0070:81F4B0D30",
+    "to": "0213:80D0F9B20",
+    "kind": "counterparty",
+    "first_seen_event": 6,
+    "retrieved_by": [
+     "transaction_analyst"
+    ]
+   },
+   {
+    "id": "cp-3",
+    "from": "0070:81F4B0D30",
+    "to": "0302:80C77E1A0",
+    "kind": "counterparty",
+    "first_seen_event": 6,
+    "retrieved_by": [
+     "transaction_analyst"
+    ]
+   },
+   {
+    "id": "cp-4",
+    "from": "0070:81F4B0D30",
+    "to": "0213:80B3D4410",
+    "kind": "counterparty",
+    "first_seen_event": 6,
+    "retrieved_by": [
+     "transaction_analyst"
+    ]
+   },
+   {
+    "id": "cp-5",
+    "from": "0070:81F4B0D30",
+    "to": "0099:8104E7A50",
+    "kind": "counterparty",
+    "first_seen_event": 6,
+    "retrieved_by": [
+     "transaction_analyst"
+    ]
+   }
   ]
  },
  "trace": {
@@ -479,6 +538,7 @@
     ],
     "audit_seq": 1,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "tx_id": 5121702
@@ -527,6 +587,7 @@
     ],
     "audit_seq": 2,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "tx_id": 5121702
@@ -554,6 +615,7 @@
     ],
     "audit_seq": 3,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "account": "0070:81F4B0D30"
@@ -579,6 +641,7 @@
     ],
     "audit_seq": 4,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "account": "0070:81F4B0D30",
@@ -617,6 +680,7 @@
     ],
     "audit_seq": 5,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "account": "0070:81F4B0D30",
@@ -649,6 +713,7 @@
     ],
     "audit_seq": 6,
     "audit_match": "ok",
+    "is_error": null,
     "denial": [
      {
       "rule": "case-scope",
@@ -698,6 +763,7 @@
     ],
     "audit_seq": 7,
     "audit_match": "ok",
+    "is_error": null,
     "denial": [
      {
       "rule": "no-pii-to-external",
@@ -726,6 +792,7 @@
     ],
     "audit_seq": 8,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {},
     "returned_tx_ids": [],
@@ -749,6 +816,7 @@
     ],
     "audit_seq": 9,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "account": "0451:80E2A6C70",
@@ -779,6 +847,7 @@
     ],
     "audit_seq": 10,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "account": "0118:80A11C2F0",
@@ -826,6 +895,7 @@
     ],
     "audit_seq": 11,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "account": "0118:80A11C2F0",
@@ -856,6 +926,7 @@
     ],
     "audit_seq": 12,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "account": "0070:81F4B0D30",
@@ -918,6 +989,7 @@
     ],
     "audit_seq": 13,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {},
     "returned_tx_ids": [],
@@ -941,6 +1013,7 @@
     ],
     "audit_seq": 14,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "evidence_id": "ev-analyst"
@@ -998,6 +1071,7 @@
     ],
     "audit_seq": 15,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "evidence_id": "ev-analyst"
@@ -1023,6 +1097,7 @@
     ],
     "audit_seq": 16,
     "audit_match": "ok",
+    "is_error": null,
     "denial": [
      {
       "rule": "default-deny",
@@ -1083,6 +1158,7 @@
     ],
     "audit_seq": 17,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "tx_id": 5121702
@@ -1110,6 +1186,7 @@
     ],
     "audit_seq": 18,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "tx_id": 5121540
@@ -1137,6 +1214,7 @@
     ],
     "audit_seq": 19,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "tx_id": 5121541
@@ -1164,6 +1242,7 @@
     ],
     "audit_seq": 20,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "tx_id": 5121548
@@ -1191,6 +1270,7 @@
     ],
     "audit_seq": 21,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "evidence_id": "ev-analyst"
@@ -1231,6 +1311,7 @@
     ],
     "audit_seq": 22,
     "audit_match": "ok",
+    "is_error": null,
     "denial": null,
     "args": {
      "case_id": "case-fixture-001"

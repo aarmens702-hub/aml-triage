@@ -72,6 +72,8 @@ ARG_KEYS = (
     "case_id",
 )
 TX_NUM = ("amount_paid", "amount_received")
+# The transaction server's tools: the ledger logs their calls (one line per successful call).
+TX_TOOLS = frozenset({"account_summary", "list_transactions", "counterparties", "get_transaction"})
 TX_STR = ("payment_currency", "receiving_currency", "payment_format")
 CITE_RE = re.compile(r"\[tx:(\d+)\]")
 IDENTITY_REASONS = {
@@ -168,6 +170,24 @@ def _list(v: Any) -> list:
         except json.JSONDecodeError:
             return [v]
     return list(v) if isinstance(v, list | tuple) else [v]
+
+
+def _chain(v: Any) -> list[str]:
+    """A token chain as a list, with the lead's self-hop (`[case_lead, case_lead]`) collapsed."""
+    out: list[str] = []
+    for c in _list(v):
+        c = str(c)
+        if not out or out[-1] != c:
+            out.append(c)
+    return out
+
+
+def _signed(v: Any) -> bool | None:
+    """`token.hop_signed` arrives as a bool, a list of bools, or that list as a JSON string."""
+    if v is None or isinstance(v, bool):
+        return v
+    vals = _list(v)
+    return all(x is True for x in vals) if vals else None
 
 
 def role_of(agent_id: str | None) -> str | None:
@@ -354,38 +374,75 @@ def _span_kind(span: dict) -> str | None:
 def _token(span: dict) -> dict:
     accounts = _attr(span, "token.accounts")
     return {
-        "tools": [str(t) for t in _list(_attr(span, "token.tools"))],
-        "read_only": _attr(span, "token.read_only"),
-        "expires_at": _attr(span, "token.expires_at"),
-        "hop_signed": _attr(span, "token.hop_signed"),
+        "tools": [str(t) for t in _list(_attr(span, "token.tools", "tools"))],
+        "read_only": _attr(span, "token.read_only", "read_only"),
+        "expires_at": _attr(span, "token.expires_at", "expires_at"),
+        "hop_signed": _signed(_attr(span, "token.hop_signed", "hop_signed")),
         "n_accounts": len(accounts) if isinstance(accounts, list) else _int(accounts),
     }
 
 
-def build_agents(spans: list[dict], audit_calls: list[dict]) -> dict[str, dict]:
+def _token_from_hop(hop: dict, n_accounts: int | None) -> dict:
+    """report.json `hops[]` (token id, chain, tools, read-only, expiry; never the token itself)."""
+    return {
+        "tools": [str(t) for t in _list(hop.get("tools"))],
+        "read_only": hop.get("read_only") if isinstance(hop.get("read_only"), bool) else None,
+        "expires_at": hop.get("expires_at"),
+        "hop_signed": _signed(hop.get("hop_signed")),
+        "n_accounts": n_accounts,
+    }
+
+
+def _empty_token() -> dict:
+    return {
+        "tools": [],
+        "read_only": None,
+        "expires_at": None,
+        "hop_signed": None,
+        "n_accounts": None,
+    }
+
+
+def build_agents(
+    spans: list[dict],
+    audit_calls: list[dict],
+    hops: list[dict] | None = None,
+    n_case_accounts: int | None = None,
+) -> dict[str, dict]:
     agents: dict[str, dict] = {}
-    by_sid = {}
+    by_sid: dict[Any, dict] = {s.get("span_id"): s for s in spans if s.get("span_id")}
+    agent_sids: dict[Any, str] = {}
     for s in spans:
         if _span_kind(s) != "agent_run":
             continue
         aid = _attr(s, "agent.id", "agent_id") or str(s.get("name", "")).removeprefix("agent:")
-        by_sid[s.get("span_id")] = aid
+        agent_sids[s.get("span_id")] = aid
+        ok = _attr(s, "ok")
+        status = (s.get("status") or {}).get("code") or "UNSET"
+        if isinstance(ok, bool) and status in ("UNSET", "OK"):
+            status = "OK" if ok else "ERROR"
         agents[aid] = {
             "agent_id": aid,
-            "role": _attr(s, "agent.role") or role_of(aid),
+            "role": _attr(s, "agent.role", "role") or role_of(aid),
             "parent": _attr(s, "agent.parent", "delegated_by") or None,
-            "chain": [str(c) for c in _list(_attr(s, "agent.chain", "chain"))],
+            "chain": _chain(_attr(s, "agent.chain", "chain")),
             "token": _token(s),
             "start_ms": _ms(s.get("start_time_unix_nano")),
             "end_ms": _ms(s.get("end_time_unix_nano")),
-            "status": (s.get("status") or {}).get("code") or "UNSET",
+            "status": status,
             "_parent_sid": s.get("parent_span_id"),
         }
-    for a in agents.values():  # parent from the span tree when no attribute says it
-        if not a["parent"] and a["_parent_sid"] in by_sid:
-            a["parent"] = by_sid[a["_parent_sid"]]
+    for a in agents.values():  # parent: attribute, else the nearest agent_run up the span tree,
+        sid, seen = a["_parent_sid"], set()  # through delegation and MCP spans
+        while not a["parent"] and sid and sid not in seen:
+            seen.add(sid)
+            if sid in agent_sids and agent_sids[sid] != a["agent_id"]:
+                a["parent"] = agent_sids[sid]
+            sid = (by_sid.get(sid) or {}).get("parent_span_id")
+        if not a["parent"] and len(a["chain"]) > 1 and a["chain"][-1] == a["agent_id"]:
+            a["parent"] = a["chain"][-2]  # else the token chain says who delegated
     for r in audit_calls:  # agents seen only in the audit log
-        chain = [str(c) for c in _list(r.get("chain"))]
+        chain = _chain(r.get("chain"))
         aid = r.get("agent_id")
         if aid and aid not in agents:
             agents[aid] = {
@@ -393,18 +450,22 @@ def build_agents(spans: list[dict], audit_calls: list[dict]) -> dict[str, dict]:
                 "role": role_of(aid),
                 "parent": chain[-2] if len(chain) > 1 else None,
                 "chain": chain,
-                "token": {
-                    "tools": [],
-                    "read_only": None,
-                    "expires_at": None,
-                    "hop_signed": None,
-                    "n_accounts": None,
-                },
+                "token": _empty_token(),
                 "start_ms": None,
                 "end_ms": None,
                 "status": "UNSET",
                 "_parent_sid": None,
             }
+    for hop in hops or []:  # token details the spans did not carry (older runs)
+        a = agents.get(str(hop.get("agent_id") or hop.get("role") or ""))
+        if a is None or not isinstance(hop, dict):
+            continue
+        t = _token_from_hop(hop, n_case_accounts)
+        for k, v in t.items():
+            if a["token"].get(k) in (None, []) and v not in (None, []):
+                a["token"][k] = v
+        if not a["chain"]:
+            a["chain"] = _chain(hop.get("chain"))
     for a in agents.values():
         if not a["chain"]:
             chain, cur, seen = [], a["agent_id"], set()
@@ -417,10 +478,53 @@ def build_agents(spans: list[dict], audit_calls: list[dict]) -> dict[str, dict]:
     return agents
 
 
+def _match_ledger(
+    lines: list[dict], calls: list[dict], by_seq: dict[Any, dict]
+) -> list[dict | None]:
+    """The tool-call event each ledger line belongs to (or None).
+
+    1. A line's `audit_seq` names its audit record directly.
+    2. Else, when spans say which calls failed (`is_error`), lines go in order to the calls that
+       did not fail: the tool server logs only successful calls.
+    3. Else (audit log only), the server's own `seq` counts every call it received, failed ones
+       included, so line `seq` k is the k-th call in audit order, if the tools agree.
+    4. Else, in order by tool name.
+    """
+    out: list[dict | None] = [by_seq.get(_int(x.get("audit_seq"))) for x in lines]
+    if all(o is not None for o in out):
+        return out
+    rest = [i for i, o in enumerate(out) if o is None]
+    used = {id(o) for o in out if o is not None}
+    free = [e for e in calls if id(e) not in used]
+    if any(e.get("is_error") is not None for e in free):
+        free = [e for e in free if not e.get("is_error")]
+    else:
+        ordered = sorted(free, key=lambda e: (e.get("audit_seq") is None, e.get("audit_seq") or 0))
+        seqs = [_int(lines[i].get("seq")) for i in rest]
+        if all(q is not None and 1 <= q <= len(ordered) for q in seqs) and all(
+            ordered[q - 1]["tool"] == lines[i].get("tool") for i, q in zip(rest, seqs, strict=True)
+        ):
+            for i, q in zip(rest, seqs, strict=True):
+                out[i] = ordered[q - 1]
+            for q in set(range(1, max(seqs, default=0))) - set(seqs):
+                if ordered[q - 1].get("is_error") is None:  # the server saw it, logged no result
+                    ordered[q - 1]["is_error"] = True
+            return out
+    taken: set[int] = set()
+    for i in rest:
+        hit = next(
+            (e for e in free if id(e) not in taken and e["tool"] == lines[i].get("tool")), None
+        )
+        if hit is not None:
+            taken.add(id(hit))
+        out[i] = hit
+    return out
+
+
 def build_events(
     spans: list[dict],
     audit_records: list[dict],
-    ledgers: dict[str, list[dict]],
+    ledgers: list[tuple[str, list[dict]]],
     agents: dict[str, dict],
     policies: dict[str, str],
 ) -> tuple[list[dict], float]:
@@ -435,7 +539,7 @@ def build_events(
                 ev["audit_match"] = "mismatch"
             ev[k_ev] = rec.get(k_rec)
         ev["policy_reasons"] = [str(x) for x in _list(rec.get("policy_reasons"))]
-        ev["chain"] = [str(x) for x in _list(rec.get("chain"))]
+        ev["chain"] = _chain(rec.get("chain"))
         ev["audit_seq"] = rec.get("seq")
         used.add(rec.get("seq"))
 
@@ -453,6 +557,9 @@ def build_events(
             "chain": [],
             "audit_seq": None,
             "audit_match": "missing",
+            "is_error": _attr(s, "is_error", "error")
+            if isinstance(_attr(s, "is_error", "error"), bool)
+            else None,
         }
         t1 = _ms(s.get("end_time_unix_nano"))
         if ev["t"] is not None and t1 is not None:
@@ -474,6 +581,7 @@ def build_events(
             "tool": None,
             "decision": None,
             "audit_match": "audit_only",
+            "is_error": None,
         }
         from_audit(ev, rec)
         events.append(ev)
@@ -495,22 +603,19 @@ def build_events(
     # Attach ledger lines (what an allowed call returned) to the tool-call events.
     events.sort(key=lambda e: (e["t"] is None, e["t"] or 0, e.get("audit_seq") or 0))
     by_seq = {e["audit_seq"]: e for e in events if e.get("audit_seq") is not None}
-    for agent_key, lines in ledgers.items():
-        queue = [
+    taken: set[int] = set()
+    for agent_key, lines in ledgers:
+        tools = TX_TOOLS | {str(x.get("tool")) for x in lines}
+        mine = [
             e
             for e in events
             if e["decision"] == "allow"
+            and e["tool"] in tools
             and (e["agent_id"] == agent_key or role_of(e["agent_id"]) == agent_key)
+            and id(e) not in taken
         ]
-        taken: set[int] = set()
-        for line in lines:
-            target = by_seq.get(_int(line.get("audit_seq")))
-            if target is None:
-                target = next(
-                    (e for e in queue if id(e) not in taken and e["tool"] == line.get("tool")),
-                    None,
-                )
-            if target is None:
+        for line, target in zip(lines, _match_ledger(lines, mine, by_seq), strict=True):
+            if target is None or id(target) in taken:
                 continue
             taken.add(id(target))
             args = line.get("args") if isinstance(line.get("args"), dict) else {}
@@ -615,6 +720,37 @@ def _norm_check(raw: dict) -> dict | None:
 # bundle
 
 
+def _checks_from_rounds(report: dict, cited: list[int]) -> tuple[list[dict], list[str]]:
+    """Per-citation results from report.json's last `checks` (deterministic checker) and
+    `verifications` (independent verifier) rounds, for runs written before `verification`.
+
+    A citation passes only if every round present covered it with no issue naming it, fails if an
+    issue names it, and is otherwise left unchecked."""
+    rounds = []
+    for key, name, ids_key in (
+        ("checks", "deterministic_checker", "cited_ids"),
+        ("verifications", "verifier", "checked_tx_ids"),
+    ):
+        rs = [r for r in _list(report.get(key)) if isinstance(r, dict)]
+        if rs:
+            rounds.append((name, rs[-1], ids_key))
+    if not rounds:
+        return [], []
+    out = []
+    for tid in cited:
+        named = re.compile(rf"(?<!\d){tid}(?!\d)")
+        status = "pass"
+        for _name, r, ids_key in rounds:
+            covered = {_int(x) for x in _list(r.get(ids_key))}
+            if any(named.search(json.dumps(i)) for i in _list(r.get("issues"))):
+                status = "fail"
+                break
+            if tid not in covered:
+                status = "unchecked"
+        out.append({"tx_id": tid, "status": status, "fields_checked": [], "mismatches": []})
+    return out, [name for name, _r, _k in rounds]
+
+
 def _check_clean(obj: Any, path: str = "$") -> None:
     if isinstance(obj, dict):
         for k, v in obj.items():
@@ -624,6 +760,37 @@ def _check_clean(obj: Any, path: str = "$") -> None:
     elif isinstance(obj, list):
         for i, v in enumerate(obj):
             _check_clean(v, f"{path}[{i}]")
+
+
+def public_case_id(case_id: str, alert_id: int | None, alert_tx: int | None) -> str:
+    """The orchestrator names cases `case-<alert_id>-<stamp>-<hex>`, and `alert_id` is the alert's
+    `edge_id` (a label leak, docs/agent-harness.md). Swap it for the opaque alert `tx_id`."""
+    if alert_id is None:
+        return case_id
+    pat = re.compile(rf"(?<!\d){alert_id}(?!\d)")
+    if not pat.search(case_id):
+        return case_id
+    return pat.sub(f"tx{alert_tx}" if alert_tx is not None else "x", case_id)
+
+
+def _check_no_alert_id(obj: Any, alert_id: int | None) -> None:
+    """Refuse a bundle with the alert_id in any string (tx citations like `tx:123` excepted)."""
+    if alert_id is None:
+        return
+    pat = re.compile(rf"(?<![\d:]){alert_id}(?!\d)")
+
+    def walk(o: Any, path: str) -> None:
+        if isinstance(o, dict):
+            for k, v in o.items():
+                walk(str(k), f"{path}.<key>")
+                walk(v, f"{path}.{k}")
+        elif isinstance(o, list):
+            for i, v in enumerate(o):
+                walk(v, f"{path}[{i}]")
+        elif isinstance(o, str) and pat.search(o):
+            raise ValueError(f"alert_id {alert_id} (an edge_id, a label leak) appears at {path}")
+
+    walk(obj, "$")
 
 
 def build_bundle(
@@ -648,20 +815,44 @@ def build_bundle(
         head_file = case_dir / "audit.head"
         expected_head = (head_file.read_text().strip() or None) if head_file.exists() else None
         expected_head = expected_head or case.get("audit_head")
+    if expected_head is None:  # the orchestrator records the head it wrote in report.json
+        head = (report.get("audit") or {}).get("head")
+        if isinstance(head, list | tuple) and len(head) == 2 and isinstance(head[1], str):
+            expected_head = head[1]
+        elif isinstance(head, str):
+            expected_head = head
     audit, audit_records = audit_summary(case_dir / "audit.jsonl", expected_head)
 
     # trace
     spans = [s for f in _find_span_files(case_dir) for s in _load_jsonl(f)]
-    ledgers: dict[str, list[dict]] = {}
-    if (case_dir / "ledger").is_dir():
-        for f in sorted((case_dir / "ledger").glob("*.jsonl")):
-            for line in _load_jsonl(f):
-                if line.get("event") == "start":
-                    continue
-                key = str(line.get("agent_id") or unquote(f.stem))
-                ledgers.setdefault(key, []).append(line)
+    # Evidence ledgers (ledger/<agent>.jsonl) and the verifier's own query ledgers
+    # (runs/<agent>_ledger_<n>.jsonl: not evidence, but what it retrieved). One group per file and
+    # agent; the start line (server paths) is dropped.
+    ledger_files = (
+        sorted((case_dir / "ledger").glob("*.jsonl")) if (case_dir / "ledger").is_dir() else []
+    )
+    run_ledgers = sorted(
+        (case_dir / "runs").glob("*_ledger_*.jsonl") if (case_dir / "runs").is_dir() else [],
+        key=lambda f: (f.stem.rsplit("_ledger_", 1)[0], _int(f.stem.rsplit("_", 1)[-1]) or 0),
+    )
+    ledgers: list[tuple[str, list[dict]]] = []
+    for f in [*ledger_files, *run_ledgers]:
+        stem = unquote(f.stem)
+        default_key = stem.rsplit("_ledger_", 1)[0] if f in run_ledgers else stem
+        groups: dict[str, list[dict]] = {}
+        for line in _load_jsonl(f):
+            if line.get("event") == "start":
+                continue
+            groups.setdefault(str(line.get("agent_id") or default_key), []).append(line)
+        ledgers += list(groups.items())
     audit_calls = [r for r in audit_records if r.get("type") == "tool_call"]
-    agents = build_agents(spans, audit_calls)
+    case_accounts = [str(a) for a in _list(_first(case, "accounts", "case_accounts"))]
+    agents = build_agents(
+        spans,
+        audit_calls,
+        hops=[h for h in _list(report.get("hops")) if isinstance(h, dict)],
+        n_case_accounts=len(case_accounts) or None,
+    )
     events, t0 = build_events(spans, audit_records, ledgers, agents, policies)
 
     # transactions: what the tools returned, plus the alert
@@ -682,6 +873,8 @@ def build_bundle(
     missing = (set(first_seen) | ({alert_tx} if alert_tx else set())) - set(txs)
     if missing and tx_parquet is not None:
         txs.update(hydrate_from_parquet(Path(tx_parquet), missing))
+    alert_amount = _float(_first(alert_raw, "amount", "amount_paid"))
+    alert_ccy = _first(alert_raw, "currency", "payment_currency")
     if alert_tx and alert_tx not in txs:
         txs[alert_tx] = norm_tx(
             {
@@ -689,10 +882,10 @@ def build_bundle(
                 "timestamp": alert_raw.get("timestamp"),
                 "from": alert_raw.get("from_account"),
                 "to": alert_raw.get("to_account"),
-                "amount_paid": alert_raw.get("amount"),
-                "payment_currency": alert_raw.get("currency"),
-                "amount_received": alert_raw.get("amount"),
-                "receiving_currency": alert_raw.get("currency"),
+                "amount_paid": alert_amount,
+                "payment_currency": alert_ccy,
+                "amount_received": _first(alert_raw, "amount_received", "amount"),
+                "receiving_currency": _first(alert_raw, "receiving_currency", "currency"),
                 "payment_format": alert_raw.get("payment_format"),
             }
         )
@@ -715,7 +908,6 @@ def build_bundle(
             + ". The writer may cite only evidence in the ledger."
         )
 
-    case_accounts = [str(a) for a in _list(_first(case, "accounts", "case_accounts"))]
     transactions = []
     for tid, t in sorted(txs.items(), key=lambda kv: (kv[1].get("timestamp") or "", kv[0])):
         transactions.append(
@@ -727,11 +919,40 @@ def build_bundle(
                 "is_alert": tid == alert_tx,
             }
         )
+    # Counterparty aggregates: `counterparties(account)` returns accounts, not transactions. Each
+    # (queried account, counterparty) pair becomes one undirected link, first seen at that call.
+    # The UI hides a link once a drawn transaction joins the same two accounts.
+    links: dict[tuple[str, str], dict] = {}
+    for e in events:
+        if e["kind"] != "tool_call" or not e.get("returned_accounts") or e.get("returned_tx_ids"):
+            continue  # calls that returned transactions are drawn as those transactions
+        src = (e.get("args") or {}).get("account")
+        if not isinstance(src, str):
+            continue
+        for cp in e["returned_accounts"]:
+            if cp == src:
+                continue
+            key = (src, cp)
+            if key not in links:
+                links[key] = {
+                    "id": f"cp-{len(links) + 1}",
+                    "from": src,
+                    "to": cp,
+                    "kind": "counterparty",
+                    "first_seen_event": e["idx"],
+                    "retrieved_by": [],
+                }
+            if e["agent_id"] and e["agent_id"] not in links[key]["retrieved_by"]:
+                links[key]["retrieved_by"].append(e["agent_id"])
+
     acct_ids: dict[str, int] = {a: 0 for a in case_accounts}
     for t in transactions:
         for side in ("from", "to"):
             if t[side]:
                 acct_ids[t[side]] = acct_ids.get(t[side], 0) + 1
+    for lk in links.values():
+        for side in ("from", "to"):
+            acct_ids.setdefault(lk[side], 0)
     alert_parties = {alert_raw.get("from_account"), alert_raw.get("to_account")}
     accounts = [
         {"id": a, "in_case": a in case_accounts, "alert_party": a in alert_parties, "n_tx": n}
@@ -745,12 +966,24 @@ def build_bundle(
     typ_raw = _first(report, "typology", default=case.get("typology"))
     typ_raw = typ_raw if isinstance(typ_raw, dict) else {"name": typ_raw}
     tcheck = (verification or {}).get("typology_check") or {}
+    views_raw = (
+        report.get("typology_views") if isinstance(report.get("typology_views"), dict) else {}
+    )
+    agrees = _first(tcheck, "agrees", default=report.get("typology_agreed_by_verifier"))
     typology = {
         "name": _first(typ_raw, "name", "typology", "label"),
-        "confidence": _float(typ_raw.get("confidence")),
+        "confidence": _float(
+            _first(typ_raw, "confidence", default=report.get("typology_confidence"))
+        ),
         "named_by": _first(typ_raw, "named_by", "agent"),
-        "verifier_name": _first(tcheck, "name", "typology", "label"),
-        "verifier_agrees": tcheck.get("agrees") if isinstance(tcheck.get("agrees"), bool) else None,
+        "verifier_name": _first(
+            tcheck, "name", "typology", "label", default=views_raw.get("verifier")
+        ),
+        "verifier_agrees": agrees if isinstance(agrees, bool) else None,
+        # each agent's own call (the verifier's is blind: it never sees the draft's typology)
+        "views": {
+            str(k): str(v) for k, v in views_raw.items() if isinstance(v, str) and k != "draft"
+        },
     }
 
     checks = [
@@ -762,6 +995,10 @@ def build_bundle(
         )
         if c
     ]
+    if not checks:  # older runs: no per-citation table, only the checker/verifier rounds
+        checks, derived_by = _checks_from_rounds(report, cited)
+        if derived_by and not (verification or {}).get("checked_by"):
+            verification = {**(verification or {}), "checked_by": derived_by}
     checked = {c["tx_id"] for c in checks}
     checks += [
         {"tx_id": t, "status": "unchecked", "fields_checked": [], "mismatches": []}
@@ -789,7 +1026,7 @@ def build_bundle(
     triage = {
         "detector_score": _float(_first(triage_raw, "detector_score", "detector")),
         "reranker_score": _float(_first(triage_raw, "reranker_score", "reranker")),
-        "percentile": _float(triage_raw.get("percentile")),
+        "percentile": _float(_first(triage_raw, "percentile", "reranker_percentile")),
         "rank": _int(triage_raw.get("rank")),
         "of": _int(_first(triage_raw, "of", "n_alerts")),
         "detector_model": _first(
@@ -804,8 +1041,21 @@ def build_bundle(
     if isinstance(triage_raw.get("reranker"), str):
         triage["reranker_model"] = triage_raw["reranker"]
 
-    case_id = str(_first(case, "case_id", default=_first(report, "case_id", default=case_dir.name)))
+    raw_case_id = str(
+        _first(case, "case_id", default=_first(report, "case_id", default=case_dir.name))
+    )
+    alert_id = _int(_first(case, "alert_id", default=report.get("alert_id")))
+    if alert_id is None:
+        alert_id = _int((case.get("alert") or {}).get("alert_id"))
+    case_id = public_case_id(raw_case_id, alert_id, alert_tx)
     is_fixture = bool(case.get("fixture")) if fixture is None else fixture
+    totals = report.get("totals") if isinstance(report.get("totals"), dict) else {}
+    run = {
+        "model": report.get("model") if isinstance(report.get("model"), str) else None,
+        "n_agent_runs": _int(totals.get("n_agent_runs")),
+        "wall_s": _float(totals.get("wall_s")),
+        "revised": report.get("revised") if isinstance(report.get("revised"), bool) else None,
+    }
     denied_rules = sorted({d["rule"] for e in events if e.get("denial") for d in e["denial"]})
     bundle = {
         "schema": SCHEMA,
@@ -822,8 +1072,8 @@ def build_bundle(
                 else str(alert_raw["timestamp"]),
                 "from_account": alert_raw.get("from_account"),
                 "to_account": alert_raw.get("to_account"),
-                "amount": _float(alert_raw.get("amount")),
-                "currency": alert_raw.get("currency"),
+                "amount": alert_amount,
+                "currency": alert_ccy,
                 "payment_format": alert_raw.get("payment_format"),
             },
             "accounts": case_accounts,
@@ -831,8 +1081,13 @@ def build_bundle(
             "recommendation": rec,
             "typology": typology,
             "open_issues": open_issues,
+            "run": run,
         },
-        "graph": {"accounts": accounts, "transactions": transactions},
+        "graph": {
+            "accounts": accounts,
+            "transactions": transactions,
+            "links": list(links.values()),
+        },
         "trace": {
             "agents": sorted(
                 agents.values(), key=lambda a: (a["start_ms"] is None, a["start_ms"] or 0)
@@ -857,10 +1112,13 @@ def build_bundle(
         for k in ("start_ms", "end_ms"):
             a[k] = None if a[k] is None else round(a[k] - t0, 1)
     _check_clean(bundle)
+    _check_no_alert_id(bundle, alert_id)
     return bundle
 
 
-def update_index(index_path: Path, bundle_path: Path, bundle: dict) -> None:
+def update_index(
+    index_path: Path, bundle_path: Path, bundle: dict, *, default: bool = False
+) -> None:
     index_path = Path(index_path)
     entries = json.loads(index_path.read_text()) if index_path.exists() else []
     if isinstance(entries, dict):
@@ -875,9 +1133,17 @@ def update_index(index_path: Path, bundle_path: Path, bundle: dict) -> None:
         "fixture": bundle["fixture"],
         "recommendation": bundle["case"]["recommendation"],
         "typology": bundle["case"]["typology"]["name"],
+        "alert_tx": bundle["case"]["alert"]["tx_id"],
         "generated_at": bundle["generated_at"],
     }
-    entries = [e for e in entries if e.get("case_id") != entry["case_id"]] + [entry]
+    old = next((e for e in entries if e.get("case_id") == entry["case_id"]), None)
+    if default:
+        entry["default"] = True
+        for e in entries:
+            e.pop("default", None)
+    elif old and old.get("default"):
+        entry["default"] = True  # re-exporting keeps the landing case
+    entries = [e if e is not old else entry for e in entries] if old else [*entries, entry]
     index_path.parent.mkdir(parents=True, exist_ok=True)
     index_path.write_text(json.dumps({"cases": entries}, indent=2) + "\n")
 
@@ -899,6 +1165,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--index", type=Path, help="also add/replace this case in an index.json")
     p.add_argument(
+        "--default",
+        action="store_true",
+        help="with --index: make this the case the dashboard opens first",
+    )
+    p.add_argument(
         "--fixture",
         action="store_true",
         default=None,
@@ -917,7 +1188,7 @@ def main(argv: list[str] | None = None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(bundle, indent=1, ensure_ascii=False) + "\n")
     if args.index:
-        update_index(args.index, out, bundle)
+        update_index(args.index, out, bundle, default=args.default)
     a = bundle["audit"]
     n_deny = sum(
         e["kind"] == "tool_call" and e["decision"] == "deny" for e in bundle["trace"]["events"]

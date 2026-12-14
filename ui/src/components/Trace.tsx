@@ -10,6 +10,7 @@ interface Props {
   setPlaying: (p: boolean) => void;
   speed: number;
   setSpeed: (s: number) => void;
+  speeds: number[];
   onSelectTx: (txId: number) => void;
 }
 
@@ -35,8 +36,9 @@ function tokenSummary(t: Token): string {
   return parts.join(" · ");
 }
 
-function argText(args: Record<string, string | number>): string {
+function argText(args: Record<string, string | number | null>): string {
   return Object.entries(args)
+    .filter(([, v]) => v != null) // unset optional arguments add nothing
     .map(([k, v]) => `${k}=${typeof v === "string" && v.includes(":") ? shortAcct(v) : v}`)
     .join(", ");
 }
@@ -51,6 +53,11 @@ function ToolRow({ e, onSelectTx }: { e: ToolCallEvent; onSelectTx: (id: number)
           {e.tool}({argText(e.args)})
         </code>
         <span className={`chip ${denied ? "chip-deny" : "chip-ok"}`}>{denied ? "DENIED" : "allow"}</span>
+        {!denied && e.is_error ? (
+          <span className="chip chip-warn" title="The gateway allowed the call; the tool returned an error">
+            tool error
+          </span>
+        ) : null}
         {e.audit_seq != null ? <span className="muted small mono">audit #{e.audit_seq}</span> : null}
         {e.audit_match === "mismatch" ? <span className="chip chip-bad">span ≠ audit</span> : null}
       </div>
@@ -150,7 +157,9 @@ function AgentTree({ agents, shown }: { agents: Agent[]; shown: TraceEvent[] }) 
   );
 }
 
-export function Trace({ bundle, cursor, setCursor, playing, setPlaying, speed, setSpeed, onSelectTx }: Props) {
+export function Trace({
+  bundle, cursor, setCursor, playing, setPlaying, speed, setSpeed, speeds, onSelectTx,
+}: Props) {
   const events = bundle.trace.events;
   const n = events.length;
   const [deniedOnly, setDeniedOnly] = useState(false);
@@ -161,6 +170,7 @@ export function Trace({ bundle, cursor, setCursor, playing, setPlaying, speed, s
     : shown;
   const nDenied = shown.filter((e) => e.kind === "tool_call" && e.decision === "deny").length;
   const nCalls = shown.filter((e) => e.kind === "tool_call").length;
+  const auditOnly = events.some((e) => e.kind === "tool_call" && e.audit_match === "audit_only");
 
   useEffect(() => {
     const list = listRef.current;
@@ -192,12 +202,13 @@ export function Trace({ bundle, cursor, setCursor, playing, setPlaying, speed, s
         </button>
         <button className="btn icon" onClick={() => { setPlaying(false); setCursor(Math.min(n, cursor + 1)); }} title="Step (→)" aria-label="Step forward">▶</button>
         <button className="btn icon" onClick={() => { setPlaying(false); setCursor(n); }} title="Jump to end" aria-label="Jump to end">⏭</button>
-        <select className="btn" value={speed} onChange={(e) => setSpeed(Number(e.target.value))} aria-label="Replay speed">
-          <option value={0.5}>0.5×</option>
-          <option value={1}>1×</option>
-          <option value={2}>2×</option>
-          <option value={4}>4×</option>
-        </select>
+        <label className="speed small muted">
+          Speed
+          <select className="btn" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}
+            aria-label="Replay speed">
+            {speeds.map((v) => <option key={v} value={v}>{v}×</option>)}
+          </select>
+        </label>
         <input type="range" min={0} max={n} value={cursor} className="scrub"
           onChange={(e) => { setPlaying(false); setCursor(Number(e.target.value)); }}
           aria-label="Replay position" />
@@ -212,6 +223,12 @@ export function Trace({ bundle, cursor, setCursor, playing, setPlaying, speed, s
             <input type="checkbox" checked={deniedOnly} onChange={(e) => setDeniedOnly(e.target.checked)} />
             Denials only
           </label>
+          {auditOnly ? (
+            <p className="small muted note">
+              This run predates per-call spans, so its tool calls come from the audit log (times are
+              the gateway's decision times).
+            </p>
+          ) : null}
         </div>
         <ol className="events" ref={listRef}>
           {rows.length === 0 ? (

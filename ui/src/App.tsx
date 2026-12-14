@@ -2,13 +2,44 @@ import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } f
 import { parseBundle, type Bundle, type IndexEntry } from "./bundle";
 import { AuditPanel } from "./components/AuditPanel";
 import { CaseBoard } from "./components/CaseBoard";
+import { Guide } from "./components/Guide";
 import { MoneyGraph, type Selection } from "./components/MoneyGraph";
 import { ReportView } from "./components/ReportView";
 import { Trace } from "./components/Trace";
 
 type ThemePref = "system" | "light" | "dark";
 const THEME_KEY = "mailo-theme";
+const GUIDE_KEY = "mailo-guide-hidden";
 const STEP_MS = 800;
+const SPEEDS = [0.5, 1, 2, 4, 8];
+
+function readSpeed(): number {
+  const q = Number(new URLSearchParams(window.location.search).get("speed"));
+  return SPEEDS.includes(q) ? q : 1;
+}
+
+function readGuide(): boolean {
+  const q = new URLSearchParams(window.location.search).get("guide");
+  if (q === "0" || q === "1") return q === "1";
+  try {
+    return localStorage.getItem(GUIDE_KEY) !== "1";
+  } catch {
+    return true;
+  }
+}
+
+/** Real recorded runs first (the default case on top), the synthetic fixture last. */
+function sortIndex(list: IndexEntry[]): IndexEntry[] {
+  const rank = (e: IndexEntry) => (e.default ? 0 : e.fixture ? 2 : 1);
+  return [...list].sort((a, b) => rank(a) - rank(b));
+}
+
+function caseLabel(e: IndexEntry): string {
+  const typ = e.typology ? ` · ${e.typology}` : "";
+  if (e.fixture) return `Synthetic fixture${typ}`;
+  const alert = e.alert_tx != null ? `alert tx ${e.alert_tx}` : e.case_id;
+  return `Recorded run · ${alert}${typ}`;
+}
 
 function readTheme(): ThemePref {
   const q = new URLSearchParams(window.location.search).get("theme");
@@ -57,7 +88,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(1);
+  const [speed, setSpeed] = useState(readSpeed);
+  const [guide, setGuide] = useState(readGuide);
   const [selection, setSelection] = useState<Selection>(null);
   const [focusKey, setFocusKey] = useState(0);
   const graphRef = useRef<HTMLDivElement>(null);
@@ -98,10 +130,10 @@ export default function App() {
         const res = await fetch("cases/index.json");
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as { cases?: IndexEntry[] } | IndexEntry[];
-        const list = Array.isArray(data) ? data : (data.cases ?? []);
+        const list = sortIndex(Array.isArray(data) ? data : (data.cases ?? []));
         setIndex(list);
         const wanted = new URLSearchParams(window.location.search).get("case");
-        const pick = list.find((c) => c.case_id === wanted) ?? list[0];
+        const pick = list.find((c) => c.case_id === wanted) ?? list[0]; // sorted: default first
         if (pick) await loadFile(pick.file);
         else setError("No cases in cases/index.json. Open a bundle file instead.");
       } catch {
@@ -146,7 +178,8 @@ export default function App() {
     const visible = new Set<number>();
     const fresh = new Set<number>();
     for (const t of bundle?.graph.transactions ?? []) {
-      if (t.first_seen_event == null || t.first_seen_event < cursor) visible.add(t.tx_id);
+      // the alert is known from the start, even if a tool returns it again later
+      if (t.is_alert || t.first_seen_event == null || t.first_seen_event < cursor) visible.add(t.tx_id);
       if (t.first_seen_event != null && t.first_seen_event === cursor - 1) fresh.add(t.tx_id);
     }
     return { visibleTx: visible, freshTx: fresh };
@@ -184,6 +217,16 @@ export default function App() {
   };
 
   const nextTheme: Record<ThemePref, ThemePref> = { system: "light", light: "dark", dark: "system" };
+  const showGuide = (on: boolean) => {
+    setGuide(on);
+    try {
+      if (on) localStorage.removeItem(GUIDE_KEY);
+      else localStorage.setItem(GUIDE_KEY, "1");
+    } catch {
+      /* storage blocked: the choice lasts for this visit only */
+    }
+  };
+  const run = bundle?.case.run;
 
   return (
     <div className="app">
@@ -201,11 +244,12 @@ export default function App() {
               onChange={(e) => e.target.value && loadFile(e.target.value)}>
               {current === "" ? <option value="">(opened file)</option> : null}
               {index.map((c) => (
-                <option key={c.file} value={c.file}>
-                  {c.case_id}{c.fixture ? " (fixture)" : ""}
-                </option>
+                <option key={c.file} value={c.file} title={c.case_id}>{caseLabel(c)}</option>
               ))}
             </select>
+          ) : null}
+          {!guide ? (
+            <button className="btn" onClick={() => showGuide(true)}>How to read this</button>
           ) : null}
           <label className="btn">
             Open bundle…
@@ -220,10 +264,19 @@ export default function App() {
 
       {bundle?.fixture ? (
         <div className="banner" role="note">
-          <strong>Synthetic fixture.</strong> Hand-made demo data in the shape of a real case. No real
-          customers, no labels.
+          <strong>Synthetic fixture.</strong> Hand-made demo data in the shape of a real case, not a
+          recorded run. No real customers, no labels.
+        </div>
+      ) : bundle ? (
+        <div className="banner banner-real" role="note">
+          <strong>Recorded run.</strong> The agent team investigated this alert
+          {run?.model ? <> ({run.model}{run.n_agent_runs ? `, ${run.n_agent_runs} agent runs` : ""}
+            {run.wall_s ? `, ${Math.round(run.wall_s)} s` : ""})</> : null} on the HI-Small AML
+          benchmark, a synthetic bank dataset. This page replays the recorded bundle and calls no
+          model. No labels are included.
         </div>
       ) : null}
+      {guide && bundle ? <Guide onClose={() => showGuide(false)} /> : null}
       {error ? <div className="banner banner-bad" role="alert">{error}</div> : null}
       {warnings.map((w) => <div key={w} className="banner" role="note">{w}</div>)}
 
@@ -233,7 +286,8 @@ export default function App() {
             <CaseBoard bundle={bundle} onSelectTx={focusTx} onSelectAccount={focusAccount} />
           </div>
           <div className="area-graph" ref={graphRef}>
-            <MoneyGraph bundle={bundle} visibleTx={visibleTx} freshTx={freshTx} selection={selection}
+            <MoneyGraph bundle={bundle} visibleTx={visibleTx} freshTx={freshTx} cursor={cursor}
+              selection={selection}
               focusKey={focusKey} themeKey={theme.resolved}
               onSelect={(s, fromGraph) => { setSelection(s); if (!fromGraph) setFocusKey((k) => k + 1); }}
               onJumpToEvent={(idx) => { setPlaying(false); setCursor(idx + 1); }} />
@@ -241,7 +295,8 @@ export default function App() {
           <div className="area-audit"><AuditPanel audit={bundle.audit} /></div>
           <div className="area-trace">
             <Trace bundle={bundle} cursor={cursor} setCursor={setCursor} playing={playing}
-              setPlaying={setPlaying} speed={speed} setSpeed={setSpeed} onSelectTx={focusTx} />
+              setPlaying={setPlaying} speed={speed} setSpeed={setSpeed} speeds={SPEEDS}
+              onSelectTx={focusTx} />
           </div>
           <div className="area-report">
             <ReportView bundle={bundle} onCite={focusTx}

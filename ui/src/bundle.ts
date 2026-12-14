@@ -44,8 +44,12 @@ export interface CaseInfo {
     named_by: string | null;
     verifier_name: string | null;
     verifier_agrees: boolean | null;
+    /** each agent's own typology call (the verifier's is blind); may be empty */
+    views: Record<string, string>;
   };
   open_issues: OpenIssue[];
+  /** how the recorded run was made; all null for the fixture */
+  run: { model: string | null; n_agent_runs: number | null; wall_s: number | null; revised: boolean | null };
 }
 
 export interface Account {
@@ -69,6 +73,16 @@ export interface Tx {
   first_seen_event: number | null;
   cited: boolean;
   is_alert: boolean;
+}
+
+/** A counterparty aggregate: `counterparties(account)` returned this account (no transactions). */
+export interface CpLink {
+  id: string;
+  from: string;
+  to: string;
+  kind: "counterparty";
+  first_seen_event: number | null;
+  retrieved_by: string[];
 }
 
 export interface Token {
@@ -108,13 +122,15 @@ export interface ToolCallEvent extends EventBase {
   decision: "allow" | "deny";
   policy_reasons: string[];
   denial: Denial[] | null;
-  args: Record<string, string | number>;
+  args: Record<string, string | number | null>;
   returned_tx_ids: number[];
   returned_accounts: string[];
   truncated: boolean | null;
   audit_seq: number | null;
   audit_match: "ok" | "missing" | "mismatch" | "audit_only";
   duration_ms: number | null;
+  /** the call reached the tool and failed (from spans, or a gap in the tool server's ledger) */
+  is_error?: boolean | null;
 }
 
 export interface DelegationEvent extends EventBase {
@@ -155,13 +171,15 @@ export interface Bundle {
   generated_at: string | null;
   fixture: boolean;
   case: CaseInfo;
-  graph: { accounts: Account[]; transactions: Tx[] };
+  graph: { accounts: Account[]; transactions: Tx[]; links: CpLink[] };
   trace: { agents: Agent[]; events: TraceEvent[] };
   report: {
     narrative_md: string;
     citations: number[];
     checks: CitationCheck[];
-    verifier: { checked_by: string | null; n_pass: number; n_fail: number; n_unchecked: number };
+    verifier: {
+      checked_by: string | string[] | null; n_pass: number; n_fail: number; n_unchecked: number;
+    };
   };
   audit: Audit;
   policies: Record<string, string>;
@@ -173,7 +191,10 @@ export interface IndexEntry {
   fixture?: boolean;
   recommendation?: string;
   typology?: string | null;
+  alert_tx?: number | null;
   generated_at?: string;
+  /** the case the dashboard opens first */
+  default?: boolean;
 }
 
 type Obj = Record<string, unknown>;
@@ -232,12 +253,24 @@ export function parseBundle(raw: unknown): { bundle: Bundle; warnings: string[] 
       accounts: arr<string>(c.accounts),
       triage: { ...nullTriage, ...(isObj(c.triage) ? c.triage : {}) },
       recommendation: rec,
-      typology: isObj(c.typology)
-        ? c.typology
-        : { name: null, confidence: null, named_by: null, verifier_name: null, verifier_agrees: null },
+      typology: {
+        name: null, confidence: null, named_by: null, verifier_name: null, verifier_agrees: null,
+        ...(isObj(c.typology) ? c.typology : {}),
+        views: isObj(c.typology) && isObj(c.typology.views)
+          ? (c.typology.views as Record<string, string>)
+          : {},
+      },
       open_issues: issues,
+      run: {
+        model: null, n_agent_runs: null, wall_s: null, revised: null,
+        ...(isObj(c.run) ? c.run : {}),
+      },
     },
-    graph: { accounts: arr<Account>(graph.accounts), transactions: arr<Tx>(graph.transactions) },
+    graph: {
+      accounts: arr<Account>(graph.accounts),
+      transactions: arr<Tx>(graph.transactions),
+      links: arr<CpLink>(graph.links),
+    },
     trace: {
       agents: arr<Agent>(trace.agents),
       events: arr<TraceEvent>(trace.events).map((e, i) => ({ ...e, idx: i })),

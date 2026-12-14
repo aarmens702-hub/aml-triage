@@ -1,6 +1,10 @@
 import type { Bundle } from "../bundle";
 import { REC_LABEL, money, pretty, score, shortAcct } from "../format";
 
+// From outputs/headroom_report.md (frozen plan docs/analysis-plan.md; 100 true and 100 false
+// detector alerts): how well each score separates the detector's false alarms from true alerts.
+const HEADROOM = { agent: 0.48, reranker: 0.95 };
+
 interface Props {
   bundle: Bundle;
   onSelectTx: (txId: number) => void;
@@ -49,8 +53,7 @@ export function CaseBoard({ bundle, onSelectTx, onSelectAccount }: Props) {
       </div>
 
       <div className="subhead">
-        <h3>ML triages</h3>
-        <span className="muted small">scores rank alerts; agents do not triage</span>
+        <h3>ML triages, agents investigate</h3>
       </div>
       <div className="tiles">
         <div className="tile">
@@ -64,7 +67,7 @@ export function CaseBoard({ bundle, onSelectTx, onSelectAccount }: Props) {
           <div className="tile-sub">{t.reranker_model ?? ""}</div>
         </div>
         <div className="tile">
-          <div className="tile-label">Percentile</div>
+          <div className="tile-label">Re-ranker percentile</div>
           <div className="tile-value">{t.percentile == null ? "–" : t.percentile.toFixed(1)}</div>
           <div className="tile-sub">
             {t.rank != null && t.of != null
@@ -73,6 +76,11 @@ export function CaseBoard({ bundle, onSelectTx, onSelectAccount }: Props) {
           </div>
         </div>
       </div>
+      <p className="headroom small muted">
+        Headroom test (100 true, 100 false detector alerts): at telling false alarms from true
+        alerts, agent AUROC {HEADROOM.agent.toFixed(2)} vs re-ranker {HEADROOM.reranker.toFixed(2)}.
+        So ML triages, and agents investigate.
+      </p>
 
       <div className="subhead"><h3>Agents' draft</h3></div>
       <div className="rec-row">
@@ -87,6 +95,13 @@ export function CaseBoard({ bundle, onSelectTx, onSelectAccount }: Props) {
           <strong>{typ.name ? pretty(typ.name) : "not named"}</strong>
           {typ.confidence != null ? <span className="muted"> · {Math.round(typ.confidence * 100)}%</span> : null}
           {typ.named_by ? <span className="muted"> · {pretty(typ.named_by)}</span> : null}
+          {Object.keys(typ.views).length ? (
+            <div className="muted small">
+              {Object.entries(typ.views).map(([who, name], i) => (
+                <span key={who}>{i ? " · " : ""}{pretty(who)}: <span className={name === typ.name ? "" : "warn"}>{pretty(name)}</span></span>
+              ))}
+            </div>
+          ) : null}
         </dd>
         <dt>Verifier</dt>
         <dd>
