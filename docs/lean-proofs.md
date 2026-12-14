@@ -1,0 +1,154 @@
+# Lean proofs of the access-control policy
+
+The gateway's access rules live in `policies/*.cedar` (see `docs/core-gateway.md`). This folder
+checks them with Lean 4, a proof assistant. Lean checks every theorem mechanically. A theorem that
+does not hold for the current policies makes `lake build` fail.
+
+| File | What it is |
+| - | - |
+| `scripts/export_policy_model.py` | Runs the real Cedar policies (`core.policy.PolicyEngine`, cedarpy) on every role, tool and context, and writes `lean/AmlPolicy/Generated.lean`. |
+| `lean/AmlPolicy/Generated.lean` | Generated, never edited by hand. Types `Role`, `Tool`, `Action`, `Ctx`, the tool facts (`Tool.action`, `isExternal`, `isCommunication`, `touchesAccount`) and `permitted : Role → Tool → Ctx → Bool`, which is Cedar's decision table. |
+| `lean/AmlPolicy/Basic.lean` | `Enum`, a finite list of every value of a type. It lets `decide` check `∀ r : Role, ...` without Mathlib. |
+| `lean/AmlPolicy/Theorems.lean` | The policy properties and the hand-written intended role table. |
+| `lean/AmlPolicy/Token.lean` | An abstract model of token attenuation, combined with the Cedar table. |
+| `tests/test_policy_model_export.py` | Fails if the checked-in `Generated.lean` differs from a fresh export. Runs `lake build` when Lean is installed, and skips that test otherwise. |
+
+Toolchain: Lean 4.36.0 (`lean/lean-toolchain`), core Lean only, no Mathlib. A clean build takes
+about 10 seconds on the M3.
+
+## The finite space
+
+The exporter asks Cedar about every combination of:
+
+- **9 roles.** The 7 roles in `policy.ROLE_TOOLS`, the empty role `""` (`no_role`, a token with
+  no trusted role), and `"unlisted_role"` (`other_role`, standing for any role string that no
+  policy names).
+- **27 tools.** The 10 in `TOOL_CATALOG` and the 4 in `GUARDED_TOOLS` (`close_alert`,
+  `file_report`, `send_email`, `notify_customer`). Then `memory_search`, `memory_get` and
+  `memory_write`, once per memory layer (12 tools, since the gateway resolves a memory call to one
+  layer). Last, `unknown_tool`, a tool in no list.
+- **8 contexts.** `argsContainPii` true or false, `accountsInCase` true or false (every account
+  the call names is in the case's account set, or one is not), and `readOnlyToken` true or false.
+
+That is 1,944 Cedar requests. Cedar permits 316 of them (`permittedCount`). The accounts a call
+names come from the tool's `account_args`, as in the gateway. A tool without account arguments
+sends `accounts = []`, so `accountsInCase` has no effect on it.
+
+## What is proved
+
+Every theorem in `Theorems.lean` covers all 1,944 cases and is closed by `decide`, which makes
+Lean evaluate the statement on each case. No proof uses `sorry` or `native_decide`. The only
+axioms used are `propext` and `Quot.sound` (checked with `#print axioms`).
+
+| Theorem | Statement |
+| - | - |
+| `draft_only` | No role is ever permitted `close_alert`, `file_report`, `send_email` or `notify_customer`, in any context. |
+| `draft_only_actions` | Every permitted tool's action is `read` or `write_draft`. |
+| `no_pii_to_external` | For every role and every external tool, `argsContainPii = true` means not permitted. |
+| `no_tipping_off` | No role is permitted a tool tagged both external and communication. |
+| `no_communication` | Stronger: no communication tool at all is ever permitted. |
+| `case_scope` | A tool with account arguments is never permitted when a named account is outside the case. |
+| `read_only_token` | With a read-only token, only `read` actions are permitted. |
+| `least_privilege` | For each role, the tools permitted in at least one context are exactly `intended r`. The table is written out explicitly in `Theorems.lean`. |
+| `intended_usable` | In the ordinary context (no PII, accounts in case, writable token), each role is permitted exactly `intended r`. So the table is tight in both directions. |
+| `default_deny` | `no_role` and `other_role` get nothing, and `unknown_tool` is denied to every role. |
+| `permitted_iff` | Full characterization: `permitted r t c` equals `t ∈ intended r`, combined with no PII to external tools, case scope, and read-only tokens. |
+| `sod_single_drafter` | Only `case_lead` can `save_draft`. |
+| `sod_drafter_not_transaction_reader` | A role that can `save_draft` can read none of the four transaction tools, in any context. |
+| `sod_no_role_drafts_and_verifies` | No role can both save the draft and read raw transactions (the verifier's checking capability). |
+| `sod_verifier_writes_nothing` | The verifier is permitted only `read` actions. |
+| `sod_verifier_independent` | The verifier cannot search or get the case's working notes or customer facts. |
+| `no_agent_writes_shared_memory` | No role writes bank knowledge or analyst preferences. |
+| `news_agent_no_memory` | The news agent can use only `web_search` and `news_fetch`. |
+| `permittedCount_eq` | The generated count matches the table. |
+
+The intended role table (`intended`, tools usable in some context):
+
+| Role | Tools |
+| - | - |
+| `case_lead` | `triage_score`, `list_evidence`, `get_evidence`, `save_draft`; memory search and get on all 4 layers; `memory_write_case` |
+| `transaction_analyst` | the 4 transaction tools; memory search and get on case, customer, bank knowledge; `memory_write_case`, `memory_write_customer` |
+| `pattern_specialist` | `list_evidence`, `get_evidence`; memory search and get on case, customer, bank knowledge; `memory_write_case` |
+| `report_writer` | `list_evidence`, `get_evidence`; memory search and get on all 4 layers |
+| `verifier` | `list_evidence`, `get_evidence`, the 4 transaction tools; memory search and get on bank knowledge |
+| `screening_agent` | `web_search` |
+| `news_agent` | `web_search`, `news_fetch` |
+| `no_role`, `other_role` | nothing |
+
+On the catalog tools (no memory), this matches `policy.ROLE_TOOLS`, which a pytest checks.
+
+**Separation of duties.** The policies have no agent approver. Every decision (close, file,
+send) is the human analyst's, and `draft_only` covers that. The separations the policies do give
+are at the role level. One role drafts (`case_lead`), and it cannot read raw transactions. The
+verifier checks cited records against raw transactions, writes nothing, and cannot read the other
+agents' notes. Nothing stronger is claimed. In particular, `case_lead` both writes case notes and
+saves the draft, and the policies do not treat that as a conflict.
+
+**Token model (`Token.lean`).** A capability is a set of tools, a set of accounts and a read-only
+flag. Tool and account types are arbitrary. A hop intersects both sets with a narrowing set and
+can only turn read-only on. The proofs are by induction over the chain and hold for any number of
+hops:
+
+- `delegate_tools_subset`, `delegate_accounts_subset`: a chain never grants a tool or account
+  the root lacks. `delegate_append` composes chains, so the same holds between any two points.
+- `delegate_readOnly_sticky`, `delegate_readOnly_of_mem`: once any hop is read-only, every token
+  below it is read-only.
+- `effective` is the gateway's decision in the model. The token must grant the tool, and Cedar
+  must permit it with the context the token fixes. The read-only flag comes from the token, and
+  the case's accounts are the token's accounts intersected with the case accounts.
+  - `effective_eq`: effective permission = token ∩ Cedar.
+  - `effective_le_token`, `effective_le_role`: never more than the token's tools, and never more
+    than the role's table.
+- `chain_tools`, `chain_accounts`, `chain_read_only`, `chain_draft_only` hold for any root,
+  chain and role the delegator names. They say the agent at the end can use only tools in the
+  root and in its role's table. It can name only accounts in the root and in the case. It only
+  reads once a hop is read-only. It never reaches a decision tool.
+
+## What is NOT proved
+
+The proofs cover the policy decision table and an abstract token model. They do not cover:
+
+- **The Python gateway.** The proofs do not show that `gateway.py` calls Cedar on every call, or
+  builds the context as modelled. Token stripping, result filtering, audit, and `tools/list`
+  hiding are also outside the proofs. Those are tested in `tests/test_gateway.py`, not proved.
+- **The PII detector.** `argsContainPii` is taken as given. The proofs say what happens when the
+  detector fires, not that it fires on every customer identifier (it is regex-based, see
+  `docs/core-gateway.md`).
+- **Tool labelling.** The proofs trust `TOOL_CATALOG`, `GUARDED_TOOLS` and `memory_tool_spec`.
+  If a tool that leaves the bank is not tagged `external`, or a write tool is labelled `read`, the
+  theorems still hold and the protection is gone. An upstream tool with a new name is
+  `unknown_tool` and denied. A tool renamed to a catalog name is not caught.
+- **Identity and Biscuit.** `Token.lean` models what `identity.attenuate` is meant to do. It does
+  not verify `identity.py`, Biscuit's Datalog, signatures, expiry, case binding, or how roles are
+  signed at hops. `tests/test_identity.py` covers those.
+- **Cedar itself.** The table is what cedarpy returned. The proofs trust the engine, the
+  exporter's encoding of principals and contexts, and the claim that the policies read only
+  `role`, `read_only`, the tool's groups and tags, `args_contain_pii`, and whether
+  `context.accounts` is a subset of the case's accounts. That claim was checked by reading the
+  policies, not by Lean. It is why one in-case or out-of-case account, and one unlisted role
+  string, stand for all the others.
+- **The model.** Nothing here is about the LLM. The proofs bound what any agent can do through
+  the gateway, whatever it is prompted with.
+- **Who gets which role.** The orchestrator and delegators choose roles. Role names are free
+  strings (`docs/core-gateway.md`, open items). The chain theorems hold for any role named, but
+  they do not say the right role was named.
+
+## How to rebuild
+
+```bash
+cd aml-triage
+# after any change to policies/*.cedar, policy.py's catalog or the memory layers:
+uv run python scripts/export_policy_model.py          # rewrites lean/AmlPolicy/Generated.lean
+uv run python scripts/export_policy_model.py --check  # exit 1 if it is stale
+cd lean && nice -n 10 ~/.elan/bin/lake build          # checks every theorem
+cd .. && nice -n 10 uv run pytest tests/test_policy_model_export.py
+```
+
+If `lake build` fails after a policy change, either the change broke a property (fix the policy),
+or the change was intended (update `intended` or the theorem in `Theorems.lean`, and say why in
+the commit).
+
+Installing Lean (once): get elan with its official script
+(`curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s --
+-y --no-modify-path`). It installs to `~/.elan`, and `lean/lean-toolchain` pins the version that
+`lake` fetches. Build output goes to `lean/.lake/`, which is gitignored.

@@ -1,0 +1,5 @@
+name = "AmlPolicy"
+defaultTargets = ["AmlPolicy"]
+
+[[lean_lib]]
+name = "AmlPolicy"
