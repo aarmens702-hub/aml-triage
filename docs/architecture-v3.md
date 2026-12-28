@@ -17,7 +17,7 @@ critical path.
         ▼                                                              │
  LangGraph workflow per case (SQLite checkpoints, thread = case_id) ───┘
    open_case → triage → investigate (lead + specialists) → draft → check → verify
-   → revise (≤1) → failsafe → recommend → ⏸ human_review (interrupt, days OK) → finalize
+   → revise (≤1) → failsafe → recommend → [human_review, optional] → finalize
         │ each node: fresh signed hop token, typed state + {path, sha256} refs only
         ▼
  Per-agent MCP gateway (Biscuit verify → Cedar → audit → forward → case filter → taint)
@@ -26,13 +26,26 @@ critical path.
                                                      └─ optional A2A "outside vendor": screening
 ```
 
+## Human review is optional (decided 2026-12-28)
+
+Aarmen won't do human reviews, so nothing depends on them. Config `review = none | optional |
+required`, default **none**: the graph finalizes with the system's recommendation and a complete case
+file. With `optional`/`required`, the `human_review` interrupt and signed analyst decisions switch on.
+Consequences:
+- Durability still earns its place for crash-resume, the queue and replay/rewind, not for long waits.
+- Agents stay draft-only either way: nothing is ever filed or closed automatically; "finalize" means
+  the case file is complete, not that an action was taken.
+- Memory promotion: code-derived trusted facts (entity graph, episodes from the audit log) are stored
+  automatically; LLM-written lessons stay candidates unless review is on. Untrusted items are never
+  promoted in any mode.
+
 ## Pieces
 
 | # | Piece | What it adds | Source brief | Effort* |
 |---|---|---|---|---|
 | 1 | **Workflow graph + durability** | LangGraph StateGraph, SQLite checkpointer, human-review interrupt, idempotent side effects (`op_id` on writes), `graph_step` audit events | workflows | 3–4 d |
 | 2 | **Per-case workspace** | `cases/<id>/` with one writer per path, git commit per node, orchestrator-written `handoff/`, large tool results stored as files + summary handle, Cedar `File` rules, reading untrusted files taints | workflows | 2 d |
-| 3 | **Analyst workspace UI** | ML-ranked queue, live investigation view, review screen, analyst decision signed with the analyst's Ed25519 key and audited | workflows + earlier plan | 2–3 d |
+| 3 | **Analyst workspace UI** | ML-ranked queue, live investigation view, finished case file; optional review screen with decisions signed by the analyst's Ed25519 key and audited (only when review is on) | workflows + earlier plan | 2–3 d |
 | 4 | **Memory v2** | entity graph built by code from tool results (time-valid `paid` edges, k-hop recursive SQL); episodes written at case close; promoted playbooks (procedural); time validity + supersession on customer facts; reference store (curated FINTRAC guidance, `ref:` citations) = Mailo's "RAG + second memory"; keyword + AML synonyms, embeddings only if a recall test shows a gap; offline "dreaming" pass that checks notes against transcripts | memory | 5–7 d |
 | 5 | **Taint at the source** | tool servers tag free-text fields; gateway taints the session when one reaches an agent (FIDES-style labels on every result) | memory + meta | 2 d |
 | 6 | **Lean-verified FINTRAC rules** | `AmlRules` compiled Lean: large cash (Cash format), large virtual currency (Bitcoin format), 24-hour rule (fixed window), exemptions, deadlines, Iran directive; 12 theorems (never misses a reportable set, every report justified, order-independent, monotone, $10,000.00 boundary, proved window-straddle counterexample…); read-only `reporting_obligations(case)` tool; drafts can't claim a duty the tool didn't return; judgement items returned as `needs_human` | memory/Lean | 6–9 d |
