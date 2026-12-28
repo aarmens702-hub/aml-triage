@@ -1,0 +1,71 @@
+# Architecture v3: proposal
+
+Drafted 2026-12-28 from three research briefs in `docs/research/` (agents-meta-2026, workflows-durable-
+workspaces, memory-and-lean-policies). Status: proposal, for Aarmen to decide piece by piece.
+
+Goal: a usable AML investigation assistant (product, not paper). Mailo v1 contributes only the
+framework ideas. The injection benchmark and headroom write-up move to `research/` and are not on the
+critical path.
+
+## Target shape
+
+```
+ Analyst workspace (web UI) ── live event stream (SSE, AG-UI-shaped) ──┐
+        │ queue ranked by ML · open case · review · signed decision    │
+        ▼                                                              │
+ Backend service (queue + runs)                                        │
+        ▼                                                              │
+ LangGraph workflow per case (SQLite checkpoints, thread = case_id) ───┘
+   open_case → triage → investigate (lead + specialists) → draft → check → verify
+   → revise (≤1) → failsafe → recommend → ⏸ human_review (interrupt, days OK) → finalize
+        │ each node: fresh signed hop token, typed state + {path, sha256} refs only
+        ▼
+ Per-agent MCP gateway (Biscuit verify → Cedar → audit → forward → case filter → taint)
+        ▼
+ Tool servers: transactions · evidence · triage · memory · workspace · reporting_obligations (Lean)
+                                                     └─ optional A2A "outside vendor": screening
+```
+
+## Pieces
+
+| # | Piece | What it adds | Source brief | Effort* |
+|---|---|---|---|---|
+| 1 | **Workflow graph + durability** | LangGraph StateGraph, SQLite checkpointer, human-review interrupt, idempotent side effects (`op_id` on writes), `graph_step` audit events | workflows | 3–4 d |
+| 2 | **Per-case workspace** | `cases/<id>/` with one writer per path, git commit per node, orchestrator-written `handoff/`, large tool results stored as files + summary handle, Cedar `File` rules, reading untrusted files taints | workflows | 2 d |
+| 3 | **Analyst workspace UI** | ML-ranked queue, live investigation view, review screen, analyst decision signed with the analyst's Ed25519 key and audited | workflows + earlier plan | 2–3 d |
+| 4 | **Memory v2** | entity graph built by code from tool results (time-valid `paid` edges, k-hop recursive SQL); episodes written at case close; promoted playbooks (procedural); time validity + supersession on customer facts; reference store (curated FINTRAC guidance, `ref:` citations) = Mailo's "RAG + second memory"; keyword + AML synonyms, embeddings only if a recall test shows a gap; offline "dreaming" pass that checks notes against transcripts | memory | 5–7 d |
+| 5 | **Taint at the source** | tool servers tag free-text fields; gateway taints the session when one reaches an agent (FIDES-style labels on every result) | memory + meta | 2 d |
+| 6 | **Lean-verified FINTRAC rules** | `AmlRules` compiled Lean: large cash (Cash format), large virtual currency (Bitcoin format), 24-hour rule (fixed window), exemptions, deadlines, Iran directive; 12 theorems (never misses a reportable set, every report justified, order-independent, monotone, $10,000.00 boundary, proved window-straddle counterexample…); read-only `reporting_obligations(case)` tool; drafts can't claim a duty the tool didn't return; judgement items returned as `needs_human` | memory/Lean | 6–9 d |
+| 7 | **Quality eval (product health check)** | code-graded against IBM pattern labels: typology accuracy, evidence recall, citation faithfulness; pass^3; used to compare prompts/models, not a paper | meta | 2 d |
+| 8 | **Model per role** | pick Haiku/Sonnet per agent from #7; byte-stable prompts for caching | meta | 0.5 d |
+| 9 | **Standards refresh** | MCP 2026-07-28 (stateless core, routing headers, tasks extension for `delegate`); end-to-end trace context; identity doc maps Biscuit hops to RFC 10092 / Transaction Tokens; OWASP Agentic Top 10 mapping | meta + workflows | 2–3 d |
+| 10 | **A2A at one boundary** | screening agent as an "outside vendor" A2A server, signed Agent Card, OAuth token exchange | meta | 2–3 d |
+
+*Effort = focused days as estimated in the briefs; AI-agent builds are usually faster.
+
+## Data facts that shape #6
+
+- HI-Small payment formats: Cheque 1.86M, Credit Card 1.32M, ACH 0.60M, **Cash 0.49M**, Reinvestment
+  0.48M, Wire 0.17M, **Bitcoin 0.15M** (checked 2026-12-28). So large-cash and large-virtual-currency
+  rules can run on real (synthetic) rows. No countries or international flag: EFT/travel-rule duties
+  need a stated field mapping or synthetic flags. Mixed currencies need a pinned rate table.
+
+## Corrections found by the research
+
+- `no-tipping-off.cedar` comment and core-gateway.md overstate s.8 (FINTRAC describes it as requiring
+  intent to prejudice an investigation). The policy is stricter than the law; fix the comment.
+- The DuckDB parallel-tool-call bug both briefs mention was fixed on 2026-12-13.
+
+## Suggested order
+
+1. Cleanup (move research leftovers, README reframed) — 0.5 d
+2. #1 + #2 + #3: the product loop (graph, durability, workspace, analyst UI)
+3. #7 + #8: health check, then tune models
+4. #6: Lean FINTRAC rules (the distinctive piece)
+5. #4 + #5: memory v2 and source taint
+6. #9 + #10: standards and A2A
+
+## Skipped (from the briefs)
+
+Temporal/second durability engine, cloud sandboxes, Agent SDK file tools/SessionStore, code mode /
+programmatic tool calling, generative UI, registries, hosted runtimes, dynamic model routers.
