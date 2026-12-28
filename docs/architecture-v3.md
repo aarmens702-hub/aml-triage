@@ -69,7 +69,37 @@ Consequences:
   intent to prejudice an investigation). The policy is stricter than the law; fix the comment.
 - The DuckDB parallel-tool-call bug both briefs mention was fixed on 2026-12-13.
 
-## Suggested order
+
+## Component upgrade pass (2026-12-28, docs/research/component-upgrades.md)
+
+Brings the thinner components up to the memory/orchestration level.
+
+| Component | Upgrade | Effort |
+|---|---|---|
+| Access policies (Cedar) | Gateway-computed context: session taint + case facts (open FINTRAC duties, `needs_human`, duties-checked, triage percentile). Tainted session loses external tools and trusted memory writes. New `recommend_low_priority` action refused with an open/unchecked duty or top-decile triage (fail-safe moves from Python into policy, so Lean covers it). CI with `cedar symcc` (never-errors, always-denies for close/file/send, change-impact = no widening) plus mutation tests. Safety rules stay static (SymCC ignores templates) | 3–4 d |
+| Verification | Claims-first drafts: typed claims (flow, pattern, duty, entity, triage, reference, judgement) each checked by code; "no reporting duty" fails if the Lean tool found one, flagged `needs_human`, or never ran. Claims carry evidence taint; verifier gives per-claim verdicts. Typology self-consistency (3 runs) only on low-confidence/high-triage cases, disagreement = open issue. Skip LLM claim decomposition and debate | 3–4 d |
+| ML triage | TreeSHAP top-5 reasons in `triage_score` (labelled model output, never evidence, hidden from the verifier); isotonic calibration; PSI drift checks; k-nearest similar alerts for memory. Optional: GFP features under Rosetta, MEGA-GNN on the GPU. Never retrain on agent outcomes (feedback loop) | 2–3 d (+opt) |
+| Identity | Ephemeral per-run agent keys, root keyring with rotation, per-case revocation list, per-case HKDF digest keys; Transaction-Token-shaped facts in the Biscuit authority block; RFC 10092 only at the A2A boundary; skip SPIFFE | 2.5 d |
+| Agents & context | Skills in SKILL.md format served by a read-only skills MCP server behind the gateway (Cedar per role, audited, hash-pinned) — the SDK's native skills would break clean runs; ~15 role skills; playbooks routed by role + typology; Pydantic handoff models as the single source for schemas, graph state and the lead's view; typed plan node after the health check; keep 5 roles (privilege separation) | 3–4 d |
+| Tools | Contract pass on every tool (examples, concise/detailed, actionable errors); new code-derived tools: `entity_owner` (AMLworld account→entity registry, `HI-Small_accounts.csv`, leakage-check entity ids first), `case_timeline`, `flow_summary`, `counterparty_risk`, `normalise_amounts`, `structuring_scan`; MCP 2026-07-28: case filter must cover `structuredContent` too | 4–5 d |
+| Audit & observability | Signed checkpoints per graph step (separate audit key); hash-chained log of case heads anchored daily to the private repo (opt. OpenTimestamps); GenAI span names; per-case trace viewer + cost/health panel in the UI; Phoenix as a dev tool only | ~3 d |
+
+### Merged build order (supersedes "Suggested order")
+
+0. Cleanup (research leftovers to `research/`, README reframed)
+1. Tool contract pass
+2. v3 #1–#3 (graph, durability, workspace, analyst UI) built with strict handoff models + signed checkpoints
+3. SHAP reasons + calibration
+4. v3 #7–#8 (health check, model per role) + cost panel
+5. v3 #6 Lean FINTRAC rules + duty-conditioned Cedar + claims-first drafts + SymCC CI
+6. v3 #5 source taint + Cedar taint rules
+7. New tools, memory v2, skills server, plan node
+8. Identity upgrades, standards refresh, MCP upgrade
+9. Drift, graph features, A2A; GNN last (optional)
+
+Core ≈ 25 focused days; optional ≈ 7–9 more.
+
+## Suggested order (original, superseded)
 
 1. Cleanup (move research leftovers, README reframed) — 0.5 d
 2. #1 + #2 + #3: the product loop (graph, durability, workspace, analyst UI)
