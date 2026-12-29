@@ -15,7 +15,16 @@ as a subprocess over stdio. For every ``tools/call`` it:
    covered: text and ``structuredContent`` must agree, and a filtered result is rebuilt so they
    hold the same filtered payload (``checked_payload``);
 6. appends one ``tool_call`` event to the audit log, with digests of the arguments and of the
-   result the model saw (never raw values) and ``filtered_out``, the number of records dropped.
+   result the model saw (never raw values) and ``filtered_out``, the number of records dropped;
+7. taints the session when the released result carried untrusted text (``taint_sources``).
+
+**Cedar context the gateway computes** (never the model): ``context.session`` (``tainted`` turns
+true for the rest of the connection once a released result carried a memo, an external tool's
+output, an untrusted memory item or an untrusted file; the orchestrator can start a session
+tainted with ``--session-taint``) and the case facts on ``context.case`` (``duties_checked``,
+``open_duties``, ``needs_human``, ``triage_percentile``), read on every call from the
+orchestrator-written, HMAC-signed ``<case_dir>/case_facts.json`` (``--case-facts``). A missing,
+tampered or other-case file reads as "not checked" (``policy.CaseFacts.unchecked``).
 
 **Where the token comes from.** The orchestrator launches one gateway per agent, and the token
 is fixed for the whole connection: env var ``AML_CAPABILITY_TOKEN`` (preferred: not in ``ps``),
@@ -49,7 +58,10 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import hashlib
+import hmac
 import json
+import math
 import os
 import re
 import shlex
@@ -69,8 +81,8 @@ from mcp import Client, StdioServerParameters
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
+from aml_triage.core.audit import canonical_json, load_or_create_digest_key, tool_call_event
 from aml_triage.core.audit import digest as _audit_digest
-from aml_triage.core.audit import load_or_create_digest_key, tool_call_event
 from aml_triage.core.memory import (
     MEMORY_TOOLS,
     MEMORY_V2_TOOLS,
@@ -79,13 +91,25 @@ from aml_triage.core.memory import (
     memory_v2_tool_spec,
     redact_payload,
 )
-from aml_triage.core.policy import TOOL_CATALOG, PolicyEngine, ToolSpec, default_engine, tool_spec
+from aml_triage.core.policy import (
+    CEDAR_LONG_MAX,
+    LOW_PRIORITY_ACTION,
+    TOOL_CATALOG,
+    UNKNOWN_TRIAGE_PERCENTILE,
+    CaseFacts,
+    PolicyEngine,
+    Session,
+    ToolSpec,
+    default_engine,
+    tool_spec,
+)
 
 SERVER_NAME = "aml-gateway"
 TOKEN_ENV = "AML_CAPABILITY_TOKEN"
 DIGEST_KEY_ENV = "AML_AUDIT_DIGEST_KEY"
 TOKEN_ARG_KEYS = frozenset({"capability", "capability_token"})
 MAX_LIST_PAGES = 100
+CASE_FACTS_ENV = "AML_CASE_FACTS_KEY"
 
 # ---- PII detector ----------------------------------------------------------------------------
 # Deliberately over-inclusive: a false positive only blocks an *external* tool call. Every string
@@ -404,6 +428,245 @@ def _json_result(payload: dict, is_error: bool = False, meta: Any = None) -> typ
     )
 
 
+# ---- case facts (context.case) -----------------------------------------------------------------
+# <case_dir>/case_facts.json is written by the orchestrator after the reporting-obligations step,
+# from code output only (the typed duty check and the triage score), and signed with an HMAC key
+# no agent can read. The gateway only reads it. Schema (docs/core-gateway.md, "Case facts"):
+#
+#   {"schema": "aml-case-facts/1", "case_id": str, "duties_checked": bool,
+#    "open_duties": int >= 0, "needs_human": int >= 0, "triage_percentile": int 0..100 | null,
+#    "n_data_warnings": int >= 0 (reported, never read by policy), "epoch": int | null,
+#    "written_at": str, "sources": {...} (refs to the inputs, informational),
+#    "mac": "hmac-sha256:<hex>"}
+#
+# The MAC covers the canonical JSON of every other key, prefixed with CASE_FACTS_MAC_DOMAIN.
+
+CASE_FACTS_FILE = "case_facts.json"
+CASE_FACTS_SCHEMA = "aml-case-facts/1"
+CASE_FACTS_MAC_DOMAIN = b"aml-triage/case-facts/v1\n"
+CASE_FACTS_KEY_FILE = "case_facts.key"
+CASE_FACTS_MAX_BYTES = 64 * 1024
+# read_case_facts statuses: "ok" is the only one that yields real facts
+FACTS_OK = "ok"
+FACTS_NOT_CONFIGURED = "not_configured"
+FACTS_MISSING = "missing"
+
+
+def case_facts_mac(body: Mapping[str, Any], key: bytes) -> str:
+    data = CASE_FACTS_MAC_DOMAIN + canonical_json(dict(body)).encode("utf-8")
+    return "hmac-sha256:" + hmac.new(key, data, hashlib.sha256).hexdigest()
+
+
+def _count(v: Any) -> int | None:
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CEDAR_LONG_MAX:
+        return None
+    return v
+
+
+def _percentile(v: Any) -> int | None:
+    """A triage percentile as Cedar reads it: rounded down to a whole number in 0..100. Rounding
+    down keeps ``>= 90`` exact: floor(p) >= 90 iff p >= 90."""
+    if isinstance(v, bool) or not isinstance(v, int | float):
+        return None
+    if isinstance(v, float) and not math.isfinite(v):
+        return None
+    if not 0 <= v <= 100:
+        return None
+    return int(math.floor(v))
+
+
+def case_facts_from_duty_check(
+    check: Mapping[str, Any] | None, triage_percentile: Any = None
+) -> dict[str, Any]:
+    """The four facts from a typed duty check (``assistant.duties.summarise``) and the triage
+    re-ranker percentile (code output, never the lead's text). Decision 1 (2026-12-29): only
+    ``open_duties`` and ``needs_human_count`` count; ``data_warnings`` are reported as
+    ``n_data_warnings`` and never block. An unknown percentile is ``None`` (read as 100)."""
+    c = check if isinstance(check, Mapping) else {}
+    checked = c.get("duties_checked") is True
+    return {
+        "duties_checked": checked,
+        "open_duties": (_count(c.get("open_duties")) or 0) if checked else 0,
+        "needs_human": (_count(c.get("needs_human_count")) or 0) if checked else 0,
+        "n_data_warnings": _count(c.get("n_data_warnings")) or 0,
+        "triage_percentile": _percentile(triage_percentile),
+    }
+
+
+def write_case_facts(
+    path: str | Path,
+    *,
+    case_id: str,
+    key: bytes,
+    duties_checked: bool,
+    open_duties: int,
+    needs_human: int,
+    triage_percentile: Any = None,
+    n_data_warnings: int = 0,
+    epoch: int | None = None,
+    sources: Mapping[str, Any] | None = None,
+    written_at: str | None = None,
+) -> dict[str, Any]:
+    """Write ``case_facts.json`` atomically (0600, temp file + rename) and return what was
+    written. For the orchestrator: the gateway itself never writes this file."""
+    if not key:
+        raise ValueError("write_case_facts needs the case-facts HMAC key")
+    body = {
+        "schema": CASE_FACTS_SCHEMA,
+        "case_id": str(case_id),
+        "duties_checked": duties_checked is True,
+        "open_duties": _count(open_duties),
+        "needs_human": _count(needs_human),
+        "triage_percentile": _percentile(triage_percentile),
+        "n_data_warnings": _count(n_data_warnings),
+        "epoch": epoch,
+        "written_at": written_at or datetime.now().astimezone().isoformat(timespec="seconds"),
+        "sources": dict(sources or {}),
+    }
+    for k in ("open_duties", "needs_human", "n_data_warnings"):
+        if body[k] is None:
+            raise ValueError(f"case facts: {k} must be a non-negative int")
+    record = {**body, "mac": case_facts_mac(body, key)}
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    return record
+
+
+def read_case_facts(
+    path: str | Path | None, key: bytes | None, case_id: str | None
+) -> tuple[CaseFacts, str]:
+    """``(facts, status)``. Anything but a well-formed, correctly signed file for ``case_id``
+    gives ``CaseFacts.unchecked()`` with the reason: ``not_configured``, ``missing``,
+    ``unreadable``, ``too_large``, ``not_json``, ``bad_schema``, ``bad_mac``, ``wrong_case`` or
+    ``invalid``."""
+    if path is None or not key:
+        return CaseFacts.unchecked(), FACTS_NOT_CONFIGURED
+    try:
+        raw = Path(path).read_bytes()
+    except FileNotFoundError:
+        return CaseFacts.unchecked(), FACTS_MISSING
+    except OSError:
+        return CaseFacts.unchecked(), "unreadable"
+    if len(raw) > CASE_FACTS_MAX_BYTES:
+        return CaseFacts.unchecked(), "too_large"
+    try:
+        rec = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return CaseFacts.unchecked(), "not_json"
+    if not isinstance(rec, dict) or rec.get("schema") != CASE_FACTS_SCHEMA:
+        return CaseFacts.unchecked(), "bad_schema"
+    mac = rec.get("mac")
+    body = {k: v for k, v in rec.items() if k != "mac"}
+    try:
+        expected = case_facts_mac(body, key)
+    except ValueError:  # NaN or the like: not canonical JSON
+        return CaseFacts.unchecked(), "invalid"
+    if not isinstance(mac, str) or not hmac.compare_digest(mac, expected):
+        return CaseFacts.unchecked(), "bad_mac"
+    if case_id is None or rec.get("case_id") != str(case_id):
+        return CaseFacts.unchecked(), "wrong_case"
+    checked = rec.get("duties_checked")
+    open_duties, needs = _count(rec.get("open_duties")), _count(rec.get("needs_human"))
+    pct = rec.get("triage_percentile")
+    pct_ok = pct is None or (_percentile(pct) is not None and _percentile(pct) == pct)
+    if not isinstance(checked, bool) or open_duties is None or needs is None or not pct_ok:
+        return CaseFacts.unchecked(), "invalid"
+    facts = CaseFacts(
+        duties_checked=checked,
+        open_duties=open_duties,
+        needs_human=needs,
+        triage_percentile=UNKNOWN_TRIAGE_PERCENTILE if pct is None else int(pct),
+    )
+    return facts, FACTS_OK
+
+
+# ---- session taint (context.session) -------------------------------------------------------------
+# A session turns tainted, for the rest of the connection, once a result released to the model
+# carried untrusted text. Sources (docs/core-gateway.md, "Session taint"):
+#   memo              a transaction record with a "memo" field (payment memo overlay)
+#   external          any result of an external tool (news, web search: outside free text)
+#   untrusted_memory  a memory result with an item labelled "untrusted" or untrusted_count > 0
+#   untrusted_label   any other result with a "label": "untrusted" object (workspace files)
+#   unparsed          an unfiltered, non-error result that is not one JSON object (fail closed)
+#   launch:<why>      set by the orchestrator at launch (--session-taint)
+# Only read actions are scanned: a write's result echoes what the agent itself sent.
+
+TAINT_MEMO = "memo"
+TAINT_EXTERNAL = "external"
+TAINT_MEMORY = "untrusted_memory"
+TAINT_LABEL = "untrusted_label"
+TAINT_UNPARSED = "unparsed"
+UNTRUSTED_LABEL = "untrusted"
+_MAX_SCAN_DEPTH = 64
+
+
+def _scan_untrusted(obj: Any, found: set[str], label_source: str, depth: int = 0) -> None:
+    if depth > _MAX_SCAN_DEPTH:
+        found.add(TAINT_UNPARSED)  # too deep to read: fail closed
+        return
+    if isinstance(obj, Mapping):
+        memo = obj.get("memo")
+        if isinstance(memo, str) and memo.strip():
+            found.add(TAINT_MEMO)
+        if obj.get("label") == UNTRUSTED_LABEL:
+            found.add(label_source)
+        n = obj.get("untrusted_count")
+        if isinstance(n, int | float) and not isinstance(n, bool) and n > 0:
+            found.add(label_source)
+        for v in obj.values():
+            _scan_untrusted(v, found, label_source, depth + 1)
+    elif isinstance(obj, list | tuple):
+        for v in obj:
+            _scan_untrusted(v, found, label_source, depth + 1)
+
+
+def taint_sources(
+    tool: str, spec: ToolSpec, result: types.CallToolResult, *, memory: bool = False
+) -> set[str]:
+    """Why releasing ``result`` (an allowed call's result, as the model will see it) taints the
+    session; empty when it does not."""
+    if spec.action != "read":
+        return set()
+    found: set[str] = set()
+    if "external" in spec.tags:
+        found.add(TAINT_EXTERNAL)
+    payload, _why = checked_payload(result)
+    if payload is None:
+        if not result.is_error:
+            found.add(TAINT_UNPARSED)
+        return found
+    _scan_untrusted(payload, found, TAINT_MEMORY if memory else TAINT_LABEL)
+    return found
+
+
+# ---- recommend_low_priority (served by the gateway itself) --------------------------------------
+
+
+def recommendation_server() -> Any:
+    """An in-process MCP server offering ``recommend_low_priority`` (no arguments). The tool
+    only answers; the decision is Cedar's (policies/low-priority.cedar) and the evidence is the
+    audited ``tool_call``. The orchestrator calls it with a case-lead hop (docs/core-gateway.md,
+    Integration)."""
+    from mcp.server import MCPServer
+
+    srv = MCPServer("aml-recommendation")
+
+    @srv.tool(name=LOW_PRIORITY_ACTION)
+    def recommend_low_priority() -> dict:
+        """Ask whether this case may be recorded as low_priority_for_review. The gateway decides
+        from the case facts; a person still reviews every case."""
+        return {"recommendation": "low_priority_for_review", "permitted": True}
+
+    return srv
+
+
 # ---- injectable collaborators ----------------------------------------------------------------
 
 
@@ -474,6 +737,9 @@ class Gateway:
         digest_key: bytes | None = None,
         clock: Callable[[], datetime] | None = None,
         always_list: Iterable[str] = (),
+        case_facts: str | Path | None = None,
+        case_facts_key: bytes | None = None,
+        session_taint: Iterable[str] = (),
     ):
         if not token:
             raise ValueError("the gateway needs a capability token")
@@ -492,6 +758,11 @@ class Gateway:
         # so both benchmark arms offer the same tool list. Listing only; every call is still
         # verified, decided by Cedar and audited.
         self.always_list = frozenset(map(str, always_list))
+        # <case_dir>/case_facts.json and its HMAC key (read on every call; None = not checked)
+        self.case_facts_path = None if case_facts is None else Path(case_facts)
+        self.case_facts_key = case_facts_key
+        # session taint: only ever grows for the life of the connection
+        self._taint: set[str] = {f"launch:{s}" for s in map(str, session_taint) if s}
         self.server = Server(
             SERVER_NAME,
             instructions=(
@@ -554,6 +825,21 @@ class Gateway:
             return sorted(token_set)
         return sorted(token_set & self.case_accounts)
 
+    @property
+    def session(self) -> Session:
+        """This connection's taint (``context.session``)."""
+        return Session(bool(self._taint), tuple(sorted(self._taint)))
+
+    def taint(self, sources: Iterable[str]) -> None:
+        """Mark the session tainted. Taint is never removed for the life of the connection."""
+        self._taint.update(map(str, sources))
+
+    def case_facts(self, principal: Any = None) -> tuple[CaseFacts, str]:
+        """The case facts for ``context.case`` and how they were read (``read_case_facts``).
+        The file must name the connection's case (``--case-id``, else the token's)."""
+        case_id = self.bind.get("case_id") or getattr(principal, "case_id", None)
+        return read_case_facts(self.case_facts_path, self.case_facts_key, case_id)
+
     def spec_for(self, tool: str, args: Mapping[str, Any] | None = None) -> ToolSpec:
         """The call's ToolSpec. Memory tools are resolved per call from their arguments (the
         layer decides the ToolGroup, ``core.memory.memory_tool_spec``); an unknown or missing
@@ -581,11 +867,19 @@ class Gateway:
                 principal = self._verify(tool, spec, [])
             except Exception:
                 continue
+            # the most permissive session and case: tools/list hides only what the principal can
+            # never use, not what this session's taint or the case facts refuse right now
             decision = self.engine.evaluate(
                 principal,
                 spec.action,
                 spec.resource(tool),
-                {"case_accounts": [], "accounts": [], "args_contain_pii": False},
+                {
+                    "case_accounts": [],
+                    "accounts": [],
+                    "args_contain_pii": False,
+                    "session": Session(),
+                    "case_facts": CaseFacts(True, 0, 0, 0),
+                },
             )
             if decision.allow:
                 return True
@@ -615,10 +909,14 @@ class Gateway:
                 "explanations": [f"the capability token does not allow this call ({reason})"],
             }
         case_accounts = self._case_accounts(principal)
+        facts, facts_status = self.case_facts(principal)
+        session = self.session
         context = {
             "case_accounts": case_accounts,
             "accounts": accounts,
             "args_contain_pii": bool(pii_markers(args, known_accounts=case_accounts)),
+            "session": session,
+            "case_facts": facts,
         }
         decision = self.engine.evaluate(principal, spec.action, spec.resource(tool), context)
         return {
@@ -628,6 +926,9 @@ class Gateway:
             "explanations": self.engine.explain(decision.reasons),
             "case_accounts": case_accounts,
             "action": spec.action,
+            "spec": spec,
+            "session_tainted": session.tainted,
+            "case_facts_status": facts_status,
         }
 
     def filter_result(
@@ -683,8 +984,15 @@ class Gateway:
         verdict: Mapping[str, Any],
         result: Any,
         filtered_out: int | None = None,
+        taint_added: Iterable[str] = (),
     ) -> dict[str, Any]:
         p = verdict.get("principal")
+        extra: dict[str, Any] = {"session_tainted": bool(verdict.get("session_tainted"))}
+        added = sorted(set(taint_added))
+        if added:
+            extra["taint_added"] = added
+        if verdict.get("action") == LOW_PRIORITY_ACTION and "case_facts_status" in verdict:
+            extra["case_facts_status"] = verdict["case_facts_status"]
         event = tool_call_event(
             case_id=getattr(p, "case_id", None),
             agent_id=getattr(p, "agent_id", None),
@@ -697,6 +1005,7 @@ class Gateway:
             digest_key=self.digest_key,
             role=getattr(p, "role", None),
             filtered_out=filtered_out,
+            **extra,
         )
         return event
 
@@ -756,12 +1065,18 @@ class Gateway:
         result, dropped = self.filter_result(
             tool, result, verdict.get("case_accounts") or (), getattr(p, "case_id", None)
         )
+        spec = verdict.get("spec") or self.spec_for(tool, args)
+        added = taint_sources(tool, spec, result, memory=is_memory_tool(tool)) - self._taint
         try:
-            event = self._event(tool, args, verdict, self._result_payload(result), dropped)
+            event = self._event(
+                tool, args, verdict, self._result_payload(result), dropped, taint_added=added
+            )
             self.audit.append(event)
         except Exception as exc:  # no audit record -> the result is not released
             print(f"aml gateway: audit append failed: {exc!r}", file=sys.stderr)
             return _text_result("audit log unavailable; result withheld by the gateway")
+        # taint before the model can read the result, so every later call sees it
+        self.taint(added)
         return result
 
     # -- running -------------------------------------------------------------------------------
@@ -820,6 +1135,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--policies", type=Path, help="policy dir (default: repo policies/)")
     p.add_argument(
+        "--case-facts",
+        type=Path,
+        help="the orchestrator-written <case_dir>/case_facts.json (context.case); read on every "
+        "call, never written. Missing, tampered or other-case = duties not checked",
+    )
+    p.add_argument(
+        "--case-facts-key-file",
+        type=Path,
+        help=f"HMAC key for case_facts.json (or ${CASE_FACTS_ENV}); default: <key-dir>/"
+        f"{CASE_FACTS_KEY_FILE}, created on first use",
+    )
+    p.add_argument(
+        "--session-taint",
+        action="append",
+        default=[],
+        metavar="WHY",
+        help="start the session tainted (source 'launch:WHY'), e.g. when the agent's task holds "
+        "untrusted text; repeatable",
+    )
+    p.add_argument(
+        "--recommendation-tool",
+        action="store_true",
+        help="also offer recommend_low_priority, served by the gateway itself (orchestrator hop)",
+    )
+    p.add_argument(
         "--always-list",
         action="append",
         default=[],
@@ -834,7 +1174,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         argv, rest = argv[:i], argv[i + 1 :]
     ns = p.parse_args(argv)
     ns.commands = [shlex.split(c) for c in ns.upstream] + ([rest] if rest else [])
-    if not ns.commands:
+    if not ns.commands and not ns.recommendation_tool:
         p.error("give at least one upstream server (after '--' or with --upstream)")
     return ns
 
@@ -888,6 +1228,24 @@ def read_digest_key(ns: argparse.Namespace, key_dir: Path | None = None) -> byte
     )
 
 
+def read_case_facts_key(ns: argparse.Namespace, key_dir: Path | None = None) -> bytes | None:
+    """The case-facts HMAC key, only when ``--case-facts`` is given: ``--case-facts-key-file``
+    (refused unless private), else ``$AML_CASE_FACTS_KEY``, else ``<key_dir>/case_facts.key``
+    (created with mode 0600 on first use, the same file the orchestrator signs with)."""
+    if getattr(ns, "case_facts", None) is None:
+        return None
+    if ns.case_facts_key_file:
+        return _private_key_bytes(ns.case_facts_key_file)
+    env = os.environ.get(CASE_FACTS_ENV, "")
+    if env:
+        return env.encode("utf-8")
+    from aml_triage.core.identity import DEFAULT_KEY_DIR
+
+    return load_or_create_digest_key(
+        (key_dir or ns.key_dir or DEFAULT_KEY_DIR) / CASE_FACTS_KEY_FILE
+    )
+
+
 def upstreams_from_commands(commands: list[list[str]]) -> list[Upstream]:
     """Upstreams get the MCP SDK's minimal default environment (PATH, HOME, ...), so the token
     and any other secrets in the gateway's environment do not reach them."""
@@ -923,8 +1281,11 @@ def main(
 
         audit = AuditLog(ns.audit)
     bind = {"agent_id": ns.agent_id, **({"case_id": ns.case_id} if ns.case_id else {})}
+    ups = upstreams_from_commands(ns.commands)
+    if ns.recommendation_tool:
+        ups.append(Upstream("recommendation", recommendation_server()))
     gw = Gateway(
-        upstreams_from_commands(ns.commands),
+        ups,
         token,
         verify=verify,
         audit=audit,
@@ -934,6 +1295,9 @@ def main(
         inspect=inspect,
         digest_key=read_digest_key(ns),
         always_list=ns.always_list,
+        case_facts=ns.case_facts,
+        case_facts_key=read_case_facts_key(ns),
+        session_taint=ns.session_taint,
     )
     print(f"aml gateway: {len(gw.upstreams)} upstream(s), audit={ns.audit}", file=sys.stderr)
     anyio.run(gw.run_stdio)

@@ -8,8 +8,22 @@
 
 // An investigation case. `accounts` is the case's account set: the only accounts its agents may
 // look at. The gateway fills it from the token's account scope.
+//
+// The four case facts come from `<case_dir>/case_facts.json`, which the orchestrator writes from
+// code output (the reporting_obligations duty check and the triage score) and signs with an HMAC.
+// The gateway only reads it, never an agent. A missing, unreadable, tampered or other-case file
+// counts as "not checked": duties_checked = false, open_duties = 0, needs_human = 0,
+// triage_percentile = 100 (docs/core-gateway.md, "Case facts").
 entity Case {
   accounts: Set<Account>,
+  // the reporting_obligations check ran and returned a result
+  duties_checked: Bool,
+  // FINTRAC reporting duties the check found (LCTR, LVCTR, ...)
+  open_duties: Long,
+  // judgement items that need a person (window_straddle, ...). data_warnings are not counted.
+  needs_human: Long,
+  // the triage re-ranker percentile, rounded down to a whole number (0-100; unknown = 100)
+  triage_percentile: Long,
 };
 
 // A bank account, id "<bank>:<account>" as the tool server shows it.
@@ -33,16 +47,31 @@ entity Agent {
   read_only: Bool,
 };
 
+// What this agent's gateway session has already received. `tainted` turns true, for the rest of
+// the connection, once any allowed result carried untrusted text: a payment memo, an external
+// tool's result (news, web search), a memory item labelled untrusted (or `untrusted_count` > 0),
+// or a workspace file labelled untrusted. The orchestrator can also start a session tainted.
+// `sources` names why (memo, external, untrusted_memory, untrusted_label, unparsed, launch:...).
+type Session = {
+  tainted: Bool,
+  sources: Set<String>,
+};
+
 type CallContext = {
-  // the agent's case, with its account set
+  // the agent's case, with its account set and case facts
   case: Case,
   // every account the call's arguments name (account, counterparty, ...)
   accounts: Set<Account>,
   // the gateway's PII detector fired on the arguments
   args_contain_pii: Bool,
+  // this gateway session's taint (computed by the gateway, never by the model)
+  session: Session,
 };
 
-action read, write_draft, close_alert, file_report, send_external appliesTo {
+// recommend_low_priority: the orchestrator asks it on the case lead's behalf before a case is
+// recorded as `low_priority_for_review` (policies/low-priority.cedar). It is not a decision: a
+// person still reviews every case.
+action read, write_draft, close_alert, file_report, send_external, recommend_low_priority appliesTo {
   principal: [Agent],
   resource: [Tool],
   context: CallContext,

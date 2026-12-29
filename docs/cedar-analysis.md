@@ -5,7 +5,7 @@ running any agent. It uses the Cedar Symbolic Compiler (SymCC), which turns the 
 SMT formulas and asks the cvc5 solver whether a property holds for **every** request the schema
 allows. The question covers any principal, any role string, any tool in any mix of groups and
 tags, and any account set. On failure it prints a counterexample request. The Lean proofs
-(`docs/lean-proofs.md`) cover a finite table of 9 roles, 43 tools and 8 contexts, so SymCC covers
+(`docs/lean-proofs.md`) cover a finite table of 9 roles, 44 tools and 256 contexts, so SymCC covers
 what the table leaves out (see "How it relates to the Lean proofs").
 
 | File | What it is |
@@ -34,7 +34,8 @@ it the mutation check.
 ## The checks
 
 Each check runs once per (principal type, action, resource type) triple that the schema declares.
-Today that is `Agent × {read, write_draft, close_alert, file_report, send_external} × Tool`.
+Today that is `Agent × {read, write_draft, close_alert, file_report, send_external,
+recommend_low_priority} × Tool`.
 
 | Check | Fails when | How |
 | - | - | - |
@@ -54,7 +55,31 @@ template, and so does `core/policy.py`.
 verdict line (`✓ ...: VERIFIED` or `✗ ...: DOES NOT HOLD`). Anything else, or a non-zero exit, is
 an error (exit 2), never a pass.
 
-## Results on the current policies (2026-12-29, wiring round)
+## Results on the current policies (2026-12-29, swarm 3: taint and case facts)
+
+Swarm 3 added `context.session`, the four case facts on `Case`, the action
+`recommend_low_priority`, `policies/taint.cedar` (2 forbids) and `policies/low-priority.cedar`
+(1 permit, 3 forbids). Before re-pinning, SymCC showed (`implies`, per action):
+
+- the current set implies the old baseline plus `role-case-lead-low-priority`, for all 6
+  actions, so that permit is the only widening;
+- for the 5 old actions the current set implies the old baseline (no widening there; the taint
+  forbids only narrow);
+- the old baseline always denies `recommend_low_priority`, and the permit alone widens it;
+- no old policy's text changed.
+
+The first `change-impact` counterexample had `open_duties: -1`: `> 0` let a negative count
+through. The rules now use `!= 0` and `triage_percentile < 0` also blocks. Then
+`--update-baseline`. Full run after re-pinning (about 4 s): 91 results, 0 failed.
+`never-errors` passes for all 41 policies on all 6 actions, `guarded` passes,
+`change-impact` is `unchanged`, every permit mutant is caught (including the new permit), and
+deleting any of the five new forbids widens the set. `domain` passes.
+
+The cedarpy fallback now uses the 8 call contexts × 6 session/case contexts
+(`export_policy_model.analysis_contexts`: clear, tainted, unchecked, open duty, needs a person,
+top triage) instead of all 256, to keep the mutation check fast. It is a test, not a proof.
+
+## Results (2026-12-29, wiring round)
 
 The wiring round added `reporting_obligations`, the six analytics tools, `policies/memory-v2.cedar`
 and the `decision-groups` forbid. `change-impact` then failed as intended. To confirm the widening

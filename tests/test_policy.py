@@ -41,6 +41,12 @@ EXPECTED_IDS = {
     "role-analytics",
     "role-pattern-specialist-analytics",
     "decision-groups",
+    "taint-no-external",
+    "taint-no-trusted-write",
+    "role-case-lead-low-priority",
+    "duties-must-be-checked",
+    "duty-blocks-low-priority",
+    "triage-blocks-low-priority",
 }
 
 TRANSACTION = {"account_summary", "list_transactions", "counterparties", "get_transaction"}
@@ -129,6 +135,11 @@ def test_policies_validate_and_every_policy_has_an_id(engine):
         "no-tipping-off",
         "read-only-token",
         "decision-groups",
+        "taint-no-external",
+        "taint-no-trusted-write",
+        "duties-must-be-checked",
+        "duty-blocks-low-priority",
+        "triage-blocks-low-priority",
     }
 
 

@@ -29,7 +29,8 @@ Backends:
   account sets.
 - ``cedarpy``: the fallback when SymCC is not installed. Exhaustive evaluation with the gateway's
   own engine (``core.policy.PolicyEngine``) over the finite space of
-  scripts/export_policy_model.py (9 roles, 27 tools, 8 contexts), with every tool tried under
+  scripts/export_policy_model.py (9 roles, 44 tools, 48 of its 256 contexts:
+  ``analysis_contexts``), with every tool tried under
   every action. It is a test over that space, not a proof.
 
 Exit status 0 when every check passes, 1 when a check fails, 2 on a usage or tool error.
@@ -275,8 +276,9 @@ class CedarpyBackend:
         self.workdir = Path(workdir)
         self.roles = [c for _, c in exp.roles()]
         self.tools = [(mcp, spec) for _, mcp, spec in exp.tools()]
-        self.contexts = exp.contexts()
-        self.case_account, self.other_account = exp.CASE_ACCOUNT, exp.OTHER_ACCOUNT
+        self.contexts = exp.analysis_contexts()
+        self.cedar_context = exp.cedar_context
+        self.fields = exp.CTX_FIELDS
         self._engines: dict[str, policy.PolicyEngine] = {}
         self._tables: dict[tuple[str, str], list[tuple[str, policy.Decision]]] = {}
 
@@ -295,23 +297,16 @@ class CedarpyBackend:
         if key not in self._tables:
             engine = self._engine(text)
             rows = []
-            for role, (mcp, spec), (pii, in_case, ro) in itertools.product(
-                self.roles, self.tools, self.contexts
-            ):
+            for role, (mcp, spec), c in itertools.product(self.roles, self.tools, self.contexts):
                 principal = SimpleNamespace(
-                    agent_id="agent", case_id="case-1", accounts=None, read_only=ro,
+                    agent_id="agent", case_id="case-1", accounts=None, read_only=c[2],
                     chain=("orchestrator", "agent"), role=role,
                 )  # fmt: skip
-                acct = self.case_account if in_case else self.other_account
-                ctx = {
-                    "case_accounts": [self.case_account],
-                    "accounts": [acct for _ in spec.account_args],
-                    "args_contain_pii": pii,
-                }
+                ctx = self.cedar_context(c, spec)
+                flags = " ".join(f"{k}={v}" for k, v in zip(self.fields, c, strict=True))
                 label = (
                     f"role={role!r} tool={mcp} groups={list(spec.groups)} tags={list(spec.tags)} "
-                    f"action={sig.action} args_contain_pii={pii} accounts_in_case={in_case} "
-                    f"read_only={ro}"
+                    f"action={sig.action} {flags}"
                 )
                 rows.append(
                     (label, engine.evaluate(principal, sig.action, spec.resource(mcp), ctx))

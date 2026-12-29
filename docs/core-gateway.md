@@ -159,6 +159,106 @@ treated as the writer.
 never use: tools the token does not grant, and tools Cedar denies even with no accounts and no
 PII. A hidden tool that gets called anyway is still checked, denied and audited.
 
+## Gateway-computed context: session taint and case facts (swarm 3, M)
+
+Two parts of the Cedar context come from the gateway, never from the model and never from tool
+arguments. The policies that read them are static (no templates), so SymCC covers them.
+
+### Session taint (`context.session`)
+
+```cedar
+type Session = { tainted: Bool, sources: Set<String> };
+```
+
+`tainted` turns true, for the rest of the connection (one gateway process per agent run), once
+the gateway releases a result that carried untrusted text. It never turns false again. Only the
+results of `read` actions are scanned (`gateway.taint_sources`), because a write's result echoes
+what the agent itself sent. `sources` records why:
+
+| Source | When |
+| - | - |
+| `memo` | any object in the result with a non-empty `"memo"` string (the memo overlay on transaction and evidence records) |
+| `external` | any allowed, forwarded call to a tool tagged `external` (`web_search`, `news_fetch`), error or not |
+| `untrusted_memory` | a memory v1/v2 result with an object `"label": "untrusted"` or `untrusted_count > 0` |
+| `untrusted_label` | the same markers in any other result, e.g. a workspace file result labelled untrusted (contract for K's workspace server: put `"label": "untrusted"` on such results) |
+| `unparsed` | an unfiltered, non-error result that is not one JSON object, or nested deeper than 64 levels (fail closed) |
+| `launch:<why>` | `--session-taint <why>` at launch (the orchestrator knows the agent's task holds untrusted text) |
+
+A denied call, and a result withheld because the audit append failed, releases nothing and does
+not taint. The taint is set after the audit record is written and before the result is returned,
+so every call the model composes after reading the text is checked as tainted. Each `tool_call`
+event carries `session_tainted` (the state the call was decided under) and, on the call that
+added sources, `taint_added`.
+
+Rules (`policies/taint.cedar`):
+
+- `taint-no-external`: a tainted session may not call any tool tagged `external`.
+- `taint-no-trusted-write`: a tainted session may not take a non-read action on
+  `memory_customer`, `memory_graph` (edge proposals), `memory_bank_knowledge` or
+  `memory_analyst_prefs`. Reads and case notes (`memory_case`) stay allowed.
+
+Consequence to know: the news and screening agents' own results are `external`, so each such
+session gets one external call that returns a result, then is tainted. A second lookup needs a
+new session (a new gateway). See Integration.
+
+### Case facts (`context.case`)
+
+The facts are attributes of the existing `Case` entity, so `context.case.accounts` (case scope)
+is unchanged:
+
+```cedar
+entity Case { accounts: Set<Account>, duties_checked: Bool, open_duties: Long,
+              needs_human: Long, triage_percentile: Long };
+```
+
+The gateway reads them on every call from `--case-facts <case_dir>/case_facts.json`
+(`gateway.read_case_facts`). The orchestrator writes that file (`gateway.write_case_facts`); the
+gateway never writes it. Schema `aml-case-facts/1`:
+
+| Key | Type | Meaning |
+| - | - | - |
+| `schema` | `"aml-case-facts/1"` | |
+| `case_id` | str | must equal the gateway's `--case-id` (else the token's case) |
+| `duties_checked` | bool | the `reporting_obligations` check ran and returned a result |
+| `open_duties` | int ≥ 0 | duties found (the duty check's `open_duties`) |
+| `needs_human` | int ≥ 0 | judgement items only (`needs_human_count`). Decision 1: `data_warnings` are never counted |
+| `triage_percentile` | int 0..100 or null | the triage re-ranker percentile rounded down (floor keeps `>= 90` exact); null = unknown, read as 100 |
+| `n_data_warnings` | int ≥ 0 | reported only, never read by policy |
+| `epoch`, `written_at`, `sources` | | informational (e.g. `{"obligations_ref": {path, sha256}}`) |
+| `mac` | `"hmac-sha256:<hex>"` | HMAC-SHA256 over `aml-triage/case-facts/v1\n` + the canonical JSON of every other key |
+
+The key is `--case-facts-key-file` (refused unless 0600), else `$AML_CASE_FACTS_KEY`, else
+`<key-dir>/case_facts.key` (created 0600 on first use; the orchestrator signs with the same file).
+Anything other than a correctly signed, well-typed file for this case gives
+`CaseFacts.unchecked()` (`duties_checked: false`, counts 0, `triage_percentile: 100`) with a
+status: `not_configured`, `missing`, `unreadable`, `too_large`, `not_json`, `bad_schema`,
+`bad_mac`, `wrong_case` or `invalid`. The status is in the `tool_call` event of every
+`recommend_low_priority` call (`case_facts_status`). `gateway.case_facts_from_duty_check(check,
+percentile)` builds the four facts from `assistant.duties.summarise` output.
+
+A replayed older facts file from the same case would pass the MAC. That is acceptable today
+because the duty check is idempotent per case; bind it to an epoch counter if that changes.
+
+Rules (`policies/low-priority.cedar`), for action `recommend_low_priority` or any tool in
+ToolGroup `recommendation`:
+
+| `@id` | Rule |
+| - | - |
+| `role-case-lead-low-priority` | permit: the case lead may recommend low priority (tool `recommend_low_priority`, `policy.ORCHESTRATOR_TOOLS`) |
+| `duties-must-be-checked` | forbid unless `duties_checked` |
+| `duty-blocks-low-priority` | forbid when `open_duties != 0` or `needs_human != 0` |
+| `triage-blocks-low-priority` | forbid when `triage_percentile >= 90` (or negative) |
+
+`!= 0` and the negative check matter only for values the gateway never sends. SymCC found that
+`> 0` lets a negative count through.
+
+**The tool.** `recommend_low_priority` takes no arguments and is served by the gateway itself
+(`gateway.recommendation_server()`, CLI `--recommendation-tool`, which needs no other upstream).
+It answers `{"recommendation": "low_priority_for_review", "permitted": true}` when allowed. The
+decision is Cedar's, and the evidence is the audited `tool_call`. A read-only token can't use
+it (`read-only-token`). `tools/list` evaluates visibility with an untainted session and clear
+facts, so it hides only what the principal can never use.
+
 ## The policies, in plain words
 
 | `@id` | File | Rule |
@@ -180,6 +280,8 @@ PII. A hidden tool that gets called anyway is still checked, denied and audited.
 | `role-analytics` | `roles.cedar` | Transaction analyst and verifier: may read the six code-derived analytics tools. |
 | `role-pattern-specialist-analytics` | `roles.cedar` | Pattern specialist: may read the three shape tools (`case_timeline`, `flow_summary`, `structuring_scan`, group `analytics_patterns`). |
 | `memory-*` | `memory.cedar` | Memory layer rules (Phase 3, `docs/core-memory.md`). |
+| `taint-no-external`, `taint-no-trusted-write` | `taint.cedar` | Session taint (above). |
+| `role-case-lead-low-priority`, `duties-must-be-checked`, `duty-blocks-low-priority`, `triage-blocks-low-priority` | `low-priority.cedar` | The low-priority fail-safe (above). |
 | `memory-v2-*` | `memory-v2.cedar` | Memory v2 rules (entity graph, cross-case counts for the case lead only, episodes, reference corpus; `docs/memory-v2.md`, policy matrix there). |
 | (default deny) | `default-deny.cedar` | No policy, just a comment: Cedar denies anything no permit matches. Reported as `default-deny`. |
 
@@ -265,13 +367,12 @@ them checks that a signed hop passes and an unsigned one is rejected.
 
 ## Open items
 
-- **Case facts in the Cedar context are not plumbed yet.** The `reporting_obligations` result's
-  `duties_checked`, `open_duties` and `needs_human` (decision 1 of the 2026-12-29 wiring round:
-  only real open duties and judgement items count, `data_warnings` never do) are not read into
-  `context.case`, and there is no `recommend_low_priority` action. So the
-  `duty-blocks-low-priority` and `duties-must-be-checked` rules (docs/obligations-tool.md,
-  Integration step 3) are not written. Adding them needs schema fields on `Case`, the gateway
-  reading the obligations result (never an agent), and a new action.
+- **The Python glue is tested, not proved.** `taint_sources`, `read_case_facts` and
+  `case_facts_from_duty_check` are covered by `tests/test_gateway_context.py`. Lean and SymCC
+  take the context as given.
+- **The lead's own taint does not reach the recommendation.** The recommendation is asked
+  through the orchestrator's own gateway (a fresh session), and the low-priority rules do not
+  read taint. Pass `--session-taint lead_tainted` there if that should change.
 - **Aggregates are not filtered.** `account_summary`, `total_matching` and
   `total_counterparties` describe an in-case account's whole history, including activity with
   out-of-case accounts. That is the investigator's view of a customer's profile. Only records
@@ -292,3 +393,44 @@ them checks that a signed hop passes and an unsigned one is rejected.
   next step.
 - **The gateway forwards only tools.** Upstream resources and prompts are not proxied; the tool
   servers have none.
+
+## Integration (swarm 3, M; for the lead)
+
+1. **Write `case_facts.json` after the obligations step.** In `_CaseRun.check_obligations` (and
+   again in `failsafe` if the triage percentile becomes known later), from code output only:
+
+   ```python
+   from aml_triage.core import gateway as G
+   from aml_triage.core.audit import load_or_create_digest_key
+   key = load_or_create_digest_key(Path(key_dir) / G.CASE_FACTS_KEY_FILE)
+   facts = G.case_facts_from_duty_check(self.obligations, triage_percentile)  # reranker_percentile
+   G.write_case_facts(self.case_dir / G.CASE_FACTS_FILE, case_id=self.case.case_id, key=key,
+                      epoch=epoch, sources={"obligations_ref": obligations_ref}, **facts)
+   ```
+
+   `triage_percentile` must come from the triage tool's result (code), not the lead's text.
+   The workspace path rules (K, `core/workspace.py`) should list `case_facts.json` with writer
+   `orchestrator`, label trusted, so no agent can write it.
+2. **Route the lead's low-priority recommendation through the gateway.** In `recommend`, when
+   the lead says `low_priority_for_review` and the Python rules have not already escalated,
+   mint a hop like the duty check's (holder `case_lead:low-priority`, signed role `case_lead`,
+   tools `[recommend_low_priority]`, **not** read-only, short TTL) and launch
+   `python -m aml_triage.core.gateway --audit ... --agent-id case_lead:low-priority --case-id
+   <id> --case-accounts ... --token-file ... --case-facts <case_dir>/case_facts.json
+   --recommendation-tool` (plus `--key-dir`/`--case-facts-key-file` as for the other gateways).
+   Call `recommend_low_priority` with `{}`. Allowed: keep `low_priority_for_review`. Denied, or
+   the gateway did not start: `escalate_for_review` with source `policy:<rule ids>` (the denial
+   text names them). Count the call in `direct_calls` and link it with `_link_audit`, as the duty
+   check does. Python's `D.blocking` and `_top_triage` stay as the second line. Note that Python
+   treats a missing triage percentile as "not top", and the gateway treats it as 100.
+3. **Pass the case-facts flag to agent gateways too** (optional). Agents are never offered
+   `recommend_low_priority`, so this only matters if one ever is.
+4. **Session floor.** Launch an agent's gateway with `--session-taint <why>` when its task
+   input holds untrusted text (e.g. a delegation built from memo text, or every session when a
+   memo overlay is on, mirroring the memory server's session label).
+5. **News and screening agents.** After their first external result they are tainted and get no
+   second external call. Start one gateway per lookup, or decide to exempt the untrusted-zone
+   roles in `taint-no-external` (that would weaken `tainted_no_external` to "every role except
+   the untrusted zone").
+6. **Catalog.** `recommend_low_priority` is in `policy.ORCHESTRATOR_TOOLS`, not `TOOL_CATALOG`
+   or `ROLE_TOOLS`, so the agents' tool lists (`assistant/agents.py`) need no change.

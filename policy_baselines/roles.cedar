@@ -88,7 +88,5 @@ when { principal.role == "transaction_analyst" || principal.role == "verifier" }
 permit (principal, action == Action::"read", resource in ToolGroup::"analytics_patterns")
 when { principal.role == "pattern_specialist" };
 
-// Not yet here (later round): context facts from the reporting_obligations result
-// (duties_checked, open_duties, needs_human) and the duty-blocks-low-priority /
-// duties-must-be-checked rules for a recommend_low_priority action. The schema has no such
-// action or context fields yet; see docs/core-gateway.md, "Open items".
+// Case facts and recommend_low_priority: policies/low-priority.cedar. Session taint:
+// policies/taint.cedar.

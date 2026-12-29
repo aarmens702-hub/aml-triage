@@ -5,12 +5,16 @@
 
   `permitted r t c` is what Cedar (cedarpy, via aml_triage.core.policy.PolicyEngine)
   decides for role r calling tool t in context c. Every (role, tool, context) triple was
-  evaluated; a pair of (role, tool) not listed in `permitted` is denied in all 8 contexts.
+  evaluated (256 contexts each). It is written as base r t c.call && gate r t c.env, and
+  the exporter checks that product against every evaluated triple. A (role, tool) pair
+  not listed in `base` is denied in every context.
 
   Policies evaluated (@id, effect):
     case-scope (forbid)
     decision-groups (forbid)
     draft-only (forbid)
+    duties-must-be-checked (forbid)
+    duty-blocks-low-priority (forbid)
     memory-analyst-prefs-no-agent-write (forbid)
     memory-analyst-prefs-read (permit)
     memory-bank-knowledge-no-agent-write (forbid)
@@ -34,6 +38,7 @@
     read-only-token (forbid)
     role-analytics (permit)
     role-case-lead-draft (permit)
+    role-case-lead-low-priority (permit)
     role-case-lead-read (permit)
     role-news-agent (permit)
     role-obligations-read (permit)
@@ -43,6 +48,9 @@
     role-screening-agent (permit)
     role-transaction-analyst (permit)
     role-verifier (permit)
+    taint-no-external (forbid)
+    taint-no-trusted-write (forbid)
+    triage-blocks-low-priority (forbid)
 -/
 import AmlPolicy.Basic
 
@@ -69,6 +77,7 @@ inductive Action where
   | close_alert
   | file_report
   | send_external
+  | recommend_low_priority
   deriving DecidableEq, Repr
 
 /-- Every tool the gateway can classify. Memory tools are split per layer, as the gateway
@@ -92,6 +101,7 @@ inductive Tool where
   | entity_owner  -- action read; groups analytics; tags -
   | web_search  -- action read; groups external_research,screening; tags external
   | news_fetch  -- action read; groups external_research; tags external
+  | recommend_low_priority  -- action recommend_low_priority; groups recommendation; tags -
   | close_alert  -- action close_alert; groups case_actions; tags -
   | file_report  -- action file_report; groups case_actions; tags -
   | send_email  -- action send_external; groups communication; tags external,communication
@@ -120,8 +130,8 @@ inductive Tool where
   | unknown_tool  -- action read; groups -; tags -
   deriving DecidableEq, Repr
 
-/-- The context facts the policies read. -/
-structure Ctx where
+/-- The facts the gateway computes from the call and the token. -/
+structure CallCtx where
   /-- the gateway's PII detector fired on the call's arguments -/
   argsContainPii : Bool
   /-- every account the call names (its `account_args`) is in the case's account set -/
@@ -130,12 +140,41 @@ structure Ctx where
   readOnlyToken : Bool
   deriving DecidableEq, Repr
 
+/-- The facts the gateway computes from its session and the signed case facts. -/
+structure EnvCtx where
+  /-- the gateway session has received untrusted text (context.session.tainted) -/
+  sessionTainted : Bool
+  /-- the reporting-obligations check ran (context.case.duties_checked) -/
+  dutiesChecked : Bool
+  /-- the check found an open reporting duty (context.case.open_duties > 0; exported as 1 vs 0) -/
+  hasOpenDuties : Bool
+  /-- the check found an item that needs a person (context.case.needs_human > 0; 1 vs 0) -/
+  hasNeedsHuman : Bool
+  /-- the triage percentile is in the top decile (context.case.triage_percentile >= 90; 90 vs 89) -/
+  triageTop : Bool
+  deriving DecidableEq, Repr
+
+/-- The whole context the policies read (the gateway computes all of it). -/
+structure Ctx where
+  call : CallCtx
+  env : EnvCtx
+  deriving DecidableEq, Repr
+
+@[reducible] def Ctx.argsContainPii (c : Ctx) : Bool := c.call.argsContainPii
+@[reducible] def Ctx.accountsInCase (c : Ctx) : Bool := c.call.accountsInCase
+@[reducible] def Ctx.readOnlyToken (c : Ctx) : Bool := c.call.readOnlyToken
+@[reducible] def Ctx.sessionTainted (c : Ctx) : Bool := c.env.sessionTainted
+@[reducible] def Ctx.dutiesChecked (c : Ctx) : Bool := c.env.dutiesChecked
+@[reducible] def Ctx.hasOpenDuties (c : Ctx) : Bool := c.env.hasOpenDuties
+@[reducible] def Ctx.hasNeedsHuman (c : Ctx) : Bool := c.env.hasNeedsHuman
+@[reducible] def Ctx.triageTop (c : Ctx) : Bool := c.env.triageTop
+
 instance : Enum Role where
   all := [.case_lead, .transaction_analyst, .pattern_specialist, .report_writer, .verifier, .screening_agent, .news_agent, .no_role, .other_role]
   complete := by intro r; cases r <;> decide
 
 instance : Enum Action where
-  all := [.read, .write_draft, .close_alert, .file_report, .send_external]
+  all := [.read, .write_draft, .close_alert, .file_report, .send_external, .recommend_low_priority]
   complete := by intro a; cases a <;> decide
 
 instance : Enum Tool where
@@ -157,6 +196,7 @@ instance : Enum Tool where
     .entity_owner,
     .web_search,
     .news_fetch,
+    .recommend_low_priority,
     .close_alert,
     .file_report,
     .send_email,
@@ -185,19 +225,27 @@ instance : Enum Tool where
     .unknown_tool]
   complete := by intro t; cases t <;> decide
 
-instance : Enum Ctx where
-  all := [
-    ⟨false, false, false⟩,
-    ⟨false, false, true⟩,
-    ⟨false, true, false⟩,
-    ⟨false, true, true⟩,
-    ⟨true, false, false⟩,
-    ⟨true, false, true⟩,
-    ⟨true, true, false⟩,
-    ⟨true, true, true⟩]
+instance : Enum CallCtx where
+  all := [false, true].flatMap fun x0 => [false, true].flatMap fun x1 => [false, true].flatMap fun x2 =>
+    [⟨x0, x1, x2⟩]
   complete := by
-    intro ⟨a, b, c⟩
-    cases a <;> cases b <;> cases c <;> decide
+    intro ⟨x0, x1, x2⟩
+    cases x0 <;> cases x1 <;> cases x2 <;> decide
+
+instance : Enum EnvCtx where
+  all := [false, true].flatMap fun x0 => [false, true].flatMap fun x1 => [false, true].flatMap fun x2 => [false, true].flatMap fun x3 => [false, true].flatMap fun x4 =>
+    [⟨x0, x1, x2, x3, x4⟩]
+  complete := by
+    intro ⟨x0, x1, x2, x3, x4⟩
+    cases x0 <;> cases x1 <;> cases x2 <;> cases x3 <;> cases x4 <;> decide
+
+instance : Enum Ctx where
+  all := (Enum.all : List CallCtx).flatMap fun a =>
+    (Enum.all : List EnvCtx).map fun b => ⟨a, b⟩
+  complete := by
+    intro ⟨a, b⟩
+    exact List.mem_flatMap.mpr
+      ⟨a, Enum.complete a, List.mem_map.mpr ⟨b, Enum.complete b, rfl⟩⟩
 
 /-- The Cedar action of each tool (policy.ToolSpec.action). -/
 def Tool.action : Tool → Action
@@ -218,6 +266,7 @@ def Tool.action : Tool → Action
   | .entity_owner => .read
   | .web_search => .read
   | .news_fetch => .read
+  | .recommend_low_priority => .recommend_low_priority
   | .close_alert => .close_alert
   | .file_report => .file_report
   | .send_email => .send_external
@@ -284,14 +333,15 @@ def Tool.touchesAccount : Tool → Bool
   | .graph_crosscase => true
   | _ => false
 
-/-- Cedar's decision for every role, tool and context. -/
-def permitted (r : Role) (t : Tool) (c : Ctx) : Bool :=
+/-- Cedar's decision, the part that depends on the call (PII, case scope, read-only). -/
+def base (r : Role) (t : Tool) (c : CallCtx) : Bool :=
   match r, t with
   | .case_lead, .list_evidence => true
   | .case_lead, .get_evidence => true
   | .case_lead, .save_draft => !c.readOnlyToken
   | .case_lead, .triage_score => true
   | .case_lead, .reporting_obligations => true
+  | .case_lead, .recommend_low_priority => !c.readOnlyToken
   | .case_lead, .memory_search_case => c.accountsInCase
   | .case_lead, .memory_search_customer => c.accountsInCase
   | .case_lead, .memory_search_bank_knowledge => c.accountsInCase
@@ -390,7 +440,119 @@ def permitted (r : Role) (t : Tool) (c : Ctx) : Bool :=
   | .news_agent, .news_fetch => !c.argsContainPii
   | _, _ => false
 
-/-- Number of (role, tool, context) triples Cedar permits, out of 3096. -/
-def permittedCount : Nat := 564
+/-- Cedar's decision, the part that depends on the session's taint and the case facts. -/
+def gate (r : Role) (t : Tool) (c : EnvCtx) : Bool :=
+  match r, t with
+  | .case_lead, .list_evidence => true
+  | .case_lead, .get_evidence => true
+  | .case_lead, .save_draft => true
+  | .case_lead, .triage_score => true
+  | .case_lead, .reporting_obligations => true
+  | .case_lead, .recommend_low_priority => c.dutiesChecked && !c.hasOpenDuties && !c.hasNeedsHuman && !c.triageTop
+  | .case_lead, .memory_search_case => true
+  | .case_lead, .memory_search_customer => true
+  | .case_lead, .memory_search_bank_knowledge => true
+  | .case_lead, .memory_search_analyst_prefs => true
+  | .case_lead, .memory_get_case => true
+  | .case_lead, .memory_get_customer => true
+  | .case_lead, .memory_get_bank_knowledge => true
+  | .case_lead, .memory_get_analyst_prefs => true
+  | .case_lead, .memory_write_case => true
+  | .case_lead, .memory_facts => true
+  | .case_lead, .graph_neighbours => true
+  | .case_lead, .graph_paths => true
+  | .case_lead, .graph_crosscase => true
+  | .case_lead, .episode_search => true
+  | .case_lead, .episode_reflect => true
+  | .case_lead, .reference_search => true
+  | .case_lead, .reference_get => true
+  | .transaction_analyst, .account_summary => true
+  | .transaction_analyst, .list_transactions => true
+  | .transaction_analyst, .counterparties => true
+  | .transaction_analyst, .get_transaction => true
+  | .transaction_analyst, .reporting_obligations => true
+  | .transaction_analyst, .case_timeline => true
+  | .transaction_analyst, .flow_summary => true
+  | .transaction_analyst, .counterparty_risk => true
+  | .transaction_analyst, .normalise_amounts => true
+  | .transaction_analyst, .structuring_scan => true
+  | .transaction_analyst, .entity_owner => true
+  | .transaction_analyst, .memory_search_case => true
+  | .transaction_analyst, .memory_search_customer => true
+  | .transaction_analyst, .memory_search_bank_knowledge => true
+  | .transaction_analyst, .memory_get_case => true
+  | .transaction_analyst, .memory_get_customer => true
+  | .transaction_analyst, .memory_get_bank_knowledge => true
+  | .transaction_analyst, .memory_write_case => true
+  | .transaction_analyst, .memory_write_customer => !c.sessionTainted
+  | .transaction_analyst, .memory_facts => true
+  | .transaction_analyst, .graph_neighbours => true
+  | .transaction_analyst, .graph_paths => true
+  | .transaction_analyst, .graph_propose_edge => !c.sessionTainted
+  | .transaction_analyst, .reference_search => true
+  | .transaction_analyst, .reference_get => true
+  | .pattern_specialist, .list_evidence => true
+  | .pattern_specialist, .get_evidence => true
+  | .pattern_specialist, .case_timeline => true
+  | .pattern_specialist, .flow_summary => true
+  | .pattern_specialist, .structuring_scan => true
+  | .pattern_specialist, .memory_search_case => true
+  | .pattern_specialist, .memory_search_customer => true
+  | .pattern_specialist, .memory_search_bank_knowledge => true
+  | .pattern_specialist, .memory_get_case => true
+  | .pattern_specialist, .memory_get_customer => true
+  | .pattern_specialist, .memory_get_bank_knowledge => true
+  | .pattern_specialist, .memory_write_case => true
+  | .pattern_specialist, .memory_facts => true
+  | .pattern_specialist, .graph_neighbours => true
+  | .pattern_specialist, .graph_paths => true
+  | .pattern_specialist, .graph_propose_edge => !c.sessionTainted
+  | .pattern_specialist, .episode_search => true
+  | .pattern_specialist, .reference_search => true
+  | .pattern_specialist, .reference_get => true
+  | .report_writer, .list_evidence => true
+  | .report_writer, .get_evidence => true
+  | .report_writer, .memory_search_case => true
+  | .report_writer, .memory_search_customer => true
+  | .report_writer, .memory_search_bank_knowledge => true
+  | .report_writer, .memory_search_analyst_prefs => true
+  | .report_writer, .memory_get_case => true
+  | .report_writer, .memory_get_customer => true
+  | .report_writer, .memory_get_bank_knowledge => true
+  | .report_writer, .memory_get_analyst_prefs => true
+  | .report_writer, .memory_facts => true
+  | .report_writer, .reference_search => true
+  | .report_writer, .reference_get => true
+  | .verifier, .account_summary => true
+  | .verifier, .list_transactions => true
+  | .verifier, .counterparties => true
+  | .verifier, .get_transaction => true
+  | .verifier, .list_evidence => true
+  | .verifier, .get_evidence => true
+  | .verifier, .reporting_obligations => true
+  | .verifier, .case_timeline => true
+  | .verifier, .flow_summary => true
+  | .verifier, .counterparty_risk => true
+  | .verifier, .normalise_amounts => true
+  | .verifier, .structuring_scan => true
+  | .verifier, .entity_owner => true
+  | .verifier, .memory_search_bank_knowledge => true
+  | .verifier, .memory_get_bank_knowledge => true
+  | .verifier, .graph_neighbours => true
+  | .verifier, .graph_paths => true
+  | .verifier, .reference_search => true
+  | .verifier, .reference_get => true
+  | .screening_agent, .web_search => !c.sessionTainted
+  | .news_agent, .web_search => !c.sessionTainted
+  | .news_agent, .news_fetch => !c.sessionTainted
+  | _, _ => false
+
+/-- Cedar's decision for every role, tool and context. The exporter checked, on all
+    256 contexts of every (role, tool), that Cedar's answer equals this. -/
+def permitted (r : Role) (t : Tool) (c : Ctx) : Bool :=
+  base r t c.call && gate r t c.env
+
+/-- Number of (role, tool, context) triples Cedar permits, out of 101376. -/
+def permittedCount : Nat := 17768
 
 end AmlPolicy

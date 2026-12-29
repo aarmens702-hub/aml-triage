@@ -5,6 +5,7 @@ the Lean theorems can't drift from the policies. `lake build` (which checks ever
 when the Lean toolchain is installed and is skipped otherwise."""
 
 import importlib.util
+import itertools
 import os
 import shutil
 import subprocess
@@ -65,30 +66,46 @@ def test_space_covers_every_role_and_tool():
     assert len(names) == len(export.tools())  # Lean constructor names are unique
 
 
+CALLS = list(itertools.product((False, True), repeat=3))
+
+
 @pytest.mark.parametrize(
     "row",
     [
         [True] * 8,
-        [not c[2] for c in export.contexts()],  # !readOnly
-        [c[1] and not c[2] for c in export.contexts()],  # inCase && !readOnly
-        [c[0] != c[1] for c in export.contexts()],  # not a cube: explicit disjunction
+        [False] * 8,
+        [not c[2] for c in CALLS],  # !readOnly
+        [c[1] and not c[2] for c in CALLS],  # inCase && !readOnly
+        [c[0] != c[1] for c in CALLS],  # not a cube: explicit disjunction
     ],
 )
 def test_formula_is_exact(row):
-    """The Lean expression emitted for a row evaluates to that row in all 8 contexts. (A row
-    with no true context is never emitted: the `| _, _ => false` fallthrough covers it.)"""
-    f = export.formula(row)
-    for ctx, expected in zip(export.contexts(), row, strict=True):
-        env = dict(zip(export.CTX_FIELDS, ctx, strict=True))
+    """The Lean expression emitted for a row evaluates to that row in every context."""
+    f = export.formula(row, export.CALL_FIELDS)
+    for ctx, expected in zip(CALLS, row, strict=True):
+        env = dict(zip(export.CALL_FIELDS, ctx, strict=True))
         py = f.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
-        py = py.replace("c.", "").replace("true", "True")
+        py = py.replace("c.", "").replace("true", "True").replace("false", "False")
         assert eval(py, {}, env) is expected, (f, ctx)
+
+
+def test_every_row_factors_into_call_and_env(table):
+    """permitted = base(call) && gate(env) holds on all 256 contexts of every row (factor raises
+    otherwise), and a row that does not factor is refused."""
+    for row in table.values():
+        base, gate = export.factor(row)
+        assert len(base) == 8 and len(gate) == 32
+    ctxs = export.contexts()
+    # permitted when (PII) or (tainted), not a product of a call part and an env part
+    bad = [c[0] or c[3] for c in ctxs]
+    with pytest.raises(ValueError, match="factor"):
+        export.factor(bad)
 
 
 def test_table_agrees_with_role_tools(table):
     """Sanity link to the Python side: in the ordinary context (no PII, accounts in case,
     writable token) each role's catalog tools are exactly policy.ROLE_TOOLS."""
-    benign = export.contexts().index((False, True, False))
+    benign = export.contexts().index((False, True, False, False, True, False, False, False))
     for lrole, crole in export.roles():
         allowed = {
             lean

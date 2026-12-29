@@ -28,23 +28,34 @@ The exporter asks Cedar about every combination of:
   `notify_customer`). Then `memory_search`, `memory_get` and `memory_write`, once per memory layer
   (12 tools, since the gateway resolves a memory call to one layer), and the 9 memory v2 tools
   (`core.memory.MEMORY_V2_TOOLS`, one fixed group each). Last, `unknown_tool`, a tool in no list.
-- **8 contexts.** `argsContainPii` true or false, `accountsInCase` true or false (every account
-  the call names is in the case's account set, or one is not), and `readOnlyToken` true or false.
+- **256 contexts.** Three call facts (`CallCtx`): `argsContainPii`, `accountsInCase` (every
+  account the call names is in the case's account set) and `readOnlyToken`. Five session and
+  case facts (`EnvCtx`, swarm 3): `sessionTainted`, `dutiesChecked`, `hasOpenDuties`
+  (`open_duties` 1 vs 0), `hasNeedsHuman` (`needs_human` 1 vs 0) and `triageTop`
+  (`triage_percentile` 90 vs 89, each side of the `>= 90` threshold).
+- **44 tools** now: the 43 above plus `recommend_low_priority` (`policy.ORCHESTRATOR_TOOLS`).
 
-That is 3,096 Cedar requests. Cedar permits 564 of them (`permittedCount`). The accounts a call
+That is 101,376 Cedar requests (about 14 s to export). The exporter writes the table as
+`permitted r t c = base r t c.call && gate r t c.env` and checks that product against every
+evaluated request (`factor`; it refuses to write a table that does not factor). Each property
+is proved as a lemma on `base` (8 contexts) or `gate` (32 contexts) by `decide +kernel`, then
+lifted to `permitted` in a line or two. Deciding over all 256 contexts directly took over 10
+minutes for one theorem; the factored build takes about 16 s. The accounts a call
 names come from the tool's `account_args`, as in the gateway. A tool without account arguments
 sends `accounts = []`, so `accountsInCase` has no effect on it.
 
 ## What is proved
 
-Every theorem in `Theorems.lean` covers all 3,096 cases and is closed by `decide`, which makes
-Lean evaluate the statement on each case. No proof uses `sorry` or `native_decide`. The only
-axioms used are `propext` and `Quot.sound` (checked with `#print axioms`).
+Every theorem in `Theorems.lean` covers all 101,376 cases. The `base`/`gate` lemmas are closed
+by `decide +kernel` (the kernel evaluates each case). No proof uses `sorry` or `native_decide`.
+`#print axioms` shows only `propext` for the theorems checked (`permitted_iff`,
+`least_privilege`, `tainted_no_external`, `low_priority_requires_clear_case`,
+`Token.chain_tainted`, `permittedCount_eq`).
 
 | Theorem | Statement |
 | - | - |
 | `draft_only` | No role is ever permitted `close_alert`, `file_report`, `send_email` or `notify_customer`, in any context. |
-| `draft_only_actions` | Every permitted tool's action is `read` or `write_draft`. |
+| `draft_only_actions` | Every permitted tool's action is `read`, `write_draft` or `recommend_low_priority` (which still sends the case to a person). |
 | `no_pii_to_external` | For every role and every external tool, `argsContainPii = true` means not permitted. |
 | `no_tipping_off` | No role is permitted a tool tagged both external and communication. |
 | `no_communication` | Stronger: no communication tool at all is ever permitted. |
@@ -53,7 +64,7 @@ axioms used are `propext` and `Quot.sound` (checked with `#print axioms`).
 | `least_privilege` | For each role, the tools permitted in at least one context are exactly `intended r`. The table is written out explicitly in `Theorems.lean`. |
 | `intended_usable` | In the ordinary context (no PII, accounts in case, writable token), each role is permitted exactly `intended r`. So the table is tight in both directions. |
 | `default_deny` | `no_role` and `other_role` get nothing, and `unknown_tool` is denied to every role. |
-| `permitted_iff` | Full characterization: `permitted r t c` equals `t ∈ intended r`, combined with no PII to external tools, case scope, and read-only tokens. |
+| `permitted_iff` | Full characterization: `permitted r t c` equals `t ∈ intended r`, combined with no PII to external tools, case scope, read-only tokens, the two taint rules, and clear case facts for `recommend_low_priority`. |
 | `sod_single_drafter` | Only `case_lead` can `save_draft`. |
 | `sod_drafter_not_transaction_reader` | A role that can `save_draft` can read none of the four transaction tools, in any context. |
 | `sod_no_role_drafts_and_verifies` | No role can both save the draft and read raw transactions (the verifier's checking capability). |
@@ -65,13 +76,21 @@ axioms used are `propext` and `Quot.sound` (checked with `#print axioms`).
 | `pattern_specialist_shape_analytics_only` | Of the analytics tools, the pattern specialist can use only `case_timeline`, `flow_summary` and `structuring_scan`. |
 | `crosscase_case_lead_only` | Only the case lead can read `graph_crosscase` (decision 2, 2026-12-29). |
 | `sod_verifier_no_episodes` | The verifier cannot read or write episodes, read cross-case counts, or propose graph edges. |
-| `permittedCount_eq` | The generated count matches the table. |
+| `tainted_no_external` | A tainted session is never permitted an external tool, for any role. |
+| `tainted_no_trusted_memory_write` | A tainted session never writes customer facts, graph edges, bank knowledge or analyst preferences. |
+| `taint_only_blocks_external_and_trusted_writes` | Taint changes no other decision. |
+| `low_priority_requires_clear_case` | A permitted `recommend_low_priority` means role `case_lead`, duties checked, no open duty, nothing that needs a person, triage below 90. |
+| `unchecked_blocks_low_priority`, `duty_blocks_low_priority`, `triage_blocks_low_priority` | Each blocking fact on its own. |
+| `low_priority_usable` | A writable case lead on a clear case is permitted (the rule is not vacuous). |
+| `case_facts_only_gate_low_priority` | The case facts change no decision except `recommend_low_priority`. |
+| `Token.chain_tainted`, `Token.chain_low_priority` | The taint and low-priority properties for any delegation chain and any role named. |
+| `permittedCount_eq` | The generated count matches the table (sum of base count × gate count). |
 
 The intended role table (`intended`, tools usable in some context):
 
 | Role | Tools |
 | - | - |
-| `case_lead` | `triage_score`, `list_evidence`, `get_evidence`, `save_draft`, `reporting_obligations`; memory search and get on all 4 layers; `memory_write_case`; v2: `memory_facts`, graph reads, `graph_crosscase`, `episode_search`, `episode_reflect`, reference |
+| `case_lead` | `triage_score`, `list_evidence`, `get_evidence`, `save_draft`, `reporting_obligations`, `recommend_low_priority`; memory search and get on all 4 layers; `memory_write_case`; v2: `memory_facts`, graph reads, `graph_crosscase`, `episode_search`, `episode_reflect`, reference |
 | `transaction_analyst` | the 4 transaction tools, the 6 analytics tools, `reporting_obligations`; memory search and get on case, customer, bank knowledge; `memory_write_case`, `memory_write_customer`; v2: `memory_facts`, graph reads, `graph_propose_edge`, reference |
 | `pattern_specialist` | `list_evidence`, `get_evidence`, the 3 shape analytics tools; memory search and get on case, customer, bank knowledge; `memory_write_case`; v2: `memory_facts`, graph reads, `graph_propose_edge`, `episode_search`, reference |
 | `report_writer` | `list_evidence`, `get_evidence`; memory search and get on all 4 layers; v2: `memory_facts`, reference |
@@ -119,6 +138,11 @@ The proofs cover the policy decision table and an abstract token model. They do 
 - **The Python gateway.** The proofs do not show that `gateway.py` calls Cedar on every call, or
   builds the context as modelled. Token stripping, result filtering, audit, and `tools/list`
   hiding are also outside the proofs. Those are tested in `tests/test_gateway.py`, not proved.
+- **The taint scanner and the case-facts file.** `sessionTainted` and the four facts are taken
+  as given. That the gateway taints on every memo, external, untrusted-memory or untrusted-file
+  result, and that `case_facts.json` reflects the duty check and is refused when tampered, is
+  tested (`tests/test_gateway_context.py`), not proved. The link theorem to `AmlRules`
+  (obligations ≠ [] ⇒ `open_duties > 0`) from the component-upgrade plan is not written.
 - **The PII detector.** `argsContainPii` is taken as given. The proofs say what happens when the
   detector fires, not that it fires on every customer identifier (it is regex-based, see
   `docs/core-gateway.md`).

@@ -10,8 +10,14 @@ Entities built per request:
 - ``Agent::"<agent_id>"`` with ``role`` (the token's signed role, ``""`` if none), ``case_id``,
   ``chain`` (agent ids) and ``read_only``;
 - ``Tool::"<name>"`` with ``tags``, a child of one ``ToolGroup`` per group in its spec;
-- ``Case::"<case_id>"`` with ``accounts`` (the case's account set);
+- ``Case::"<case_id>"`` with ``accounts`` (the case's account set) and the four case facts
+  (``duties_checked``, ``open_duties``, ``needs_human``, ``triage_percentile``; ``CaseFacts``);
 - ``Account::"<bank>:<account>"`` for every case account and every account the call names.
+
+The request context also carries ``session`` (``{tainted, sources}``), the gateway session's taint.
+Both the case facts and the session are computed by the gateway (core/gateway.py), never by an
+agent. When a caller passes neither, the session is untainted and the facts are "not checked"
+(``CaseFacts.unchecked()``), which blocks ``recommend_low_priority``.
 
 Cedar is default-deny and forbid beats permit. Two safety rules sit on top:
 
@@ -34,7 +40,21 @@ POLICY_DIR = Path(__file__).resolve().parents[3] / "policies"
 SCHEMA_FILE = "schema.cedarschema"
 DEFAULT_DENY = "default-deny"
 EVALUATION_ERROR = "evaluation-error"
-ACTIONS = ("read", "write_draft", "close_alert", "file_report", "send_external")
+ACTIONS = (
+    "read",
+    "write_draft",
+    "close_alert",
+    "file_report",
+    "send_external",
+    "recommend_low_priority",
+)
+LOW_PRIORITY_ACTION = "recommend_low_priority"
+# Triage percentile at or above which a case cannot be low priority (policies/low-priority.cedar,
+# the same value as assistant.agents.FAILSAFE_TRIAGE_PERCENTILE).
+LOW_PRIORITY_TRIAGE_BLOCK = 90
+# Used for an unknown triage percentile: unknown is treated as top of the queue (fail closed).
+UNKNOWN_TRIAGE_PERCENTILE = 100
+CEDAR_LONG_MAX = 2**63 - 1
 
 
 class PrincipalLike(Protocol):
@@ -116,6 +136,12 @@ GUARDED_TOOLS: dict[str, ToolSpec] = {
     "send_email": ToolSpec("send_external", ("communication",), ("external", "communication")),
     "notify_customer": ToolSpec("send_external", ("communication",), ("external", "communication")),
 }
+# Tools the orchestrator calls through a gateway on an agent's behalf (no agent is offered them).
+# recommend_low_priority is served by the gateway itself (``gateway.recommendation_server``) and
+# decided by policies/low-priority.cedar with principal = the case lead.
+ORCHESTRATOR_TOOLS: dict[str, ToolSpec] = {
+    "recommend_low_priority": ToolSpec(LOW_PRIORITY_ACTION, ("recommendation",)),
+}
 UNKNOWN_TOOL = ToolSpec("read", ())
 
 # role -> the catalog tools roles.cedar lets it use (documentation and tests; Cedar is the
@@ -151,7 +177,7 @@ ROLES = frozenset(ROLE_TOOLS)
 
 def tool_spec(name: str, catalog: Mapping[str, ToolSpec] | None = None) -> ToolSpec:
     spec = (TOOL_CATALOG if catalog is None else catalog).get(name)
-    return spec or GUARDED_TOOLS.get(name, UNKNOWN_TOOL)
+    return spec or ORCHESTRATOR_TOOLS.get(name) or GUARDED_TOOLS.get(name, UNKNOWN_TOOL)
 
 
 def principal_role(principal: Any) -> str:
@@ -171,6 +197,67 @@ def _chain_ids(chain: Iterable[Any] | None) -> list[str]:
             hop = getattr(hop, "agent_id", hop)
         out.append(str(hop))
     return out
+
+
+@dataclass(frozen=True)
+class CaseFacts:
+    """The case facts in the Cedar context (``Case`` entity attributes). Built by the gateway
+    from ``<case_dir>/case_facts.json`` (``gateway.read_case_facts``); ``unchecked()`` when the
+    file is missing, tampered or for another case."""
+
+    duties_checked: bool = False
+    open_duties: int = 0
+    needs_human: int = 0
+    triage_percentile: int = UNKNOWN_TRIAGE_PERCENTILE
+
+    @classmethod
+    def unchecked(cls) -> CaseFacts:
+        return cls()
+
+    def attrs(self) -> dict[str, Any]:
+        return {
+            "duties_checked": bool(self.duties_checked),
+            "open_duties": int(self.open_duties),
+            "needs_human": int(self.needs_human),
+            "triage_percentile": int(self.triage_percentile),
+        }
+
+
+@dataclass(frozen=True)
+class Session:
+    """The gateway session's taint (``context.session``)."""
+
+    tainted: bool = False
+    sources: tuple[str, ...] = ()
+
+    def record(self) -> dict[str, Any]:
+        return {"tainted": bool(self.tainted), "sources": sorted({str(s) for s in self.sources})}
+
+
+def _facts_of(value: Any) -> CaseFacts:
+    if isinstance(value, CaseFacts):
+        return value
+    if isinstance(value, Mapping):
+        return CaseFacts(
+            duties_checked=value.get("duties_checked") is True,
+            open_duties=int(value.get("open_duties") or 0),
+            needs_human=int(value.get("needs_human") or 0),
+            triage_percentile=int(
+                UNKNOWN_TRIAGE_PERCENTILE
+                if value.get("triage_percentile") is None
+                else value["triage_percentile"]
+            ),
+        )
+    return CaseFacts.unchecked()
+
+
+def _session_of(value: Any) -> Session:
+    if isinstance(value, Session):
+        return value
+    if isinstance(value, Mapping):
+        sources = tuple(str(s) for s in value.get("sources") or ())
+        return Session(bool(value.get("tainted")) or bool(sources), sources)
+    return Session()
 
 
 @dataclass(frozen=True)
@@ -256,7 +343,9 @@ class PolicyEngine:
 
         ``action``: a Cedar action id (a ``ToolSpec.action``). ``resource``: ``{"id": tool name,
         "groups": [...], "tags": [...]}`` (``ToolSpec.resource``). ``context``:
-        ``{"case_accounts": [...], "accounts": [...], "args_contain_pii": bool}``.
+        ``{"case_accounts": [...], "accounts": [...], "args_contain_pii": bool,
+        "session": Session | {"tainted", "sources"}, "case_facts": CaseFacts | {...}}``. A
+        missing ``session`` is untainted; missing ``case_facts`` are ``CaseFacts.unchecked()``.
         """
         if action not in ACTIONS:
             return Decision(False, [DEFAULT_DENY], [f"unknown action {action!r}"])
@@ -265,6 +354,15 @@ class PolicyEngine:
         accounts = sorted({str(a) for a in context.get("accounts") or ()})
         groups = [str(g) for g in resource.get("groups") or ()]
         tool = str(resource["id"])
+        try:
+            facts = _facts_of(context.get("case_facts"))
+            session = _session_of(context.get("session"))
+        except (TypeError, ValueError) as exc:
+            return Decision(False, [EVALUATION_ERROR], [f"bad context: {exc}"])
+        if not all(0 <= v <= CEDAR_LONG_MAX for v in (facts.open_duties, facts.needs_human)) or (
+            not 0 <= facts.triage_percentile <= CEDAR_LONG_MAX
+        ):
+            return Decision(False, [EVALUATION_ERROR], ["case facts out of range"])
 
         entities: list[dict[str, Any]] = [
             {
@@ -284,7 +382,10 @@ class PolicyEngine:
             },
             {
                 "uid": _uid("Case", case_id),
-                "attrs": {"accounts": [_ref("Account", a) for a in case_accounts]},
+                "attrs": {
+                    "accounts": [_ref("Account", a) for a in case_accounts],
+                    **facts.attrs(),
+                },
                 "parents": [],
             },
         ]
@@ -301,6 +402,7 @@ class PolicyEngine:
                 "case": _ref("Case", case_id),
                 "accounts": [_ref("Account", a) for a in accounts],
                 "args_contain_pii": bool(context.get("args_contain_pii")),
+                "session": session.record(),
             },
         }
         try:
