@@ -1,0 +1,12 @@
+{
+  "id": "ca-federal-2022-2023",
+  "status": "ILLUSTRATIVE ONLY. Federal holidays (observed dates) for 2022 and 2023, used to count working / business days for the LVCTR and EFTR deadlines on the synthetic HI-Small data (2022-09-01 to 2022-09-18). Provincial holidays differ and are not modelled. Check against the Canada Labour Code and your own policy before any real use.",
+  "weekend": ["Saturday", "Sunday"],
+  "working_and_business_days": "Monday to Friday, excluding the holidays below. FINTRAC's pages say 'working days' (LVCTR) and 'business days' (EFTR); this demo treats them the same and says so.",
+  "holidays": [
+    "2022-01-03", "2022-04-15", "2022-05-23", "2022-07-01", "2022-09-05",
+    "2022-09-19", "2022-09-30", "2022-10-10", "2022-11-11", "2022-12-26", "2022-12-27",
+    "2023-01-02", "2023-04-07", "2023-05-22", "2023-07-03", "2023-09-04",
+    "2023-10-02", "2023-10-09", "2023-11-13", "2023-12-25", "2023-12-26"
+  ]
+}

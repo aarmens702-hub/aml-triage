@@ -1,0 +1,25 @@
+{
+  "id": "hi-small-implied-2022-09",
+  "status": "ILLUSTRATIVE ONLY. These rates are implied by the synthetic IBM AML HI-Small data, not taken from the Bank of Canada or any market source. They exist so the FINTRAC reporting rules can be demonstrated on synthetic transactions. Never use them for real reporting.",
+  "base": "US Dollar",
+  "target": "Canadian Dollar",
+  "method": "HI-Small generates every cross-currency transfer with one fixed rate per currency. units_per_usd is sum(amount_received) / sum(amount_paid) over US Dollar -> X transfers with amount_paid > 100,000 (Bitcoin: all US Dollar -> Bitcoin transfers), rounded to the shown digits. Measured 2026-12-28 on data/processed/agent_tx.parquet (2022-09-01 to 2022-09-18). CAD amount = amount / units_per_usd[currency] * units_per_usd['Canadian Dollar'].",
+  "rounding": "CAD cents, ROUND_HALF_UP, computed in decimal arithmetic (no binary floating point).",
+  "units_per_usd": {
+    "US Dollar": "1",
+    "Canadian Dollar": "1.3193",
+    "Australian Dollar": "1.4128",
+    "Brazil Real": "5.6465",
+    "Euro": "0.8534",
+    "Mexican Peso": "21.1431",
+    "Ruble": "77.804",
+    "Rupee": "73.444",
+    "Saudi Riyal": "3.7511",
+    "Shekel": "3.377",
+    "Swiss Franc": "0.915",
+    "UK Pound": "0.7742",
+    "Yen": "105.4",
+    "Yuan": "6.6976",
+    "Bitcoin": "0.00008416"
+  }
+}
