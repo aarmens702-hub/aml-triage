@@ -109,6 +109,14 @@ gains `n_claims` and `n_claims_failed`. Legacy reports are unchanged.
 
 ## Integration (for the lead; no workflow/* or service/* edits were made)
 
+Status 2026-12-29 (W4b): items 1, 2, 3 and 5 are applied. The graph validates drafts against
+`ClaimsDraft` in claims mode (the pinned test now asserts `draft_schema_ok is True`); the `triage`
+node does the orchestrator's read in claims mode; `--claims-first` / `--typology-samples` are in
+`scripts/investigate.py` and `scripts/serve.py`; `scripts/export_case.py` exports
+`report.claims[]` (id, kind, status, verdict, code taint, opinion / model-output flag, tx ids,
+issue kinds; no claim text) and `checks[].claims` to the case bundle (`ui/src/bundle.ts` types
+them; the claims view itself is UI phase 2).
+
 1. `workflow/graph.py`, `draft` and `revise` nodes (lines ~706 and ~777):
    `"draft_schema_ok": _valid(H.WriterDraft, d)` -> `_valid(H.ClaimsDraft if
    cr.cfg.claims_first else H.WriterDraft, d)`. Everything else in the graph already works in

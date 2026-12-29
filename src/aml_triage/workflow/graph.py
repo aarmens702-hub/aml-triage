@@ -3,11 +3,21 @@
     open_case -> triage -> investigate -> [obligations] -> draft -> check -> verify -+-> revise ...
                                ^                                                    |
                                +------------------- writer result ------------------+
-    investigate (lead finished) -> [obligations] -> failsafe -> recommend -> [human_review]
-                                                                              -> finalize
+    investigate (lead finished) -> [obligations] -> vendor_screen -> failsafe -> recommend
+                                                              -> [human_review] -> finalize
 
 ``obligations`` is the mandatory duty check (``_CaseRun.check_obligations``): it runs once per
-epoch, the first time the lead asks for a draft, or right after the lead if it never does.
+epoch, the first time the lead asks for a draft, or right after the lead if it never does. It
+also writes the signed ``case_facts.json`` the gateway's low-priority rules read.
+``vendor_screen`` screens the alert's parties with the outside vendor over A2A (orchestrator-run,
+one fresh gateway session per party; not configured or unreachable = a data warning, never a
+block). ``recommend`` routes a surviving low-priority recommendation through the gateway
+(``recommend_low_priority``, holder ``case_lead:low-priority``); a denial escalates.
+
+Every finished node attempt is a git commit of the case workspace (``core.workspace.commit_step``,
+docs/workspace.md), followed by a ``workspace_commit`` audit event; a git failure is logged and
+never fails the case. Every agent hop is revoked in the case's ``revoked.jsonl`` when its run
+ends, and the run's ephemeral keys and root token end after ``recommend``.
 
 Behaviour is the legacy orchestrator's (``Orchestrator.investigate``), step for step: the same
 agent runs in the same order with the same prompts, tokens, caps and report. The case lead is
@@ -54,6 +64,8 @@ from aml_triage.assistant import agents as A
 from aml_triage.assistant import handoffs as H
 from aml_triage.assistant.orchestrator import (
     DUTY_CHECK_AGENT,
+    LOW_PRIORITY_AGENT,
+    VENDOR_AGENT,
     CaseResult,
     Hop,
     Orchestrator,
@@ -81,6 +93,7 @@ NODES = (
     "check",
     "verify",
     "revise",
+    "vendor_screen",
     "failsafe",
     "recommend",
     "human_review",
@@ -123,12 +136,16 @@ class CaseState(TypedDict, total=False):
     open_duties: int
     needs_human_count: int
     n_data_warnings: int
+    vendor_ref: dict[str, str]
+    vendor_epoch: int
+    vendor_status: str
     failsafe_ref: dict[str, str]
     n_open_issues: int
     draft_saved: bool
     triage_percentile: float | None
     recommendation: str
     recommendation_source: str
+    low_priority_ref: dict[str, str]
     review: dict[str, Any] | None
     report_ref: dict[str, str]
 
@@ -195,6 +212,7 @@ def snapshot(cr: _CaseRun, lead: AgentRunResult) -> dict[str, Any]:
         "final_draft": cr.final_draft,
         "obligations": cr.obligations,
         "direct_calls": dict(cr.direct_calls),
+        "taint": cr.taint,
     }
 
 
@@ -209,6 +227,7 @@ def restore(cr: _CaseRun, snap: Mapping[str, Any]) -> AgentRunResult:
     cr.final_draft = snap["final_draft"]
     cr.obligations = snap.get("obligations")
     cr.direct_calls = Counter(snap.get("direct_calls") or {})
+    cr.taint = [dict(t) for t in snap.get("taint") or []]
     return _run_from(snap["lead"])
 
 
@@ -216,10 +235,36 @@ def apply_obligations(cr: _CaseRun, data: Mapping[str, Any]) -> None:
     """Put a stored duty check back on the case run (after ``restore``): the check, its hop and
     its gateway call count. Idempotent: a hop that is already there is not added twice."""
     cr.obligations = data.get("check")
-    hop = data.get("hop")
-    if hop and not any((h.seq, h.agent_id) == (hop["seq"], hop["agent_id"]) for h in cr.hops):
-        cr.hops.append(Hop(**hop))
-    cr.direct_calls[DUTY_CHECK_AGENT] = int(data.get("calls") or 0)
+    cr.case_facts = data.get("case_facts", cr.case_facts)
+    _apply_hops(cr, [data.get("hop")], DUTY_CHECK_AGENT, data.get("calls"))
+
+
+def _apply_hops(cr: _CaseRun, hops: list[Any], agent_id: str, calls: Any) -> None:
+    for hop in hops:
+        if hop and not any((h.seq, h.agent_id) == (hop["seq"], hop["agent_id"]) for h in cr.hops):
+            cr.hops.append(Hop(**hop))
+    if int(calls or 0):
+        cr.direct_calls[agent_id] = int(calls or 0)
+    else:
+        cr.direct_calls.pop(agent_id, None)
+
+
+def _direct_hops(cr: _CaseRun, agent_id: str, after: int) -> list[dict[str, Any]]:
+    """The hops of ``agent_id`` added after the first ``after`` hops (one node's direct calls)."""
+    return [h.to_dict() for h in cr.hops[after:] if h.agent_id == agent_id]
+
+
+def apply_vendor(cr: _CaseRun, data: Mapping[str, Any]) -> None:
+    """Put a stored vendor screening back (after ``restore``): result, hops, call count."""
+    cr.vendor = data.get("result")
+    _apply_hops(cr, list(data.get("hops") or []), VENDOR_AGENT, data.get("calls"))
+
+
+def apply_low_priority(cr: _CaseRun, data: Mapping[str, Any]) -> None:
+    """Put a stored low-priority gate back (after ``restore``): outcome, facts, hop, calls."""
+    cr.low_priority = data.get("gate")
+    cr.case_facts = data.get("case_facts", cr.case_facts)
+    _apply_hops(cr, list(data.get("hops") or []), LOW_PRIORITY_AGENT, data.get("calls"))
 
 
 # ---- the engine ---------------------------------------------------------------------------------
@@ -337,8 +382,42 @@ class GraphEngine:
         cur = self._open_step.get(case_id)
         if cur is not None and (node is None or cur["step"] == node):
             self._open_step.pop(case_id)
+            commit = self._commit(case_id, cur) if status in ("ok", "interrupted") else None
             self.emit("step_finished", step=cur["step"], visit=cur["visit"],
-                      attempt=cur["attempt"], status=status)  # fmt: skip
+                      attempt=cur["attempt"], status=status,
+                      **({"commit": commit} if commit else {}))  # fmt: skip
+
+    def _commit(self, case_id: str, cur: Mapping[str, Any]) -> str | None:
+        """Commit the case workspace after one finished node attempt (docs/workspace.md), then
+        audit it (the audit line lands in the next step's commit). A failed attempt is not
+        committed on its own: its files land in the retry's commit. A git failure is audited
+        and never fails the case."""
+        cr = self._runs.get(case_id)
+        if cr is None or not cr.cfg.workspace or not cr.workspace.get("ready"):
+            return None
+        from aml_triage.core import workspace
+
+        rec: dict[str, Any] = {
+            "type": "workspace_commit",
+            "case_id": case_id,
+            "node": cur["step"],
+            "visit": cur["visit"],
+            "attempt": cur["attempt"],
+            "checkpoint_id": cur.get("checkpoint_id"),
+        }
+        try:
+            commit: str | None = workspace.commit_step(
+                cr.case_dir, cur["step"], cur["attempt"], cur.get("checkpoint_id"),
+                visit=cur["visit"],
+            )  # fmt: skip
+        except Exception as exc:
+            commit = None
+            rec["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        try:
+            audit_mod.AuditLog(cr.audit_path).append({**rec, "commit": commit})
+        except OSError:
+            pass
+        return commit
 
     # -- driving ---------------------------------------------------------------------------------
 
@@ -390,6 +469,7 @@ class GraphEngine:
                 snap = await graph.aget_state(config)
         finally:
             await self._drop_live(case_id)
+            cr.end_run()  # usually already ended by recommend; idempotent
             tracing.shutdown_tracing()
         if snap.next:
             pending = [i.value for t in snap.tasks for i in (t.interrupts or ())]
@@ -484,7 +564,12 @@ class GraphEngine:
                 **extra,
             }
         )
-        self._open_step[cr.case.case_id] = {"step": node, "visit": visit, "attempt": prior + 1}
+        self._open_step[cr.case.case_id] = {
+            "step": node,
+            "visit": visit,
+            "attempt": prior + 1,
+            "checkpoint_id": getattr(info, "checkpoint_id", None),
+        }
         self.emit("step_started", step=node, visit=visit, attempt=prior + 1, epoch=epoch)
         if self.fault is not None:
             self.fault(node)
@@ -504,8 +589,13 @@ class GraphEngine:
     def finished_lead(self, state: Mapping[str, Any]) -> AgentRunResult:
         cr = self.cr(state)
         lead = restore(cr, self.read(state, state["investigate_ref"], "investigate"))
-        if state.get("obligations_ref") and state.get("obligations_epoch") == state.get("epoch"):
+        epoch = state.get("epoch")
+        if state.get("obligations_ref") and state.get("obligations_epoch") == epoch:
             apply_obligations(cr, self.read(state, state["obligations_ref"], "obligations"))
+        if state.get("vendor_ref") and state.get("vendor_epoch") == epoch:
+            apply_vendor(cr, self.read(state, state["vendor_ref"], "vendor_screening"))
+        if state.get("low_priority_ref"):
+            apply_low_priority(cr, self.read(state, state["low_priority_ref"], "low_priority"))
         return lead
 
     # -- the lead session ------------------------------------------------------------------------
@@ -516,7 +606,10 @@ class GraphEngine:
         cr.runs, cr.hops, cr.delegations, cr.checks, cr.verifications = [], [], [], [], []
         cr.outputs, cr.final_draft, cr._abort, cr._linked_seqs = {}, None, None, set()
         cr.obligations, cr.direct_calls, cr._ledger_pos = None, Counter(), {}
+        cr.case_facts, cr.low_priority, cr.vendor = None, None, None
+        cr.taint, cr._memo_cited = [], False
         cr._lead_ctx = None
+        cr.epoch = epoch
         cr._audit_start = cr._audit_head_seq()
         cr._tok_dir = Path(tempfile.mkdtemp(prefix="aml-tokens-"))
         os.chmod(cr._tok_dir, 0o700)
@@ -596,10 +689,15 @@ def build_graph(engine: GraphEngine) -> Any:
         return {"visits": visits, "case_ref": ref}
 
     async def triage(state: CaseState, runtime: Any) -> dict:
-        # Behaviour-preserving: the lead reads triage_score itself inside investigate (its
-        # tool result feeds the fail-safe). A gateway call here would add a hop and an audit
-        # record to the report, so it waits for the next half of step 2.
+        # Legacy drafts: the lead reads triage_score itself inside investigate (its tool result
+        # feeds the fail-safe). Claims-first: the orchestrator's own read is this graph step
+        # (docs/claims.md, Integration 2), so the writer's triage view and the triage claim
+        # check do not depend on when the lead reads it. A failed read leaves it unread.
         visits = engine.step("triage", state, runtime)
+        cr = engine.cr(state)
+        if cr.cfg.claims_first:
+            await cr.read_triage()
+            return {"visits": visits, "triage_source": "orchestrator_read"}
         return {"visits": visits, "triage_source": "case_lead_tool_call"}
 
     async def investigate(state: CaseState, runtime: Any) -> dict:
@@ -664,6 +762,7 @@ def build_graph(engine: GraphEngine) -> Any:
                 "check": check,
                 "hop": hop.to_dict() if hop is not None else None,
                 "calls": cr.direct_calls.get(DUTY_CHECK_AGENT, 0),
+                "case_facts": cr.case_facts,
             },
         )
         return {
@@ -703,7 +802,7 @@ def build_graph(engine: GraphEngine) -> Any:
             "visits": visits,
             "phase": "drafted",
             "draft_ref": engine.handoff(state, f"{name}_draft_r{rnd}", "writer_draft", d),
-            "draft_schema_ok": _valid(H.WriterDraft, d),
+            "draft_schema_ok": _valid(H.ClaimsDraft if cr.cfg.claims_first else H.WriterDraft, d),
         }
 
     async def check(state: CaseState, runtime: Any) -> dict:
@@ -774,7 +873,33 @@ def build_graph(engine: GraphEngine) -> Any:
             "phase": "drafted",
             "revisions": MAX_REVISIONS,
             "draft_ref": engine.handoff(state, name, "writer_draft", new),
-            "draft_schema_ok": _valid(H.WriterDraft, new),
+            "draft_schema_ok": _valid(H.ClaimsDraft if cr.cfg.claims_first else H.WriterDraft, new),
+        }
+
+    async def vendor_screen(state: CaseState, runtime: Any) -> dict:
+        """Outside screening (docs/a2a.md), once per epoch after the lead span: orchestrator-run,
+        one fresh gateway session per party. Never blocks; a hit is an open issue later."""
+        visits = engine.step("vendor_screen", state, runtime)
+        cr, epoch = engine.cr(state), int(state.get("epoch") or 0)
+        engine.finished_lead(state)  # restores the span's hops and audit window
+        cr.vendor = None
+        n = len(cr.hops)
+        result = await cr.screen_vendor()
+        ref = engine.handoff(
+            state,
+            f"e{epoch}_vendor",
+            "vendor_screening",
+            {
+                "result": result,
+                "hops": _direct_hops(cr, VENDOR_AGENT, n),
+                "calls": cr.direct_calls.get(VENDOR_AGENT, 0),
+            },
+        )
+        return {
+            "visits": visits,
+            "vendor_ref": ref,
+            "vendor_epoch": epoch,
+            "vendor_status": str(result.get("status")),
         }
 
     async def failsafe(state: CaseState, runtime: Any) -> dict:
@@ -804,8 +929,27 @@ def build_graph(engine: GraphEngine) -> Any:
         cr = engine.cr(state)
         lead = engine.finished_lead(state)
         fs = engine.read(state, state["failsafe_ref"], "failsafe")
-        rec, source = cr.recommend(lead, fs["open_issues"], fs["triage"])
-        return {"visits": visits, "recommendation": rec, "recommendation_source": source}
+        cr.low_priority, n = None, len(cr.hops)
+        cr.epoch = int(state.get("epoch") or 0)
+        rec, source = await cr.decide(lead, fs["open_issues"], fs["triage"])
+        ref = engine.handoff(
+            state,
+            f"e{state['epoch']}_low_priority",
+            "low_priority",
+            {
+                "gate": cr.low_priority,
+                "case_facts": cr.case_facts,
+                "hops": _direct_hops(cr, LOW_PRIORITY_AGENT, n),
+                "calls": cr.direct_calls.get(LOW_PRIORITY_AGENT, 0),
+            },
+        )
+        cr.end_run()  # no token is used after this step; before finalize anchors the audit head
+        return {
+            "visits": visits,
+            "recommendation": rec,
+            "recommendation_source": source,
+            "low_priority_ref": ref,
+        }
 
     async def human_review(state: CaseState, runtime: Any) -> dict:
         visits = engine.step("human_review", state, runtime)
@@ -891,6 +1035,7 @@ def build_graph(engine: GraphEngine) -> Any:
     g.add_node("check", check, retry_policy=det_retry)
     g.add_node("verify", verify)
     g.add_node("revise", revise)
+    g.add_node("vendor_screen", vendor_screen)
     g.add_node("failsafe", failsafe, retry_policy=det_retry)
     g.add_node("recommend", recommend, retry_policy=det_retry)
     g.add_node("human_review", human_review)
@@ -903,14 +1048,19 @@ def build_graph(engine: GraphEngine) -> Any:
     def after_investigate(s: Mapping[str, Any]) -> str:
         if s.get("obligations_epoch") != s.get("epoch"):
             return "obligations"  # mandatory, once per epoch, before the first draft
-        return "draft" if s.get("phase") == "writer" else "failsafe"
+        return "draft" if s.get("phase") == "writer" else "vendor_screen"
 
-    g.add_conditional_edges("investigate", after_investigate, ["obligations", "draft", "failsafe"])
+    g.add_conditional_edges(
+        "investigate", after_investigate, ["obligations", "draft", "vendor_screen"]
+    )
     g.add_conditional_edges(
         "obligations",
-        lambda s: {"writer": "draft", "restart": "investigate"}.get(s.get("phase"), "failsafe"),
-        ["draft", "investigate", "failsafe"],
+        lambda s: {"writer": "draft", "restart": "investigate"}.get(
+            s.get("phase"), "vendor_screen"
+        ),
+        ["draft", "investigate", "vendor_screen"],
     )
+    g.add_edge("vendor_screen", "failsafe")
     g.add_conditional_edges(
         "draft", lambda s: "check" if s.get("phase") == "drafted" else "investigate",
         ["check", "investigate"],

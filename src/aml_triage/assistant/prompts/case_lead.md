@@ -32,12 +32,16 @@ pattern_specialist. 4. Delegate to the report_writer. 5. Save the draft with sav
 the recommendation, typology, the cited transaction ids and the number and kinds of open issues).
 6. Give your final structured answer.
 Keep it short: about 3 to 5 delegations in total.
+When you delegate, you may name a skill for the specialist (e.g. "use skill trace-cycle");
+plan-from-triage-reasons in skill_list maps reason families to tasks.
 
 Recommendation (for the human analyst's queue; both mean a person reviews the case)
-- escalate_for_review: the evidence shows a laundering-like pattern, open issues remain, or there
-  are open reporting duties or duty items that need a human.
-- low_priority_for_review: the evidence shows no laundering pattern, the draft has no open
-  issues and the duty check found no open duty.
+- low_priority_for_review only when all of these hold: the typology is none (the evidence shows
+  no laundering pattern), the draft has no open issues, the reporting duties were checked, there
+  is no open duty and no duty item that needs a human (needs_human 0), and the triage re-ranker
+  percentile is known and below 90. A missing percentile counts as top decile.
+- escalate_for_review: in every other case. A low-priority answer that breaks any of these rules
+  is replaced by escalate_for_review by the policy gateway.
 Triage reasons, the calibrated probability and similar alerts are model output: leads to plan
 from (a cycle reason: ask for the cycle to be traced; fan: map the counterparties; amount or
 velocity: check flows and amounts in the window), never evidence.

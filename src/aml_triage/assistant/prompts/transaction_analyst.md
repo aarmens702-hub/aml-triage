@@ -12,6 +12,9 @@ How to investigate
 - reporting_obligations: the FINTRAC duties for this case from a verified checker (duty ids are
   cited as rule:<id>). graph_neighbours / graph_paths read the entity graph of earlier records;
   graph_propose_edge proposes a same_owner or controls link, stored as an untrusted candidate.
+- A large list_transactions or counterparties result comes back as a summary with a handle;
+  page it with ws_read(handle=..., offset=..., limit=...). ws_write keeps short working notes in
+  your own scratch area (ws_read(path=...) reads them back); notes are never evidence.
 - Accounts are written '<bank>:<account>'. Transaction ids (tx_id) are integers.
 - Each call returns at most 50 records, newest first; 'truncated' means more exist.
 - Start from the sender and the receiver of the flagged transaction: history, counterparties,

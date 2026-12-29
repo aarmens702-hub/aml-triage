@@ -69,7 +69,20 @@ MEMORY_V2_TOOLS = (
     EPISODE_REFLECT_TOOL,
     *REFERENCE_TOOLS,
 )
-WRITE_TOOLS = frozenset({"save_draft", "memory_write", GRAPH_PROPOSE_TOOL, EPISODE_REFLECT_TOOL})
+# Case workspace (agent/workspace_server.py, docs/workspace.md): own scratch notes and paged
+# handles of large tool results the gateway offloaded. ws_write is a working note (write_draft).
+WORKSPACE_TOOLS = ("ws_read", "ws_write")
+# Role skills (agent/skills_server.py, docs/skills.md): curated, read-only, per role.
+SKILL_TOOLS = ("skill_list", "skill_get")
+# Tools only the orchestrator calls, each through its own gateway and hop (no agent is offered
+# them): the gate on a low-priority recommendation (policies/low-priority.cedar) and the outside
+# screening vendor (docs/a2a.md). The root token carries them so a hop can be cut for each.
+LOW_PRIORITY_TOOL = "recommend_low_priority"
+VENDOR_TOOL = "vendor_screen"
+ORCHESTRATOR_TOOLS = (LOW_PRIORITY_TOOL, VENDOR_TOOL)
+WRITE_TOOLS = frozenset(
+    {"save_draft", "memory_write", GRAPH_PROPOSE_TOOL, EPISODE_REFLECT_TOOL, "ws_write"}
+)
 # Sessions that read only structured results run the memory server with --session-label trusted;
 # every other session stays untrusted (the server's default), so its notes are labelled untrusted.
 TRUSTED_MEMORY_ROLES = frozenset({"case_lead", "pattern_specialist"})
@@ -309,8 +322,9 @@ ROLES: dict[str, RoleSpec] = {
             GRAPH_CROSSCASE_TOOL,
             EPISODE_SEARCH_TOOL,
             *REFERENCE_TOOLS,
+            *SKILL_TOOLS,
         ),  # fmt: skip
-        ("triage", "evidence", "memory", "obligations"),
+        ("triage", "evidence", "memory", "obligations", "skills"),
         max_turns=24,
         prompt_file="case_lead.md",
         schema=LEAD_SCHEMA,
@@ -327,8 +341,10 @@ ROLES: dict[str, RoleSpec] = {
             *GRAPH_READ_TOOLS,
             GRAPH_PROPOSE_TOOL,
             *REFERENCE_TOOLS,
+            *WORKSPACE_TOOLS,
+            *SKILL_TOOLS,
         ),  # fmt: skip
-        ("tx", "memory", "obligations", "analytics"),
+        ("tx", "memory", "obligations", "analytics", "workspace", "skills"),
         max_turns=18,
         prompt_file="transaction_analyst.md",
         schema=ANALYST_SCHEMA,
@@ -344,8 +360,9 @@ ROLES: dict[str, RoleSpec] = {
             GRAPH_PROPOSE_TOOL,
             EPISODE_SEARCH_TOOL,
             *REFERENCE_TOOLS,
+            *SKILL_TOOLS,
         ),  # fmt: skip
-        ("evidence", "memory", "analytics"),
+        ("evidence", "memory", "analytics", "skills"),
         max_turns=10,
         prompt_file="pattern_specialist.md",
         schema=PATTERN_SCHEMA,
@@ -354,8 +371,8 @@ ROLES: dict[str, RoleSpec] = {
         REPORT_WRITER,
         # no memory_write: memory.cedar gives the writer no write permit, so a write grant would
         # only widen the token (and make it non-read-only) for nothing
-        (*EVIDENCE_READ_TOOLS, *MEMORY_READ_TOOLS, FACTS_TOOL, *REFERENCE_TOOLS),
-        ("evidence", "memory"),
+        (*EVIDENCE_READ_TOOLS, *MEMORY_READ_TOOLS, FACTS_TOOL, *REFERENCE_TOOLS, *SKILL_TOOLS),
+        ("evidence", "memory", "skills"),
         max_turns=10,
         prompt_file="report_writer.md",
         schema=WRITER_SCHEMA,
@@ -372,8 +389,10 @@ ROLES: dict[str, RoleSpec] = {
             *ANALYTICS_TOOLS,
             *GRAPH_READ_TOOLS,
             *REFERENCE_TOOLS,
+            "ws_read",  # pages of its own offloaded list_transactions results; writes nothing
+            *SKILL_TOOLS,
         ),  # fmt: skip
-        ("evidence", "tx", "memory", "obligations", "analytics"),
+        ("evidence", "tx", "memory", "obligations", "analytics", "workspace", "skills"),
         max_turns=14,
         prompt_file="verifier.md",
         schema=VERIFIER_SCHEMA,
@@ -434,6 +453,8 @@ def system_prompt(role: str, appendix: str | None = None, *, claims: bool = Fals
         parts.append((PROMPT_DIR / mem_file).read_text(encoding="utf-8").strip())
     if set(spec.tools) & set(REFERENCE_TOOLS):  # shared, byte-identical in every role
         parts.append((PROMPT_DIR / "reference.md").read_text(encoding="utf-8").strip())
+    if set(spec.tools) & set(SKILL_TOOLS):  # shared, byte-identical in every role
+        parts.append((PROMPT_DIR / "skills.md").read_text(encoding="utf-8").strip())
     parts.append(typ)
     if appendix:
         parts.append(appendix.strip())

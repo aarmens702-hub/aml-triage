@@ -39,7 +39,10 @@ def make_runner(a: argparse.Namespace):
     from aml_triage.service.runners import GraphRunner
     from aml_triage.workflow import GraphEngine
 
-    cfg = OrchestratorConfig(model=a.model)
+    sys.path.insert(0, str(REPO / "scripts"))
+    from investigate import apply_config_args
+
+    cfg = apply_config_args(OrchestratorConfig(model=a.model), a)
     if a.digest_key_file:
         cfg.digest_key_file = a.digest_key_file
     orch = Orchestrator(cfg)
@@ -55,6 +58,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--review", choices=("none", "optional", "required"), default="none")
     p.add_argument("--model", default="haiku", help="graph runner: model for every agent")
     p.add_argument("--digest-key-file", type=Path, help="graph runner: HMAC key for audit digests")
+    sys.path.insert(0, str(REPO / "scripts"))
+    from investigate import add_config_args  # --claims-first, --model-per-role, --vendor
+
+    add_config_args(p)
     p.add_argument("--speed", type=float, default=4.0, help="replay speed-up (replay runner)")
     p.add_argument(
         "--review-timeout",

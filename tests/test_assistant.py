@@ -19,6 +19,7 @@ from test_assistant_fakes import (
     default_scripts,
     lead_script,
     lookup,
+    trust_case_keyring,
     writer_bad,
     writer_good,
 )
@@ -110,10 +111,10 @@ def test_every_tool_call_is_audited_and_the_chain_verifies(tmp_path, authority, 
     au = result.report["audit"]
     assert au["chain_ok"] and au["every_call_audited"]
     n_calls = sum(1 for rec in sdk.records for t, *_ in rec.results if t != "delegate")
-    n_calls += len(sdk.direct)  # the orchestrator's own duty check
-    assert len(sdk.direct) == 1
+    n_calls += len(sdk.direct)  # the orchestrator's own duty check and low-priority gate
+    assert [ns.agent_id for ns in sdk.direct] == ["case_lead:duty-check", "case_lead:low-priority"]
     assert au["n_tool_call_events"] == au["n_gateway_tool_calls"] == n_calls
-    assert au["n_delegation_events"] == len(result.report["hops"]) == 6
+    assert au["n_delegation_events"] == len(result.report["hops"]) == 7
     assert audit_mod.verify(result.case_dir / "audit.jsonl").ok
     assert au["denials"] == []
     spans = [json.loads(x) for x in (result.case_dir / "traces.jsonl").read_text().splitlines()]
@@ -149,6 +150,10 @@ def test_every_tool_call_is_audited_and_the_chain_verifies(tmp_path, authority, 
 def test_each_hop_is_narrowed_signed_and_role_bound(tmp_path, authority, keys):
     result, sdk = run_case(tmp_path, authority, keys)
     case = FakeCase()
+    # the run's lead key was ephemeral and is gone; its public half stays in the case keyring
+    ring = trust_case_keyring(authority, result.case_dir)
+    assert set(ring) == {"case_lead"}
+    assert not list(keys.glob("agents/case_lead*.key"))  # no long-lived lead key on disk
     for rec in sdk.records:
         p = authority.inspect(rec.token)
         spec = A.ROLES[rec.role]
@@ -173,7 +178,25 @@ def test_each_hop_is_narrowed_signed_and_role_bound(tmp_path, authority, keys):
         if h["agent_id"] == "case_lead:duty-check":  # the orchestrator's duty check
             assert h["tools"] == ["reporting_obligations"] and h["read_only"]
             continue
+        if h["agent_id"] == "case_lead:low-priority":  # the gateway gate on low priority
+            assert h["tools"] == ["recommend_low_priority"] and not h["read_only"]
+            continue
         assert h["tools"] == sorted(A.ROLES[h["role"]].tools)
+    # every hop is revoked when its run ends, and the root when the investigation ends
+    revoked = [json.loads(x) for x in (result.case_dir / "revoked.jsonl").read_text().splitlines()]
+    ids = {e["token_id"] for e in revoked}
+    assert {h["token_id"] for h in result.report["hops"]} < ids
+    assert len(revoked) == len(result.report["hops"]) + 1  # + the root
+    assert result.report["identity"]["n_revoked"] == len(revoked)
+    events = [json.loads(x) for x in (result.case_dir / "audit.jsonl").read_text().splitlines()]
+    assert sum(e["type"] == "revocation" for e in events) == len(revoked)
+    (reg,) = [e for e in events if e["type"] == "key_registered"]
+    assert reg["agent_id"] == "case_lead" and reg["public_key"] == ring["case_lead"]
+    # the root carries Transaction-Token facts; every gateway is bound to the run's txn
+    p = authority.inspect(sdk.records[0].token)
+    assert p.txn == reg["run_id"] and p.requesting_workload == "orchestrator"
+    assert p.purpose == "aml_investigation" and dict(p.request_context)["trigger"] == "alert"
+    assert {rec.gateway_args.txn for rec in sdk.records} == {reg["run_id"]}
     # token files are gone once each run ends; the token never appears in the gateway args
     for rec in sdk.records:
         assert not Path(rec.gateway_args.token_file).exists()
@@ -181,7 +204,7 @@ def test_each_hop_is_narrowed_signed_and_role_bound(tmp_path, authority, keys):
 
 
 def test_each_agent_gets_only_its_own_gateway(tmp_path, authority, keys):
-    _, sdk = run_case(tmp_path, authority, keys)
+    result, sdk = run_case(tmp_path, authority, keys)
     modules = {
         "tx": "aml_triage.agent.server",
         "evidence": "aml_triage.agent.evidence_server",
@@ -189,6 +212,8 @@ def test_each_agent_gets_only_its_own_gateway(tmp_path, authority, keys):
         "memory": "aml_triage.agent.memory_server",
         "obligations": "aml_triage.agent.obligations_server",
         "analytics": "aml_triage.agent.analytics_server",
+        "workspace": "aml_triage.agent.workspace_server",
+        "skills": "aml_triage.agent.skills_server",
     }
     for rec in sdk.records:
         spec = A.ROLES[rec.role]
@@ -212,6 +237,19 @@ def test_each_agent_gets_only_its_own_gateway(tmp_path, authority, keys):
             "trusted" if rec.role in ("case_lead", "pattern_specialist") else "untrusted"
         )
         assert mem[mem.index("--agent-id") + 1] == rec.agent_id
+        sk = next(c for c in cmds if modules["skills"] in " ".join(c))
+        assert sk[sk.index("--role") + 1] == rec.role
+        ga = rec.gateway_args
+        assert ga.session_taint == []  # clean inputs: no session starts tainted
+        assert ga.case_dir == result.case_dir.resolve() and ga.offload_bytes == 16384
+        assert ga.agent_keyring == (result.case_dir / "keyring.json").resolve()
+        assert ga.revocations == (result.case_dir / "revoked.jsonl").resolve()
+        assert ga.skills_dir is None  # the repo tree: the gateway default
+        assert not ga.recommendation_tool and not ga.case_facts
+        if "workspace" in spec.upstreams:
+            ws = next(c for c in cmds if modules["workspace"] in " ".join(c))
+            assert ws[ws.index("--agent-id") + 1] == rec.agent_id and "--read-results" in ws
+            assert ("--no-write" in ws) == (rec.role == "verifier")
         extra = ["mcp__lead__delegate"] if rec.role == "case_lead" else []
         assert o.allowed_tools == [*spec.allowed_tools, *extra]
 
@@ -228,6 +266,7 @@ def test_lead_cannot_reach_specialist_tools(tmp_path, authority, keys):
         return await lead_script(agent)
 
     result, sdk = run_case(tmp_path, authority, keys, default_scripts(case_lead=nosy_lead))
+    trust_case_keyring(authority, result.case_dir)
     (lead,) = sdk.by_role("case_lead")
     assert not any(t.startswith("mcp__aml__list_transactions") for t in lead.offered)
     assert {"account_summary", "list_transactions", "counterparties", "get_transaction"}.isdisjoint(

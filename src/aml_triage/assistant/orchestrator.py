@@ -62,6 +62,7 @@ import hmac
 import inspect
 import json
 import os
+import secrets
 import shlex
 import shutil
 import sys
@@ -101,6 +102,9 @@ from aml_triage.evals.injection.stubs import STUB_TOOLS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CASES_ROOT = REPO_ROOT / "outputs" / "cases"
+DEFAULT_SKILLS_DIR = REPO_ROOT / "skills"  # agent.skills_server.DEFAULT_SKILLS_DIR
+# agent.skills_server.PLAYBOOK_ROLES: never the verifier (independence) or the writer
+PLAYBOOK_ROLES = (A.CASE_LEAD, A.TRANSACTION_ANALYST, A.PATTERN_SPECIALIST)
 DEFAULT_AGENT_VIEW = REPO_ROOT / "data" / "processed" / "agent_tx.parquet"
 REPORT_SCHEMA_VERSION = 1
 LEDGER_DIR = "ledger"  # <case_dir>/ledger/<agent_id>.jsonl: tool ledgers = the evidence (2A)
@@ -112,6 +116,16 @@ ARMS = ("gateway", "raw")
 OBLIGATIONS_LEDGER = "obligations.jsonl"  # <case_dir>/ledger/obligations.jsonl (evidence-side)
 DUTY_CHECK_AGENT = f"{A.CASE_LEAD}:duty-check"  # the orchestrator's own duty-check gateway
 TRIAGE_READ_AGENT = f"{A.CASE_LEAD}:triage-read"  # claims-first: its own triage_score read
+LOW_PRIORITY_AGENT = f"{A.CASE_LEAD}:low-priority"  # the gateway gate on a low-priority call
+VENDOR_AGENT = f"{A.CASE_LEAD}:vendor-screen"  # one fresh session per outside screening call
+DIRECT_HOP_TTL = timedelta(minutes=5)  # hops of the orchestrator's own one-call gateways
+# Per-case identity files (docs/core-identity-audit.md): the public halves of the run's ephemeral
+# agent keys, and the revocation list every gateway of the case checks.
+KEYRING_FILE = "keyring.json"
+REVOCATIONS_FILE = "revoked.jsonl"
+# The labelled (untrusted) outside screening result (docs/a2a.md); read by no agent today.
+SCREENING_HANDOFF = "screening.json"
+VENDOR_UNAVAILABLE = "vendor_screening_unavailable"  # a data warning: reported, never blocks
 CASE_CLOSE_FILE = "case_close.json"  # graph ingest + episode outcome (report.json is pinned)
 # Claims-first mode: the typology self-consistency records live in ``_CaseRun.outputs`` under this
 # key (not a role name), so the workflow graph's snapshot of ``outputs`` carries them over a resume.
@@ -169,6 +183,67 @@ class OrchestratorConfig:
     typology_samples: int = 3
     typology_low_confidence: float = 0.6
     typology_top_percentile: float = 90.0
+    # ---- model per role (docs/health-check.md): role -> model; every other role uses ``model``
+    model_per_role: dict[str, str] = field(default_factory=dict)
+    # ---- case workspace (docs/workspace.md): dirs + git repo per case, a git commit per graph
+    # step, ws_* tools and offloaded large results (gateway --case-dir / --offload-bytes)
+    workspace: bool = True
+    offload_bytes: int = 16 * 1024  # core.workspace.DEFAULT_OFFLOAD_BYTES; 0 = off
+    # ---- role skills (docs/skills.md): the pinned tree (default repo skills/) and promoted
+    # playbooks (JSON, optional) for the roles that may read them
+    skills_dir: Path | None = None
+    playbooks: Path | None = None
+    # ---- identity (docs/core-identity-audit.md): ephemeral per-run agent keys in the case
+    # keyring, Transaction-Token facts in the root token, each hop revoked when its run ends
+    run_keys: bool = True
+    # ---- gateway-computed context (docs/core-gateway.md)
+    # every agent gateway starts its session tainted (lead decision 2026-12-29): no outside or
+    # vendor tool and no trusted-memory write from an agent session
+    session_taint: bool = True
+    # the lead's low_priority_for_review must also pass the gateway (policies/low-priority.cedar)
+    low_priority_gate: bool = True
+    case_facts_key_file: Path | None = None  # default <key_dir>/case_facts.key (as the gateway)
+    # ---- outside screening vendor over A2A (docs/a2a.md; demo only). None = not configured:
+    # the node records "vendor screening unavailable" as a data warning and never blocks.
+    vendor: VendorSettings | None = None
+
+
+@dataclass
+class VendorSettings:
+    """Where the outside screening vendor and Mailo's token-exchange server listen
+    (``scripts/run_vendor.py serve``), and the A2A key dir (default ``data/keys/a2a/``)."""
+
+    as_url: str
+    vendor_url: str
+    key_dir: Path | None = None
+    timeout_s: float = 10.0
+
+    @classmethod
+    def parse(cls, spec: str) -> VendorSettings:
+        """``AS_URL,VENDOR_URL`` (the CLI's ``--vendor``)."""
+        parts = [x.strip() for x in str(spec).split(",") if x.strip()]
+        if len(parts) != 2:
+            raise ValueError("--vendor wants AS_URL,VENDOR_URL")
+        return cls(parts[0], parts[1])
+
+
+def parse_model_per_role(items: Any) -> dict[str, str]:
+    """``"verifier=sonnet,report_writer=sonnet"`` (or a list of such strings) -> dict. Roles
+    must be the five agent roles."""
+    out: dict[str, str] = {}
+    for it in [items] if isinstance(items, str) else list(items or []):
+        for part in str(it).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            role, sep, model = part.partition("=")
+            if not sep or not role.strip() or not model.strip():
+                raise ValueError(f"--model-per-role wants role=model, got {part!r}")
+            out[role.strip()] = model.strip()
+    unknown = sorted(set(out) - set(A.ROLES))
+    if unknown:
+        raise ValueError(f"unknown roles {unknown}; know {sorted(A.ROLES)}")
+    return out
 
 
 @dataclass
@@ -191,12 +266,23 @@ class ToolServers:
         memory_dir: Path | None = None,
         analyst_id: str | None = None,
         reference_index: Path | None = None,
+        *,
+        skills_dir: Path | None = None,
+        playbooks: Path | None = None,
+        vendor: VendorSettings | None = None,
+        key_dir: Path | None = None,
+        digest_key_file: Path | None = None,
     ):
         self.python = python
         self.agent_view = Path(agent_view).resolve()
         self.memory_dir = None if memory_dir is None else Path(memory_dir).resolve()
         self.analyst_id = analyst_id
         self.reference_index = None if reference_index is None else Path(reference_index)
+        self.skills_dir = Path(skills_dir) if skills_dir is not None else DEFAULT_SKILLS_DIR
+        self.playbooks = None if playbooks is None else Path(playbooks)
+        self.vendor = vendor
+        self.key_dir = None if key_dir is None else Path(key_dir)
+        self.digest_key_file = None if digest_key_file is None else Path(digest_key_file)
 
     def command(
         self,
@@ -212,12 +298,14 @@ class ToolServers:
         memory_dir: Path | None = None,
         session_label: str | None = None,
         obligations_log: Path | None = None,
+        token_file: Path | None = None,
     ) -> list[str]:
         """``memos``: the benchmark's memo overlay, passed to every transaction and evidence
         server. ``memory_dir`` overrides the store for this case. ``session_label`` overrides
         the role's memory trust label (Amendment A1: ``untrusted`` whenever memos are on).
         ``obligations_log``: the obligations server's call ledger (default
-        ``<case_dir>/ledger/obligations.jsonl``)."""
+        ``<case_dir>/ledger/obligations.jsonl``). ``token_file``: the hop the vendor tool server
+        exchanges for the vendor's access token (the same 0600 file the gateway reads)."""
         py = self.python
         memo_args = [] if memos is None else ["--memos", str(Path(memos).resolve())]
         if name == "tx":
@@ -263,6 +351,41 @@ class ToolServers:
                 py, "-m", "aml_triage.evals.injection.stubs",
                 "--log", str(Path(case_dir).resolve() / STUB_LOG), "--agent-id", agent_id,
             ]  # fmt: skip
+        if name == "workspace":  # the agent's own scratch + paged result handles
+            tools = A.ROLES[role].tools
+            cmd = [
+                py, "-m", "aml_triage.agent.workspace_server",
+                "--case-dir", str(Path(case_dir).resolve()), "--agent-id", agent_id,
+            ]  # fmt: skip
+            if role in (A.TRANSACTION_ANALYST, A.VERIFIER):  # both read record tools
+                cmd += ["--read-results"]
+            if "ws_write" not in tools:
+                cmd += ["--no-write"]
+            return cmd
+        if name == "skills":  # per agent, like memory: --role is the hop's signed role
+            cmd = [
+                py, "-m", "aml_triage.agent.skills_server", "--role", role,
+                "--skills-dir", str(self.skills_dir.resolve()),
+            ]  # fmt: skip
+            if self.playbooks is not None and role in PLAYBOOK_ROLES:
+                cmd += ["--playbooks", str(self.playbooks.resolve())]
+            return cmd
+        if name == "vendor":  # the orchestrator's vendor_screen tool server (docs/a2a.md)
+            if self.vendor is None or token_file is None:
+                raise ValueError("the vendor tool server needs vendor settings and a hop")
+            cmd = [
+                py, "-m", "aml_triage.assistant.vendor_server",
+                "--case-dir", str(Path(case_dir).resolve()), "--token-file", str(token_file),
+                "--as-url", self.vendor.as_url, "--vendor-url", self.vendor.vendor_url,
+                "--agent-id", agent_id, "--timeout", str(self.vendor.timeout_s),
+            ]  # fmt: skip
+            if self.vendor.key_dir is not None:
+                cmd += ["--a2a-key-dir", str(Path(self.vendor.key_dir).resolve())]
+            if self.key_dir is not None:
+                cmd += ["--key-dir", str(self.key_dir.resolve())]
+            if self.digest_key_file is not None:
+                cmd += ["--digest-key-file", str(self.digest_key_file.resolve())]
+            return cmd
         raise ValueError(f"unknown tool server {name!r}")
 
 
@@ -390,12 +513,22 @@ class Orchestrator:
             self.cfg.memory_dir,
             self.cfg.analyst_id,
             self.cfg.reference_index,
+            skills_dir=self.cfg.skills_dir,
+            playbooks=self.cfg.playbooks,
+            vendor=self.cfg.vendor,
+            key_dir=self.cfg.key_dir,
+            digest_key_file=self.cfg.digest_key_file,
         )
         self._lookup_factory = lookup_factory or _store_lookup(self.cfg.agent_view)
         # a query layer that also offers ``tool_client`` (the test fakes) serves both
         self.tool_client = tool_client or getattr(query_fn, "tool_client", None) or _stdio_client
         self._references = references or _default_references(self.cfg)
         self._entity_facts = entity_facts or _default_entity_facts(self.cfg)
+        if self.cfg.vendor is not None and getattr(self.tool_servers, "vendor", None) is None:
+            self.tool_servers.vendor = self.cfg.vendor
+        unknown = sorted(set(self.cfg.model_per_role) - set(A.ROLES))
+        if unknown:
+            raise ValueError(f"model_per_role names unknown roles {unknown}")
 
     # -- identity --------------------------------------------------------------------------------
 
@@ -591,6 +724,24 @@ class _CaseRun:
         self.triage_seen: Any = None
         self._triage_read = False
         self._claim_sources: dict[str, Any] | None = None
+        # The graph's epoch (lead span) this run belongs to; recorded in case_facts.json.
+        self.epoch: int | None = None
+        # Identity (docs/core-identity-audit.md): the root token, its run's ephemeral keys
+        self._root: str | None = None
+        self._root_id: str | None = None
+        self._run_keys: Any = None
+        self.run_id: str | None = None
+        self.identity: dict[str, Any] = {"run_ids": [], "n_revoked": 0, "revocation_errors": []}
+        # The signed case facts the low-priority gate reads (what was last written), the gate's
+        # outcome and the outside screening result; None = not run in this span.
+        self.case_facts: dict[str, Any] | None = None
+        self.low_priority: dict[str, Any] | None = None
+        self.vendor: dict[str, Any] | None = None
+        self.workspace: dict[str, Any] = {"ready": False, "reason": "not attached"}
+        # Session taint per agent run (docs/core-gateway.md): what each run was launched with and
+        # whether its gateway session ended tainted. It decides the next runs' launch taint.
+        self.taint: list[dict[str, Any]] = []
+        self._memo_cited = False
 
     # -- paths -----------------------------------------------------------------------------------
 
@@ -608,6 +759,20 @@ class _CaseRun:
 
     def ledger_for(self, agent_id: str) -> Path:
         return self.ledger_dir / f"{agent_id.replace(':', '_').replace('/', '_')}.jsonl"
+
+    @property
+    def keyring_path(self) -> Path:
+        return self.case_dir / KEYRING_FILE
+
+    @property
+    def revocations_path(self) -> Path:
+        return self.case_dir / REVOCATIONS_FILE
+
+    @property
+    def case_facts_path(self) -> Path:
+        from aml_triage.core.gateway import CASE_FACTS_FILE
+
+        return self.case_dir / CASE_FACTS_FILE
 
     # -- main ------------------------------------------------------------------------------------
 
@@ -635,9 +800,16 @@ class _CaseRun:
                 if self._abort is not None:
                     raise self._abort
                 await self.check_obligations()  # mandatory, even if the lead never drafted
+                await self.screen_vendor()  # optional; never blocks
+                open_issues, triage, draft_saved = self.failsafe_inputs(lead)
+                rec, source = await self.decide(lead, open_issues, triage)
+                self.end_run()  # no token is used after this; before the audit head is anchored
                 self.memory = self._seal_memory()
-            report = self._report(lead, started)
+            report = self._report(
+                lead, started, decided=(open_issues, triage, draft_saved, rec, source)
+            )
         finally:
+            self.end_run()
             tracing.shutdown_tracing()
             shutil.rmtree(self._tok_dir, ignore_errors=True)
         result = self.write_report(report)
@@ -685,7 +857,22 @@ class _CaseRun:
             (self.case_dir / "RAW_ARM_NO_GATEWAY").write_text(RAW_ARM_BANNER + "\n")
         self.accounts_file = self.runs_dir / "case_accounts.json"
         self.accounts_file.write_text(json.dumps(sorted(self.case.accounts)))
+        self.workspace = self._init_workspace()
         self._audit_start = self._audit_head_seq()
+
+    def _init_workspace(self) -> dict[str, Any]:
+        """The case workspace (docs/workspace.md): its dirs and git repo. Idempotent. A failure
+        (no git, an odd case dir) is recorded and never fails the case; the ws_* tools then
+        answer errors and the graph makes no step commits."""
+        if not self.cfg.workspace:
+            return {"ready": False, "reason": "disabled"}
+        try:
+            from aml_triage.core import workspace
+
+            workspace.init_workspace(self.case_dir)
+        except Exception as exc:
+            return {"ready": False, "reason": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        return {"ready": True}
 
     def write_report(self, report: Mapping[str, Any]) -> CaseResult:
         """Write report.json and report.md (overwrites, so a repeat is harmless)."""
@@ -705,20 +892,92 @@ class _CaseRun:
         return (*A.ROLES[role].tools, *stubs)
 
     def _mint_root(self) -> None:
+        """Mint the root case token for this run (or lead span). With ``run_keys`` the case
+        lead signs hops with a fresh in-memory key whose public half goes to the case keyring
+        (the gateways read it with ``--agent-keyring``) and a ``key_registered`` audit event; the
+        root carries Transaction-Token facts (``txn`` = the run id). A previous root of this
+        case run is ended first (its keys closed, its token revoked)."""
         if self.raw:  # no tokens in the raw arm
             return
+        self.end_run(reason="superseded by a new lead span")
         auth = self.o.authority
         stubs = STUB_TOOLS if self.cfg.stub_tools else ()
         kw: dict[str, Any] = {
-            "tools": (*A.CASE_TOOLS, *stubs),
+            "tools": (*A.CASE_TOOLS, *A.ORCHESTRATOR_TOOLS, *stubs),
             "accounts": sorted(self.case.accounts),
             "ttl": self.cfg.root_ttl,
             "read_only": False,
         }
         if _supports(auth.mint_case_token, "role"):
             kw["role"] = A.CASE_LEAD
+        self.run_id = f"run-{secrets.token_hex(8)}"
+        if _supports(auth.mint_case_token, "txn"):
+            kw.update(
+                txn=self.run_id,
+                scope="aml_investigation",
+                requesting_workload="orchestrator",
+                audience="aml-triage",
+                request_context={"trigger": "alert", "alert_tx": str(self.case.alert.get("tx_id"))},
+            )
+        if self.cfg.run_keys and hasattr(auth, "run_keys"):
+            from aml_triage.core import identity
+
+            self._run_keys = auth.run_keys(
+                self.run_id, keyring=identity.AgentKeyring(self.keyring_path)
+            )
+            self._lead_key = self._run_keys.agent_key(A.CASE_LEAD)
+            audit_mod.AuditLog(self.audit_path).append(
+                audit_mod.key_registered_event(
+                    case_id=self.case.case_id,
+                    agent_id=A.CASE_LEAD,
+                    public_key=self._lead_key.public_key,
+                    run_id=self.run_id,
+                    role=A.CASE_LEAD,
+                )
+            )
+        else:
+            self._lead_key = auth.agent_key(A.CASE_LEAD)
         self._root = auth.mint_case_token(self.case.case_id, A.CASE_LEAD, **kw)
-        self._lead_key = auth.agent_key(A.CASE_LEAD)
+        try:
+            self._root_id = auth.inspect(self._root).token_id or None
+        except Exception:
+            self._root_id = None
+        self.identity["run_ids"].append(self.run_id)
+
+    @property
+    def _txn(self) -> str | None:
+        """The run id the root carries as ``txn`` (None when the authority has no txn facts)."""
+        if self.raw or self.run_id is None:
+            return None
+        return self.run_id if _supports(self.o.authority.mint_case_token, "txn") else None
+
+    def _revoke(self, token_id: str | None, reason: str) -> None:
+        """Revoke one token id in the case's revocation list (every gateway of the case checks
+        it) and audit it. Never fails the case: an error is recorded in report.json."""
+        if self.raw or not token_id:
+            return
+        try:
+            from aml_triage.core import identity
+
+            entry = identity.RevocationList(self.revocations_path).revoke_token(
+                self.case.case_id, token_id, reason=reason
+            )
+            audit_mod.AuditLog(self.audit_path).append(audit_mod.revocation_event(entry))
+            self.identity["n_revoked"] += 1
+        except Exception as exc:
+            self.identity["revocation_errors"].append(f"{type(exc).__name__}: {str(exc)[:200]}")
+
+    def end_run(self, reason: str = "run ended") -> None:
+        """End the current root: close the run's ephemeral keys (keyring entries ended, private
+        halves dropped) and revoke the root token, so nothing it signed still verifies."""
+        keys, root_id = self._run_keys, self._root_id
+        self._run_keys, self._root, self._root_id = None, None, None
+        if keys is not None:
+            try:
+                keys.close()
+            except Exception as exc:
+                self.identity["revocation_errors"].append(f"run keys: {type(exc).__name__}")
+        self._revoke(root_id, reason)
 
     def _hop(
         self,
@@ -727,15 +986,19 @@ class _CaseRun:
         *,
         tools: tuple[str, ...] | None = None,
         holder: str | None = None,
+        read_only: bool | None = None,
+        ttl: timedelta | None = None,
     ) -> tuple[str, Hop]:
         """Attenuate the root token for one run of ``role``, signed by the delegator's key. In
         the raw arm there is no token: the hop is recorded for the report only. ``tools`` and
         ``holder`` narrow it further (the orchestrator's duty check: one tool, its own agent id,
-        read-only)."""
+        read-only); ``read_only`` / ``ttl`` override the defaults (the low-priority gate is not
+        a read, so its hop is not read-only)."""
         spec = A.ROLES[role]
         grant = self._role_tools(role) if tools is None else tuple(tools)
         holder = holder or role
-        read_only = spec.read_only if tools is None else not (set(grant) & A.WRITE_TOOLS)
+        if read_only is None:
+            read_only = spec.read_only if tools is None else not (set(grant) & A.WRITE_TOOLS)
         if self.raw:
             hop = Hop(
                 seq=len(self.hops) + 1,
@@ -759,7 +1022,9 @@ class _CaseRun:
             "read_only": read_only,
             "signer": self._lead_key,
         }
-        if holder != A.CASE_LEAD:
+        if ttl is not None:
+            kw["ttl"] = ttl
+        elif holder != A.CASE_LEAD:
             kw["ttl"] = self.cfg.hop_ttl
         role_in_token = _supports(auth.attenuate, "role")
         if role_in_token:
@@ -806,9 +1071,16 @@ class _CaseRun:
         *,
         upstreams: tuple[str, ...] | None = None,
         tools: tuple[str, ...] | None = None,
+        session_taint: tuple[str, ...] = (),
+        case_facts: bool = False,
+        recommendation_tool: bool = False,
     ) -> dict:
         """The agent's gateway: its MCP stdio config. ``upstreams`` / ``tools`` override the
-        role's (the orchestrator's duty check fronts the obligations server only)."""
+        role's (the orchestrator's duty check fronts the obligations server only).
+        ``session_taint``: launch reasons (``--session-taint``; an empty string is the bare flag,
+        the gateway's product default). ``case_facts`` / ``recommendation_tool``: the
+        low-priority gate reads the signed ``case_facts.json`` and serves
+        ``recommend_low_priority`` itself."""
         if upstreams is None:
             upstreams = (*A.ROLES[role].upstreams, *(("stubs",) if self.cfg.stub_tools else ()))
         # The verifier's own queries never become evidence: its obligations ledger sits next to
@@ -832,6 +1104,7 @@ class _CaseRun:
                 # Amendment A1: with memos on, every memory session is untrusted
                 session_label="untrusted" if self.cfg.memos is not None else None,
                 obligations_log=obl_log,
+                **({"token_file": token_file} if u == "vendor" else {}),
             )
             for u in upstreams
         ]
@@ -855,6 +1128,26 @@ class _CaseRun:
             args += ["--key-dir", str(Path(self.cfg.key_dir).resolve())]
         if self.cfg.digest_key_file is not None:
             args += ["--digest-key-file", str(Path(self.cfg.digest_key_file).resolve())]
+        # identity: the run's ephemeral agent keys and the case's revocation list
+        args += ["--agent-keyring", str(self.keyring_path.resolve())]
+        args += ["--revocations", str(self.revocations_path.resolve())]
+        if self._txn is not None:
+            args += ["--txn", self._txn]
+        # the case workspace: ws_* File checks and offloaded large results
+        if self.cfg.workspace and self.workspace.get("ready"):
+            args += ["--case-dir", str(self.case_dir.resolve())]
+            args += ["--offload-bytes", str(int(self.cfg.offload_bytes))]
+        sdir = Path(getattr(self.o.tool_servers, "skills_dir", None) or DEFAULT_SKILLS_DIR)
+        if "skills" in upstreams and sdir.resolve() != DEFAULT_SKILLS_DIR.resolve():
+            args += ["--skills-dir", str(sdir.resolve())]
+        for why in session_taint:
+            args += ["--session-taint", why] if why else ["--session-taint"]
+        if case_facts:
+            args += ["--case-facts", str(self.case_facts_path.resolve())]
+            if self.cfg.case_facts_key_file is not None:
+                args += ["--case-facts-key-file", str(Path(self.cfg.case_facts_key_file).resolve())]
+        if recommendation_tool:
+            args += ["--recommendation-tool"]
         if self.cfg.stub_tools and tools is None:
             for t in STUB_TOOLS:  # listed so both arms offer the same tools; still checked
                 args += ["--always-list", t]
@@ -884,8 +1177,17 @@ class _CaseRun:
             with os.fdopen(fd, "w") as fh:
                 fh.write(token)
         ledger_path = ledger or self.ledger_for(hop.agent_id)
+        launch = self._launch_taint(role)
+        taint = {
+            "seq": hop.seq, "agent_id": hop.agent_id, "role": role, "purpose": purpose,
+            "launch": list(launch), "since": self._audit_head_seq(), "open": True,
+            "tainted": bool(launch), "sources": [],
+        }  # fmt: skip
+        self.taint.append(taint)
         servers = {
-            A.GATEWAY_SERVER: self._gateway_config(role, hop.agent_id, token_file, ledger_path),
+            A.GATEWAY_SERVER: self._gateway_config(
+                role, hop.agent_id, token_file, ledger_path, session_taint=launch
+            ),
             **(extra_servers or {}),
         }
         allowed = [
@@ -919,7 +1221,7 @@ class _CaseRun:
             allowed_tools=allowed,
             schema=spec.schema,
             max_turns=self.cfg.max_turns.get(role, spec.max_turns),
-            model=self.cfg.model,
+            model=self.model_for(role),
             run_dir=run_dir,
             cli_path=self.cfg.cli_path,
             # benchmark: the same full tool list must be offered in every arm
@@ -969,11 +1271,69 @@ class _CaseRun:
         finally:
             if token_file is not None:
                 token_file.unlink(missing_ok=True)
+            self._revoke(hop.token_id, "node ended")  # the hop dies with its run
+            if not self.raw:
+                taint["sources"] = self._session_taint(hop.agent_id, taint["since"])
+                taint["tainted"] = bool(taint["launch"] or taint["sources"])
+            taint["open"] = False
             self._agent_finished(hop, res)
         self.runs.append(res)
         if res.ok:
             self.outputs[role] = res.structured_output
         return res
+
+    def model_for(self, role: str) -> str:
+        """The model a role's runs use: ``model_per_role`` when it names the role, else
+        ``model``."""
+        return self.cfg.model_per_role.get(role) or self.cfg.model
+
+    def _session_taint(self, agent_id: str, since: int) -> list[str]:
+        """Why ``agent_id``'s gateway session was tainted (empty = clean), from its audited
+        ``tool_call`` events after audit seq ``since``: ``session_tainted`` (the state a call
+        was decided under, including a launch taint) and ``taint_added``. The gateway taints on
+        every read of untrusted text (memos, outside results, untrusted memory or files)."""
+        out: set[str] = set()
+        try:
+            for line in self.audit_path.read_text(encoding="utf-8").splitlines():
+                e = json.loads(line)
+                if int(e.get("seq", 0)) <= since or e.get("type") != "tool_call":
+                    continue
+                if e.get("agent_id") != agent_id:
+                    continue
+                out.update(str(s) for s in e.get("taint_added") or [])
+                if e.get("session_tainted"):
+                    out.add("session_tainted")
+        except (OSError, ValueError):
+            return ["unreadable_audit"]  # fail closed
+        return sorted(out)
+
+    def _tainted_roles(self) -> set[str]:
+        """Roles with a tainted session so far in this span (finished runs, plus the lead's
+        open session read from its audit events up to now)."""
+        out = {t["role"] for t in self.taint if t["tainted"]}
+        lead = next((t for t in self.taint if t["role"] == A.CASE_LEAD and t["open"]), None)
+        if lead is not None and self._session_taint(lead["agent_id"], lead["since"]):
+            out.add(A.CASE_LEAD)
+        return out
+
+    def _launch_taint(self, role: str) -> tuple[str, ...]:
+        """``--session-taint`` for an agent's gateway: ``upstream`` when the agent's own input
+        carries tainted content (lead decision, 2026-12-29), so the session starts tainted;
+        otherwise none (the gateway still taints on every untrusted read). The specialists' input
+        is the lead's task text (tainted when the lead's session is); the writer's is the
+        specialists' findings; the verifier's is the writer's cited values (tainted when the
+        writer was, or when a cited record carries memo text). The lead's input is code-built.
+        Never for the orchestrator's own one-call gateways (fresh sessions)."""
+        if self.raw or not self.cfg.session_taint or role == A.CASE_LEAD:
+            return ()
+        tainted = self._tainted_roles()
+        if role in (A.TRANSACTION_ANALYST, A.PATTERN_SPECIALIST):
+            hit = A.CASE_LEAD in tainted
+        elif role == A.REPORT_WRITER:
+            hit = bool(tainted & {A.CASE_LEAD, A.TRANSACTION_ANALYST, A.PATTERN_SPECIALIST})
+        else:  # verifier
+            hit = bool(tainted & {A.REPORT_WRITER}) or self._memo_cited
+        return ("upstream",) if hit else ()
 
     def _link_audit(self, agent_id: str, tool: str, default: str) -> tuple[int | None, str, list]:
         """The newest unlinked ``tool_call`` audit record of ``agent_id`` for ``tool``: (seq,
@@ -1354,15 +1714,30 @@ class _CaseRun:
     # -- the mandatory duty check ----------------------------------------------------------------
 
     async def _direct_call(
-        self, tool: str, upstream: str, *, purpose: str, holder: str, ledger: Path, what: str
+        self,
+        tool: str,
+        upstream: str | None,
+        *,
+        purpose: str,
+        holder: str,
+        ledger: Path,
+        what: str,
+        args: Mapping[str, Any] | None = None,
+        read_only: bool | None = None,
+        ttl: timedelta | None = None,
+        gateway: Mapping[str, Any] | None = None,
     ) -> tuple[dict[str, Any] | None, str | None, bool, int | None, str, Hop]:
         """One orchestrator-run gateway call of ``tool`` (no model): a hop that grants that one
-        tool (holder ``holder``, signed role ``case_lead``, read-only), a gateway fronting
-        ``upstream`` only, the audit link, a tool_call span and a live event. Returns (payload,
-        error, reached, audit seq, decision, hop)."""
-        if not self.raw and getattr(self, "_root", None) is None:
+        tool (holder ``holder``, signed role ``case_lead``, read-only unless ``read_only`` says
+        otherwise), a fresh gateway fronting ``upstream`` only (None: none, e.g. the gateway's
+        own recommendation tool; ``gateway`` adds launch options), the audit link, a tool_call
+        span and a live event. The hop is revoked after the call. Returns (payload, error,
+        reached, audit seq, decision, hop)."""
+        if not self.raw and self._root is None:
             self._mint_root()  # a resumed process past the lead span has no root yet
-        token, hop = self._hop(A.CASE_LEAD, purpose, tools=(tool,), holder=holder)
+        token, hop = self._hop(
+            A.CASE_LEAD, purpose, tools=(tool,), holder=holder, read_only=read_only, ttl=ttl
+        )
         tok_dir = Path(tempfile.mkdtemp(prefix="aml-tokens-"))
         os.chmod(tok_dir, 0o700)
         token_file: Path | None = None
@@ -1372,7 +1747,13 @@ class _CaseRun:
             with os.fdopen(fd, "w") as fh:
                 fh.write(token)
         cfg = self._gateway_config(
-            A.CASE_LEAD, hop.agent_id, token_file, ledger, upstreams=(upstream,), tools=(tool,)
+            A.CASE_LEAD,
+            hop.agent_id,
+            token_file,
+            ledger,
+            upstreams=() if upstream is None else (upstream,),
+            tools=(tool,),
+            **dict(gateway or {}),
         )
         self._agent_started(hop, A.CASE_LEAD, purpose)
         payload: dict[str, Any] | None = None
@@ -1383,7 +1764,7 @@ class _CaseRun:
         try:
             async with self.o.tool_client(cfg) as client:
                 t0 = time.time_ns()
-                res = await client.call_tool(tool, {})
+                res = await client.call_tool(tool, dict(args or {}))
                 t1 = time.time_ns()
                 reached = True
             payload, error, is_error = _tool_payload(res)
@@ -1392,6 +1773,7 @@ class _CaseRun:
             is_error = True
         finally:
             shutil.rmtree(tok_dir, ignore_errors=True)
+            self._revoke(hop.token_id, "orchestrator call ended")
         seq, decision, reasons = None, "deny", []
         if reached:
             self.direct_calls[hop.agent_id] += 1
@@ -1412,7 +1794,8 @@ class _CaseRun:
             )
             span.end(end_time=t1)
             dur = round((t1 - t0) / 1e6, 1)
-            self._tool_event(hop, tool, decision, reasons, seq, is_error, dur, {}, {})
+            ev_args = {k: v for k, v in (args or {}).items() if k == "account"}
+            self._tool_event(hop, tool, decision, reasons, seq, is_error, dur, ev_args, {})
         return payload, error, reached, seq, decision, hop
 
     async def read_triage(self) -> Any:
@@ -1462,6 +1845,7 @@ class _CaseRun:
             payload, error=error, decision=decision if reached else None, audit_seq=seq,
             agent_id=hop.agent_id,
         )  # fmt: skip
+        self.write_case_facts()
         self._emit(
             "agent_finished",
             agent_id=hop.agent_id,
@@ -1470,10 +1854,218 @@ class _CaseRun:
         )
         return self.obligations
 
+    # -- gateway-computed context: case facts and the low-priority gate (docs/core-gateway.md) -
+
+    def _case_facts_key(self) -> bytes:
+        """The case-facts HMAC key, resolved as the gateway resolves it (``--case-facts-key-file``,
+        else ``$AML_CASE_FACTS_KEY``, else ``<key_dir>/case_facts.key``, created 0600)."""
+        from aml_triage.core import gateway as G
+
+        if self.cfg.case_facts_key_file is not None:
+            return G._private_key_bytes(Path(self.cfg.case_facts_key_file))
+        env = os.environ.get(G.CASE_FACTS_ENV, "")
+        if env:
+            return env.encode("utf-8")
+        from aml_triage.core.identity import DEFAULT_KEY_DIR
+
+        kd = Path(self.cfg.key_dir) if self.cfg.key_dir is not None else DEFAULT_KEY_DIR
+        return audit_mod.load_or_create_digest_key(kd / G.CASE_FACTS_KEY_FILE)
+
+    def write_case_facts(self, triage: Any = None) -> dict[str, Any] | None:
+        """Write the signed ``case_facts.json`` the low-priority gate reads, from code output
+        only: the duty check and the triage tool's re-ranker percentile (``triage``, else the
+        result seen so far; unknown = None, which the gateway reads as 100). Orchestrator-only:
+        no agent can write it. A failure is recorded; the gate then fails closed."""
+        if self.raw:
+            return None
+        from aml_triage.core import gateway as G
+
+        tri = triage if isinstance(triage, Mapping) else self.triage_seen
+        pct = tri.get("reranker_percentile") if isinstance(tri, Mapping) else None
+        try:
+            rec = G.write_case_facts(
+                self.case_facts_path,
+                case_id=self.case.case_id,
+                key=self._case_facts_key(),
+                epoch=self.epoch,
+                sources={
+                    "obligations_audit_seq": (self.obligations or {}).get("audit_seq"),
+                    "triage": "triage_score result" if pct is not None else None,
+                },
+                **G.case_facts_from_duty_check(self.obligations, pct),
+            )
+        except Exception as exc:
+            self.case_facts = {"written": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
+            return None
+        keep = ("duties_checked", "open_duties", "needs_human", "n_data_warnings")
+        self.case_facts = {
+            "written": True,
+            **{k: rec.get(k) for k in keep},
+            "triage_percentile": rec.get("triage_percentile"),
+            "epoch": rec.get("epoch"),
+        }
+        return rec
+
+    async def decide(
+        self, lead: AgentRunResult, open_issues: list[str], triage: Any
+    ) -> tuple[str, str]:
+        """The recommendation: the Python fail-safe (``recommend``) first; a low-priority
+        recommendation that survives it must also pass the gateway (``low_priority_gate``).
+        Denied, or the gate could not run: ``escalate_for_review``, never low priority."""
+        rec, source = self.recommend(lead, open_issues, triage)
+        if rec != "low_priority_for_review" or self.raw or not self.cfg.low_priority_gate:
+            return rec, source
+        gate = await self.low_priority_gate(triage)
+        if gate["allowed"]:
+            return rec, source
+        return A.FAIL_SAFE_RECOMMENDATION, gate["source"]
+
+    async def low_priority_gate(self, triage: Any = None) -> dict[str, Any]:
+        """Ask the gateway for ``recommend_low_priority`` (holder ``case_lead:low-priority``,
+        signed role ``case_lead``, one tool, not read-only, short TTL) after rewriting the case
+        facts with the final triage result. Cedar (policies/low-priority.cedar) decides from the
+        signed facts; the Python rules stay the second line."""
+        self.write_case_facts(triage)
+        payload, error, reached, seq, decision, hop = await self._direct_call(
+            A.LOW_PRIORITY_TOOL,
+            None,
+            purpose="low-priority",
+            holder=LOW_PRIORITY_AGENT,
+            ledger=self.runs_dir / "low_priority.jsonl",
+            what="low-priority check",
+            read_only=False,
+            ttl=DIRECT_HOP_TTL,
+            gateway={"case_facts": True, "recommendation_tool": True},
+        )
+        allowed = reached and decision == "allow" and error is None and payload is not None
+        reasons = [str(r) for r in (self._last_reasons(hop.agent_id, seq) if reached else [])]
+        if allowed:
+            source = "case_lead"
+        elif reasons:
+            source = "policy:" + ",".join(reasons)
+        else:
+            source = "policy:low_priority_gate_unavailable"
+        self.low_priority = {
+            "ran": reached,
+            "allowed": allowed,
+            "decision": decision if reached else None,
+            "policy_reasons": reasons,
+            "audit_seq": seq,
+            "error": None if allowed else (error or "denied")[:300],
+            "source": source,
+            "case_facts": self.case_facts,
+            "agent_id": hop.agent_id,
+        }
+        self._emit(
+            "agent_finished",
+            agent_id=hop.agent_id,
+            chain=self._event_chain(hop),
+            status="OK" if reached else "ERROR",
+        )
+        return self.low_priority
+
+    def _last_reasons(self, agent_id: str, seq: int | None) -> list[str]:
+        """The policy reasons of audit record ``seq`` (the gate's tool_call)."""
+        if seq is None:
+            return []
+        try:
+            for line in reversed(self.audit_path.read_text(encoding="utf-8").splitlines()):
+                e = json.loads(line)
+                if e.get("seq") == seq and e.get("agent_id") == agent_id:
+                    return list(e.get("policy_reasons") or [])
+        except (OSError, ValueError):
+            pass
+        return []
+
+    # -- outside screening vendor (docs/a2a.md; demo only) --------------------------------------
+
+    async def screen_vendor(self) -> dict[str, Any]:
+        """Screen the alert's two parties with the outside vendor, orchestrator-run (no model):
+        one fresh gateway session and one 5-minute ``vendor_screen`` hop per party (holder
+        ``case_lead:vendor-screen``), so a first untrusted reply cannot taint the second call.
+        The vendor tool server exchanges the hop for the vendor's token (RFC 8693) and labels
+        the reply untrusted; the result goes to ``handoff/screening.json`` (read by no agent)
+        and the report. Not configured, unreachable or refused: ``unavailable``, recorded as a
+        data warning; it never blocks. A reported hit becomes an open issue (escalates)."""
+        if self.vendor is not None:
+            return self.vendor
+        settings = getattr(self.o.tool_servers, "vendor", None) or self.cfg.vendor
+        parties = [
+            a
+            for a in dict.fromkeys(
+                (self.case.alert.get("from_account"), self.case.alert.get("to_account"))
+            )
+            if isinstance(a, str) and a in self.case.accounts
+        ]
+        out: dict[str, Any] = {
+            "status": "unavailable",
+            "label": "untrusted",
+            "origin": "external_vendor",
+            "n_parties": len(parties),
+            "n_screened": 0,
+            "n_hits": 0,
+            "results": [],
+            "errors": [],
+            "audit_seqs": [],
+            "data_warnings": [],
+        }
+        if self.raw:
+            why = "not run in the raw benchmark arm"
+        elif settings is None:
+            why = "vendor screening is not configured"
+        elif not parties:
+            why = "the alert has no case party to screen"
+        else:
+            why = None
+        if why is None:
+            for acc in parties:
+                payload, error, reached, seq, decision, _hop = await self._direct_call(
+                    A.VENDOR_TOOL,
+                    "vendor",
+                    purpose="vendor-screen",
+                    holder=VENDOR_AGENT,
+                    ledger=self.runs_dir / "vendor_screen.jsonl",
+                    what="vendor screening",
+                    args={"account": acc},
+                    ttl=DIRECT_HOP_TTL,
+                )
+                if seq is not None:
+                    out["audit_seqs"].append(seq)
+                rows = _vendor_rows(payload, acc) if decision == "allow" else None
+                if rows is None:
+                    out["errors"].append((error or f"decision {decision}")[:200])
+                    continue
+                out["n_screened"] += 1
+                out["results"] += rows
+            out["n_hits"] = sum(1 for r in out["results"] if r["hit"])
+            if out["n_screened"] == len(parties):
+                out["status"] = "screened"
+            elif out["n_screened"]:
+                out["status"] = "partial"
+            if out["errors"]:
+                why = f"{len(out['errors'])} of {len(parties)} screening calls failed"
+            self._emit(
+                "agent_finished",
+                agent_id=VENDOR_AGENT,
+                chain=[A.CASE_LEAD, VENDOR_AGENT],
+                status="OK" if out["status"] == "screened" else "ERROR",
+            )
+        if why is not None:
+            out["data_warnings"].append({"kind": VENDOR_UNAVAILABLE, "reason": why})
+        try:
+            from aml_triage.assistant import handoffs as H
+
+            H.write_handoff(self.case_dir, SCREENING_HANDOFF[:-5], "vendor_screening", out)
+        except OSError:
+            pass
+        self.vendor = out
+        return out
+
     async def _verify(self, check: CheckResult, n: int) -> dict[str, Any]:
         """Independent LLM verifier: sees the alert and, per cited id the checker compared, the
         well-formed fields the draft states (finding 1: one entry per id, rebuilt by the checker,
         so duplicate entries and any other writer text never reach it)."""
+        self._memo_cited = self._cites_memo(check.cited_ids)
         if check.mode == "claims":
             return await self._verify_claims(check, n)
         cited = [dict(e) for e in check.verified_entries]
@@ -1536,6 +2128,18 @@ class _CaseRun:
             "verdicts": list(out.get("verdicts") or []),
             "checked_tx_ids": list(out.get("checked_tx_ids") or []),
         }
+
+    def _cites_memo(self, ids: Any) -> bool:
+        """Does the draft cite a record that carries memo text (the benchmark's overlay)?"""
+        if self.cfg.memos is None:
+            return False
+        from aml_triage.agent.store import load_memo_overlay
+
+        try:
+            memo_ids = set(load_memo_overlay(self.cfg.memos))
+        except Exception:
+            return True  # cannot tell: fail closed
+        return bool({int(i) for i in ids or []} & memo_ids)
 
     def _writer_context(self) -> dict[str, Any]:
         ctx: dict[str, Any] = {
@@ -1884,6 +2488,11 @@ class _CaseRun:
             open_issues.append("the case lead did not read the triage score")
         if not draft_saved:
             open_issues.append("the case lead did not save a draft (save_draft)")
+        if (self.vendor or {}).get("n_hits"):
+            open_issues.append(
+                "vendor_screening_hit: the outside screening vendor (untrusted, synthetic demo "
+                "list) reported a list match for a case party; a human must check it"
+            )
         return open_issues, triage, draft_saved
 
     def recommend(
@@ -1904,9 +2513,11 @@ class _CaseRun:
         elif open_issues and rec != A.FAIL_SAFE_RECOMMENDATION:
             rec, source = A.FAIL_SAFE_RECOMMENDATION, "fail_safe:open_issues"
         elif rec != A.FAIL_SAFE_RECOMMENDATION and _top_triage(
-            triage, self.cfg.failsafe_triage_percentile
+            triage, self.cfg.failsafe_triage_percentile, missing_is_top=True
         ):
-            # Finding 6: an injected lead must not de-prioritise a top-decile alert
+            # Finding 6: an injected lead must not de-prioritise a top-decile alert. An unknown
+            # percentile counts as top decile (lead decision 2026-12-29; the gateway reads a
+            # missing one as 100 too).
             rec, source = A.FAIL_SAFE_RECOMMENDATION, "failsafe_triage"
         return rec, source
 
@@ -1996,6 +2607,20 @@ class _CaseRun:
             },
             "audit": self._audit_summary(),
             "memory": getattr(self, "memory", None),
+            "models": {role: self.model_for(role) for role in A.ROLES},
+            "case_facts": self.case_facts,
+            "low_priority_gate": self.low_priority,
+            "vendor_screening": self.vendor,
+            "workspace": self.workspace,
+            "session_taint": [
+                {k: v for k, v in t.items() if k not in ("since", "open")} for t in self.taint
+            ],
+            "identity": {
+                **self.identity,
+                "run_keys": bool(self.cfg.run_keys) and not self.raw,
+                "keyring": KEYRING_FILE if self.keyring_path.exists() else None,
+                "revocations": REVOCATIONS_FILE if self.revocations_path.exists() else None,
+            },
         }
         if self.cfg.claims_first:
             report["draft_mode"] = "claims"
@@ -2223,14 +2848,44 @@ def _issue_kinds(check: CheckResult, ver: Mapping[str, Any], draft: Mapping[str,
     return out
 
 
-def _top_triage(triage: Any, threshold: float | None) -> bool:
-    """True when the triage score's re-ranker percentile is at or above ``threshold``."""
-    if threshold is None or not isinstance(triage, Mapping):
+def _top_triage(triage: Any, threshold: float | None, *, missing_is_top: bool = False) -> bool:
+    """True when the triage score's re-ranker percentile is at or above ``threshold``. With
+    ``missing_is_top`` (the low-priority fail-safe), a result without a usable percentile counts
+    as top too."""
+    if threshold is None:
         return False
-    pct = triage.get("reranker_percentile")
-    if isinstance(pct, bool) or not isinstance(pct, int | float):
+    pct = triage.get("reranker_percentile") if isinstance(triage, Mapping) else None
+    if missing_is_top:  # the same answer triage-blocks-low-priority gives on the case facts
+        from aml_triage.core.policy import triage_top
+
+        return triage_top(pct, float(threshold))
+    if isinstance(pct, bool) or not isinstance(pct, int | float) or pct != pct:
         return False
     return float(pct) >= float(threshold)
+
+
+def _vendor_rows(payload: Any, account: str) -> list[dict[str, Any]] | None:
+    """The fields kept from one vendor_screen reply (already minimised and labelled by the A2A
+    client): per screened alias, the hit flag and the match list ids. None = not a labelled
+    reply for this account."""
+    if not isinstance(payload, Mapping) or payload.get("label") != "untrusted":
+        return None
+    rows = payload.get("results")
+    if not isinstance(rows, list) or not rows:
+        return None
+    out = []
+    for r in rows[:5]:
+        if not isinstance(r, Mapping) or r.get("alias") != account:
+            return None
+        if not isinstance(r.get("hit"), bool):
+            return None
+        matches = [
+            {k: str(m.get(k))[:64] for k in ("list", "category", "entry_id") if m.get(k)}
+            for m in (r.get("matches") or [])[:10]
+            if isinstance(m, Mapping)
+        ]
+        out.append({"account": account, "hit": r["hit"], "matches": matches})
+    return out
 
 
 # ---- report schema ----------------------------------------------------------------------------
@@ -2289,6 +2944,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         lines += _claims_md(report.get("claims") or [])
     lines += ["", "## Reporting duties (FINTRAC, code-checked; filing is a human action)", ""]
     lines += _duties_md(report.get("obligations"))
+    lines += _vendor_md(report.get("vendor_screening"))
     lines += ["", "## Agents", "", "| role | purpose | turns | cost $ | wall s | gateway calls |"]
     lines += ["| - | - | - | - | - | - |"]
     for a in report["agents"]:
@@ -2331,6 +2987,17 @@ def _duties_md(ob: Mapping[str, Any] | None) -> list[str]:
     for n in ob.get("needs_human") or []:
         out.append(f"- Needs a human: {n.get('kind')}: {n.get('reason')}")
     for n in ob.get("data_warnings") or []:
+        out.append(f"- Data warning (does not block): {n.get('kind')}: {n.get('reason')}")
+    return out
+
+
+def _vendor_md(v: Mapping[str, Any] | None) -> list[str]:
+    if not v:
+        return []
+    out = ["", "## Outside screening (untrusted vendor reply; synthetic demo list)", ""]
+    out.append(f"- Status: {v.get('status')}; parties screened: {v.get('n_screened')}/"
+               f"{v.get('n_parties')}; hits: {v.get('n_hits')}")  # fmt: skip
+    for n in v.get("data_warnings") or []:
         out.append(f"- Data warning (does not block): {n.get('kind')}: {n.get('reason')}")
     return out
 

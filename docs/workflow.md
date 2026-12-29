@@ -43,27 +43,28 @@ open_case ─► triage ─► investigate ─(delegate(report_writer))─► [o
                           │                                              └────────┘              │
                           │ (lead finished)                                                      │
                           ▼                                        (no issues / revised) ────────┘
-                    [obligations] ─► failsafe ─► recommend ─┬─(review = none)─────────► finalize ─► END
+                    [obligations] ─► vendor_screen ─► failsafe ─► recommend ─┬─(review = none)─► finalize ─► END
                                                             └─(optional/required)─► human_review ─┘
                                                                                     (interrupt)
 ```
 
 `[obligations]` is the mandatory duty check. It runs once per epoch: the first time the lead asks
 for a draft (before `draft`), or right after the lead finishes if it never asked for one. When it
-already ran in this epoch, `investigate` routes straight to `draft` or `failsafe`.
+already ran in this epoch, `investigate` routes straight to `draft` or `vendor_screen`.
 
 | Node | Kind | What it does | Writes to state | Retry |
 | - | - | - | - | - |
 | `open_case` | deterministic | `attach()`: id check, 0700 dirs, case index (once), accounts file; `handoff/case.json` | `case_ref` | 3× on OSError |
-| `triage` | deterministic | pass-through for now (see "Not done yet") | `triage_source` | 3× |
+| `triage` | deterministic | legacy drafts: pass-through (the lead reads `triage_score` itself). Claims-first: the orchestrator's own `triage_score` read (`case_lead:triage-read`) | `triage_source` | 3× |
 | `investigate` | agentic | first visit: mint the root token, start the lead; later visits: hand the writer result to the lead, which is waiting in its `delegate` call | `epoch`, `phase`, `task_ref` or `investigate_ref` | none (a crash restarts the lead span) |
-| `obligations` | deterministic (gateway call, no model) | `_CaseRun.check_obligations()`: `reporting_obligations` through an orchestrator-run gateway; the typed duty check goes to `handoff/e<epoch>_obligations.json` with its hop and call count | `obligations_ref`, `obligations_epoch`, `duties_checked`, `open_duties`, `needs_human_count`, `n_data_warnings` | none (re-running it is safe: the tool is idempotent) |
+| `obligations` | deterministic (gateway call, no model) | `_CaseRun.check_obligations()`: `reporting_obligations` through an orchestrator-run gateway, then the signed `case_facts.json` (duty facts + triage percentile, code output only); the typed duty check goes to `handoff/e<epoch>_obligations.json` with its hop, call count and facts | `obligations_ref`, `obligations_epoch`, `duties_checked`, `open_duties`, `needs_human_count`, `n_data_warnings` | none (re-running it is safe: the tool is idempotent) |
 | `draft` | agent (writer) | writer run with a fresh hop; the writer's input carries the duty check | `draft_ref`, `draft_schema_ok` | none |
 | `check` | deterministic | citation checker on the draft read back from `draft_ref`, plus the duty, `ref:` and model-output claim rules | `check_ref`, `check_ok`, `n_check_issues` | 3× |
 | `verify` | agent (verifier) | verifier run with a fresh hop; issue list | `verify_ref`, `issues_ref`, `n_writer_issues`, `writer_issue_kinds` | none |
 | `revise` | agent (writer) | the one revision round (`revisions` lives in state, so the cap survives a resume) | `draft_ref`, `revisions` | none |
-| `failsafe` | deterministic | open issues, the lead's triage result, `draft_saved` | `failsafe_ref`, `n_open_issues`, `triage_percentile` | 3× |
-| `recommend` | deterministic | the fail-safe rules over the lead's recommendation (duty rules included) | `recommendation`, `recommendation_source` | 3× |
+| `vendor_screen` | deterministic (gateway calls, no model) | `_CaseRun.screen_vendor()`: the alert's two parties with the outside vendor over A2A (docs/a2a.md), one fresh gateway session and one 5-minute `vendor_screen` hop per party (holder `case_lead:vendor-screen`, no launch taint). The untrusted reply goes to `handoff/screening.json` and the report, never to an agent. Not configured / unreachable / refused: `unavailable` + a `vendor_screening_unavailable` data warning; it never blocks. A hit is an open issue (escalates) | `vendor_ref`, `vendor_epoch`, `vendor_status` | none |
+| `failsafe` | deterministic | open issues (a vendor hit included), the lead's triage result, `draft_saved` | `failsafe_ref`, `n_open_issues`, `triage_percentile` | 3× |
+| `recommend` | deterministic + one gateway call | the fail-safe rules over the lead's recommendation (duty rules included; a missing percentile counts as top decile); a low-priority recommendation that survives them is asked of the gateway (`recommend_low_priority`, holder `case_lead:low-priority`, not read-only, 5 min, `--case-facts --recommendation-tool`); a denial or an unreachable gateway escalates (`policy:<rule ids>`). Then the run's keys and root token end | `recommendation`, `recommendation_source`, `low_priority_ref` | 3× |
 | `human_review` | interrupt | only if `review != none`; one `interrupt()` with a typed `ReviewRequest` | `review` | n/a |
 | `finalize` | deterministic | memory seal, audit summary + head anchor, report.json / report.md, then the memory v2 case close | `report_ref` | 3× |
 
@@ -206,18 +207,37 @@ alert (the private `case_index.jsonl`, no report.json, a checkpoint with a pendi
 is one it emits `case_opened` from that case's case.json and calls `engine.resume(case_id)`
 instead of opening a new case. A finished case is never resumed.
 
+## Workspace commits, identity and session taint (swarm 3, wired 2026-12-29)
+
+- **Workspace.** `attach()` runs `workspace.init_workspace(case_dir)` (dirs + git repo). Every
+  finished node attempt (`ok` or `interrupted`) is `workspace.commit_step(case_dir, node, attempt,
+  checkpoint_id, visit=...)`, then a `workspace_commit` audit event (it lands in the next step's
+  commit). A git failure is audited with `error` and never fails the case. `step_finished`
+  carries `commit`; `workspace.step_diff(case_dir, commit)` is the per-step diff.
+- **Identity.** `_mint_root` (once per epoch, and again in a resumed process that needs a hop)
+  opens `auth.run_keys(run_id, keyring=<case_dir>/keyring.json)`: the lead signs hops with a
+  fresh in-memory key, audited as `key_registered`. The root carries `txn=run_id`,
+  `scope=aml_investigation`, `requesting_workload=orchestrator`, `audience=aml-triage` and
+  `rctx{trigger, alert_tx}`. Every gateway gets `--agent-keyring`, `--revocations
+  <case_dir>/revoked.jsonl` and `--txn <run_id>`. Each hop is revoked (and audited) when its run
+  or one-call gateway ends; `recommend` (or `_drive`'s `finally`) closes the run keys and
+  revokes the root. Hops, the duty check, the vendor calls and the gate are re-applied after a
+  `restore` from their handoffs (`apply_obligations`, `apply_vendor`, `apply_low_priority`).
+- **Session taint.** The gateway taints a session on every untrusted read. An agent's gateway
+  also starts tainted (`--session-taint upstream`) when its own input carries tainted content:
+  the specialists when the lead's session is tainted (their task is the lead's text), the
+  writer when the lead, analyst or pattern specialist was, the verifier when the writer was or a
+  cited record carries memo text. The lead and the orchestrator's one-call gateways start clean.
+  Per-run taint is in `report.json` (`session_taint`) and in the lead-span snapshot.
+
 ## Not done yet (next half of step 2)
 
-- `triage` is a pass-through. The lead still reads `triage_score` inside `investigate`, and the
-  fail-safe uses that tool result, as in legacy. Making it a real gateway call adds a hop and an
-  audit record, which is a report change, so it is left for later.
 - No `op_id` on `save_draft` / `memory_write`. This only matters when the lead span restarts
   after a crash. It needs the evidence and memory servers (owned elsewhere).
 - Review decisions are not signed yet (v3 phase 4: the analyst's Ed25519 key).
-- Checkpoints are not pruned. Per-case workspace, git commit per node and the plan node come
-  later (v3 #2, component upgrades §5).
+- Checkpoints are not pruned. The plan node comes later (component upgrades §5).
 - `--engine graph` is not the default yet.
 - `episode_reflect` (the lead's one reflection after seal) is not wired: no lead run follows the
   seal.
-- The service's step list (`service/events.py` `STEPS`, `ui/src/live.ts`) does not name
-  `obligations` yet, so the UI step strip does not show it (events still flow).
+- In claims mode the `triage` node's read happens before the lead span, so its hop and audit
+  record fall outside the span's audit window and hop list (a resumed process reads once more).

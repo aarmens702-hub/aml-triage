@@ -259,9 +259,12 @@ export function CasesView() {
 
 // ---- live run ---------------------------------------------------------------------------------
 
+const OPTIONAL_STEPS = new Set<string>(["revise", "obligations", "vendor_screen"]);
+
 function StepStrip({ meta }: { meta: RunMeta }) {
   const steps = STEP_ORDER.filter((s) => (s === "human_review" ? meta.review !== "none" : true))
-    .filter((s) => s !== "revise" || meta.steps.revise);
+    // revise, obligations and vendor_screen show once they ran (older recordings lack the last two)
+    .filter((s) => !OPTIONAL_STEPS.has(s) || meta.steps[s]);
   return (
     <ol className="steps" aria-label="Workflow steps">
       {steps.map((s) => {

@@ -586,6 +586,7 @@ def test_f7_no_agent_visible_string_contains_the_edge_id(tmp_path, authority, ke
         tmp_path, authority, keys, case=FakeCase(alert_id=EDGE_ID), alert_id=EDGE_ID
     )
     needle = str(EDGE_ID)
+    fakes.trust_case_keyring(authority, result.case_dir)  # the run's lead key is ephemeral
     for rec in sdk.records:
         assert needle not in rec.prompt
         assert needle not in rec.options.system_prompt

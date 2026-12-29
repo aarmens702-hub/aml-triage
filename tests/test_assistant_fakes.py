@@ -245,13 +245,57 @@ def analytics_server() -> MCPServer:
     return mcp
 
 
+# Below the top decile, so the lead's low-priority recommendation can stand (a missing percentile
+# counts as top decile: lead decision 2026-12-29).
+TRIAGE_PERCENTILE = 42.0
+# The fake outside vendor's reply (docs/a2a.md shape, already labelled by the A2A client) or, when
+# VENDOR_ERROR is set, its failure. Tests monkeypatch these.
+VENDOR_HIT = False
+VENDOR_ERROR: str | None = None
+
+
+def vendor_server(case_dir: Path) -> MCPServer:
+    """Fake vendor_screen tool server: the labelled reply screen_async would give."""
+    mcp = MCPServer("vendor")
+
+    @mcp.tool()
+    def vendor_screen(account: str) -> dict:
+        """Screen one case account with the outside vendor."""
+        import test_assistant_fakes as me
+
+        if me.VENDOR_ERROR:
+            raise ValueError(me.VENDOR_ERROR)
+        matches = (
+            [{"list": "SYNTH-SANCTIONS", "category": "sanctions", "entry_id": "SYNTH-0001",
+              "display_name": "Synthetic Entity 0001"}]
+            if me.VENDOR_HIT
+            else []
+        )  # fmt: skip
+        return {
+            "label": "untrusted",
+            "origin": "external_vendor",
+            "synthetic": True,
+            "results": [
+                {"alias": account, "party_alias": "pty-abcdefghijklmnop",
+                 "hit": bool(matches), "matches": matches}
+            ],
+        }  # fmt: skip
+
+    return mcp
+
+
 def triage_server() -> MCPServer:
     mcp = MCPServer("triage")
 
     @mcp.tool()
     def triage_score() -> dict:
         """Triage scores for the alert."""
-        return {"detector_score": 0.91, "reranker_score": 0.77, "rank": 12}
+        return {
+            "detector_score": 0.91,
+            "reranker_score": 0.77,
+            "reranker_percentile": TRIAGE_PERCENTILE,
+            "rank": 12,
+        }
 
     return mcp
 
@@ -280,6 +324,21 @@ def inproc_upstream(cmd: list[str]) -> Any:
         return obligations_server(cmd[cmd.index("--log") + 1] if "--log" in cmd else None)
     if "analytics_server" in joined:
         return analytics_server()
+    if "aml_triage.assistant.vendor_server" in joined:
+        return vendor_server(Path(cmd[cmd.index("--case-dir") + 1]))
+    if "workspace_server" in joined:  # the real workspace server, in-process
+        from aml_triage.agent import workspace_server as ws
+
+        ns = ws.parse_args(cmd[3:])
+        return ws.build_server(
+            ws.Workspace(ns.case_dir, ns.agent_id, read_results=ns.read_results,
+                         write=not ns.no_write)
+        )  # fmt: skip
+    if "skills_server" in joined:  # the real skills server, in-process (pinned repo tree)
+        from aml_triage.agent import skills_server as ss
+
+        ns = ss.parse_args(cmd[3:])
+        return ss.build_server(ns.skills_dir, ns.role)
     if "memory_server" in joined:  # the real Phase 3 memory server, in-process
         from aml_triage.agent import memory_server as ms
         from aml_triage.core.memory import MemoryStore, Scope
@@ -354,12 +413,56 @@ else:
     @mcp.tool()
     def triage_score() -> dict:
         """Triage scores."""
-        return {"detector_score": 0.91, "reranker_score": 0.77}
+        return {"detector_score": 0.91, "reranker_score": 0.77, "reranker_percentile": 42.0}
 mcp.run("stdio")
 '''
 
 
 # ---- the fake SDK -------------------------------------------------------------------------------
+
+
+def parse_gateway_args(argv: list[str]) -> Any:
+    """The gateway's own CLI parser on the args the orchestrator generated."""
+    return gw_mod.parse_args(list(argv))
+
+
+def inproc_gateway(ns: Any, token: str, authority: Any) -> Any:
+    """The real ``core.gateway.Gateway``, built in-process from the parsed CLI args as
+    ``gateway.main`` builds it, with the test's Authority (which holds the run's ephemeral keys)
+    and in-process upstreams."""
+    import inspect as _inspect
+
+    ups = [gw_mod.Upstream(f"up{i}", inproc_upstream(c)) for i, c in enumerate(ns.commands)]
+    if getattr(ns, "recommendation_tool", False):
+        ups.append(gw_mod.Upstream("recommendation", gw_mod.recommendation_server()))
+    bind = {"agent_id": ns.agent_id, "case_id": ns.case_id}
+    if getattr(ns, "txn", None):
+        bind["txn"] = ns.txn
+    digest_key, digest_scheme = None, None  # never the repo's data/keys from a test
+    if ns.key_dir or ns.digest_key_file:
+        digest_key, digest_scheme = gw_mod.gateway_digest_key(ns)
+    kw = {
+        "digest_key": digest_key,
+        "digest_scheme": digest_scheme,
+        "always_list": getattr(ns, "always_list", ()),
+        "case_facts": getattr(ns, "case_facts", None),
+        "case_facts_key": gw_mod.read_case_facts_key(ns),
+        "session_taint": getattr(ns, "session_taint", ()),
+        "case_dir": getattr(ns, "case_dir", None),
+        "offload_bytes": getattr(ns, "offload_bytes", 0),
+        "skills_dir": getattr(ns, "skills_dir", None) or gw_mod.default_skills_dir(),
+    }
+    accepted = _inspect.signature(gw_mod.Gateway).parameters
+    return gw_mod.Gateway(
+        ups,
+        token,
+        verify=authority.verify,
+        inspect=authority.inspect,
+        audit=AuditLog(ns.audit),
+        case_accounts=gw_mod.read_case_accounts(ns.case_accounts),
+        bind=bind,
+        **{k: v for k, v in kw.items() if k in accepted},
+    )
 
 
 @dataclass
@@ -449,7 +552,7 @@ class FakeSDK:
             from aml_triage.evals.injection import raw_proxy
 
             return self._gateway_client(cfg, raw_proxy.parse_args(cfg["args"][2:]), None)
-        ns = gw_mod.parse_args(cfg["args"][2:])
+        ns = parse_gateway_args(cfg["args"][2:])
         token = Path(ns.token_file).read_text().strip()
         self.direct.append(ns)
         self.direct_tokens.append(token)
@@ -463,17 +566,7 @@ class FakeSDK:
 
             ups = [gw_mod.Upstream(f"up{i}", inproc_upstream(c)) for i, c in enumerate(ns.commands)]
             return Client(RawProxy(ups, ns.offer).server)
-        gw = gw_mod.Gateway(
-            [gw_mod.Upstream(f"up{i}", inproc_upstream(c)) for i, c in enumerate(ns.commands)],
-            token,
-            verify=self.authority.verify,
-            inspect=self.authority.inspect,
-            audit=AuditLog(ns.audit),
-            case_accounts=gw_mod.read_case_accounts(ns.case_accounts),
-            bind={"agent_id": ns.agent_id, "case_id": ns.case_id},
-            always_list=getattr(ns, "always_list", ()),
-        )
-        return Client(gw.server)
+        return Client(inproc_gateway(ns, token, self.authority).server)
 
     async def _run(self, prompt: str, options: Any):
         cfg = options.mcp_servers["aml"]
@@ -487,7 +580,7 @@ class FakeSDK:
             agent_id = mem[mem.index("--agent-id") + 1]
         else:
             assert cfg["args"][:2] == ["-m", "aml_triage.core.gateway"]
-            ns = gw_mod.parse_args(cfg["args"][2:])
+            ns = parse_gateway_args(cfg["args"][2:])
             token = Path(ns.token_file).read_text().strip()
             agent_id = ns.agent_id
         rec = RunRecord(
@@ -633,3 +726,14 @@ def write_stdio_fake_server(dirpath: Path) -> Path:
 
 
 PY = sys.executable
+
+
+def trust_case_keyring(authority: Any, case_dir: Path) -> dict[str, str]:
+    """Re-register the public halves of a finished run's ephemeral agent keys (the latest entry
+    per agent in ``<case_dir>/keyring.json``), so a test can still inspect and verify the hops
+    that run signed. A live run's keys are discarded when the run ends."""
+    data = json.loads((Path(case_dir) / "keyring.json").read_text())
+    latest = {e["agent_id"]: e["public_key"] for e in data["keys"]}
+    for agent_id, pub in latest.items():
+        authority.register_agent_public_key(agent_id, pub)
+    return latest

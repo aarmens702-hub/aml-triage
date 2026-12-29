@@ -200,10 +200,23 @@ def test_every_node_is_a_graph_step_in_the_audit_chain(tmp_path, authority, keys
     nodes = [s["node"] for s in steps]
     assert nodes == [
         "open_case", "triage", "investigate", "obligations", "draft", "check", "verify",
-        "investigate", "failsafe", "recommend", "finalize",
+        "investigate", "vendor_screen", "failsafe", "recommend", "finalize",
     ]  # fmt: skip
     assert all(s["attempt"] == 1 and s["checkpoint_id"] for s in steps)
-    assert [s["epoch"] for s in steps] == [0, 0] + [1] * 9
+    assert [s["epoch"] for s in steps] == [0, 0] + [1] * 10
+    # each finished step is one git commit of the case workspace, audited after it
+    commits = audit_events(case_dir, "workspace_commit")
+    assert [c["node"] for c in commits] == nodes
+    assert all(c["commit"] and c["checkpoint_id"] == s["checkpoint_id"]
+               for c, s in zip(commits, steps, strict=True))  # fmt: skip
+    from aml_triage.core import workspace
+
+    diff = workspace.step_diff(case_dir, commits[-1]["commit"], patch=False)
+    assert "report.json" in json.dumps(diff)
+    # no vendor configured: a data warning, never a block
+    vs = out.result.report["vendor_screening"]
+    assert vs["status"] == "unavailable" and vs["n_parties"] == 2
+    assert vs["data_warnings"][0]["kind"] == "vendor_screening_unavailable"
     assert "human_review" not in nodes  # review = none never interrupts
     assert out.result.report["audit"]["every_call_audited"]
     st = anyio.run(eng.state, out.case_id)
@@ -214,7 +227,7 @@ def test_every_node_is_a_graph_step_in_the_audit_chain(tmp_path, authority, keys
 def test_state_and_handoffs_hold_no_token_and_no_free_text(tmp_path, authority, keys):
     out, sdk, eng = run_graph(tmp_path, authority, keys, default_scripts())
     tokens = {r.token for r in sdk.records if r.token} | set(sdk.direct_tokens)
-    assert len(tokens) == 6  # five agents and the orchestrator's duty check
+    assert len(tokens) == 7  # five agents, the duty check and the low-priority gate
     blobs = [eng.db_path.read_bytes()]
     blobs += [p.read_bytes() for p in (out.result.case_dir / "handoff").glob("*.json")]
     for tok in tokens:
@@ -321,7 +334,7 @@ def test_resume_after_a_crash_inside_the_lead_span_restarts_it(tmp_path, authori
     ]  # fmt: skip
     assert len(sdk2.records) == 5
     assert r["audit"]["chain_ok"] and r["audit"]["every_call_audited"]
-    assert r["audit"]["n_delegation_events"] == 6  # this epoch's hops only (with the duty check)
+    assert r["audit"]["n_delegation_events"] == 7  # this epoch: + duty check, low-priority gate
     assert r["recommendation"] == "low_priority_for_review"
     steps = audit_events(out.result.case_dir, "graph_step")
     starts = [s for s in steps if s.get("action") == "start_lead"]
@@ -454,8 +467,9 @@ def test_on_event_streams_mailo_events_runner_block(tmp_path, authority, keys):
     assert events[-1]["options"] == ["accept", "escalate", "low_priority", "skip"]
     assert events[-2] == {
         "type": "step_finished", "step": "human_review", "visit": 1, "attempt": 1,
-        "status": "interrupted",
+        "status": "interrupted", "commit": events[-2]["commit"],
     }  # fmt: skip
+    assert len(events[-2]["commit"]) == 40
     anyio.run(lambda: eng.resume("case-test-1", {"decision": "accept", "approver": "a"}))
     kinds = [e["type"] for e in events]
     assert not any(k.startswith("run_") for k in kinds)

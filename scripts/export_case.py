@@ -711,12 +711,46 @@ def _norm_check(raw: dict) -> dict | None:
             )
         else:
             mism.append({"field": str(m), "cited": None, "record": None})
-    return {
+    out = {
         "tx_id": tx_id,
         "status": status if status in ("pass", "fail") else "unchecked",
         "fields_checked": [str(f) for f in _list(raw.get("fields_checked"))],
         "mismatches": mism,
     }
+    if "claims" in raw:  # claims-first: the claim ids resting on this record
+        out["claims"] = [i for i in (_int(x) for x in _list(raw.get("claims"))) if i is not None]
+    return out
+
+
+CLAIM_KINDS = ("flow", "pattern", "duty", "triage", "judgement", "entity")
+CLAIM_TAINT = ("memo_text", "model_output", "writer_judgement")
+
+
+def _norm_claims(report: dict) -> list[dict]:
+    """Claims-first drafts (docs/claims.md): the typed claim records (no claim text), with
+    code status, verifier verdict, code-computed taint and the opinion / model-output flag."""
+    out = []
+    for c in _list(report.get("claims")):
+        if not isinstance(c, dict) or _int(c.get("id")) is None:
+            continue
+        out.append(
+            {
+                "id": _int(c.get("id")),
+                "kind": c.get("kind") if c.get("kind") in CLAIM_KINDS else None,
+                "status": str(c.get("status") or "fail")[:16],
+                "verdict": None if c.get("verdict") is None else str(c.get("verdict"))[:32],
+                "verdict_reason": None
+                if c.get("verdict_reason") is None
+                else str(c.get("verdict_reason"))[:64],
+                "taint": [t for t in _list(c.get("taint")) if t in CLAIM_TAINT],
+                "flag": c.get("flag")
+                if c.get("flag") in ("model_output", "analyst_opinion")
+                else None,
+                "tx_ids": [i for i in (_int(x) for x in _list(c.get("tx_ids"))) if i is not None],
+                "issues": [str(k)[:64] for k in _list(c.get("issues"))],
+            }
+        )
+    return out
 
 
 # ------------------------------------------------------------------------------------------
@@ -1132,6 +1166,7 @@ def build_bundle(
             "narrative_md": narrative,
             "citations": cited,
             "checks": checks,
+            **({"claims": _norm_claims(report)} if report.get("draft_mode") == "claims" else {}),
             "verifier": {
                 "checked_by": (verification or {}).get("checked_by"),
                 "n_pass": sum(c["status"] == "pass" for c in checks),

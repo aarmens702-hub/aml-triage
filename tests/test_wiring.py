@@ -24,6 +24,7 @@ from test_assistant_fakes import (
     default_scripts,
     good_draft,
     lookup,
+    trust_case_keyring,
 )
 
 from aml_triage.assistant import agents as A
@@ -142,6 +143,8 @@ UPSTREAM_MODULES = {
     "memory": "aml_triage.agent.memory_server",
     "obligations": "aml_triage.agent.obligations_server",
     "analytics": "aml_triage.agent.analytics_server",
+    "workspace": "aml_triage.agent.workspace_server",
+    "skills": "aml_triage.agent.skills_server",
 }
 
 
@@ -189,6 +192,7 @@ def test_each_gateway_fronts_its_roles_upstreams_and_the_token_grants_exactly_it
 ):
     result, sdk = run_legacy(tmp_path, authority, keys)
     case_dir = result.case_dir
+    trust_case_keyring(authority, case_dir)  # the run's ephemeral lead key has been discarded
     for rec in sdk.records:
         spec = A.ROLES[rec.role]
         cmds = rec.gateway_args.commands
@@ -217,7 +221,11 @@ def test_each_gateway_fronts_its_roles_upstreams_and_the_token_grants_exactly_it
 
 def test_the_duty_check_token_grants_one_tool_and_nothing_else(tmp_path, authority, keys):
     result, sdk = run_legacy(tmp_path, authority, keys)
-    (ns,), (token,) = sdk.direct, sdk.direct_tokens
+    trust_case_keyring(authority, result.case_dir)
+    ((ns, token),) = [
+        (n, t) for n, t in zip(sdk.direct, sdk.direct_tokens, strict=True)
+        if n.agent_id == DUTY_CHECK_AGENT
+    ]  # fmt: skip
     p = authority.inspect(token)
     assert p.tools == frozenset({A.OBLIGATIONS_TOOL}) and p.read_only
     assert p.chain == ("case_lead", DUTY_CHECK_AGENT) and p.hop_signed == (True,)
@@ -376,7 +384,8 @@ def test_graph_lead_without_draft_goes_obligations_then_failsafe(tmp_path, autho
     out = anyio.run(eng.start, 4242)
     nodes = [s["node"] for s in audit_events(out.result.case_dir, "graph_step")]
     assert nodes == [
-        "open_case", "triage", "investigate", "obligations", "failsafe", "recommend", "finalize",
+        "open_case", "triage", "investigate", "obligations", "vendor_screen", "failsafe",
+        "recommend", "finalize",
     ]  # fmt: skip
     r = out.result.report
     assert r["obligations"]["duties_checked"]
@@ -573,7 +582,7 @@ def test_graph_emits_agent_and_tool_events_that_the_service_accepts(tmp_path, au
     finished = [e for e in events if e["type"] == "agent_finished"]
     assert [e["agent_id"] for e in started] == [
         "case_lead", "transaction_analyst", "pattern_specialist", DUTY_CHECK_AGENT,
-        "report_writer", "verifier",
+        "report_writer", "verifier", "case_lead:low-priority",
     ]  # fmt: skip
     assert len(finished) == len(started) and all(e["status"] == "OK" for e in finished)
     lead = started[0]
@@ -749,3 +758,222 @@ def test_every_granted_memory_v2_tool_is_permitted_by_cedar(tmp_path, authority,
     assert set(seen) == expected
     denied = {k: v for k, v in seen.items() if v != "allow"}
     assert denied == {}, denied
+
+
+# ---- 7. swarm-3 pieces in the live workflow (docs/sprints/2026-12-29-overnight.md) --------------
+
+VENDOR = "case_lead:vendor-screen"
+
+
+def _vendor():
+    from aml_triage.assistant.orchestrator import VendorSettings
+
+    return VendorSettings("http://127.0.0.1:1", "http://127.0.0.1:2")
+
+
+def test_vendor_screening_runs_one_fresh_session_per_party(tmp_path, authority, keys):
+    sdk = FakeSDK(authority, default_scripts())
+    case = FakeCase()
+    orch = _orch(tmp_path, authority, keys, sdk, case=case, vendor=_vendor())
+    eng = GraphEngine(orch, load_case=lambda cid: case)
+    out = anyio.run(eng.start, 4242)
+    r = out.result.report
+    vs = r["vendor_screening"]
+    assert vs["status"] == "screened" and vs["n_parties"] == vs["n_screened"] == 2
+    assert vs["label"] == "untrusted" and vs["n_hits"] == 0 and vs["data_warnings"] == []
+    assert {x["account"] for x in vs["results"]} == {A1, FakeCase().alert["to_account"]}
+    calls = [ns for ns in sdk.direct if ns.agent_id == VENDOR]
+    assert len(calls) == 2  # one gateway (one session) per party
+    for ns in calls:
+        assert ns.session_taint == [] and not ns.recommendation_tool  # fresh, untainted
+        assert any("aml_triage.assistant.vendor_server" in " ".join(c) for c in ns.commands)
+    hops = [h for h in r["hops"] if h["agent_id"] == VENDOR]
+    assert len(hops) == 2 and all(h["tools"] == [A.VENDOR_TOOL] and h["read_only"] for h in hops)
+    assert r["audit"]["every_call_audited"] and r["audit"]["by_agent"][VENDOR]["calls"] == 2
+    assert r["recommendation"] == "low_priority_for_review"  # a clean screen changes nothing
+    stored = json.loads((out.result.case_dir / "handoff" / "screening.json").read_text())
+    assert stored["data"]["label"] == "untrusted"
+    # no agent ever sees the vendor's reply
+    assert all("SYNTH" not in rec.prompt for rec in sdk.records)
+
+
+def test_a_vendor_hit_is_an_open_issue_and_escalates(tmp_path, authority, keys, monkeypatch):
+    monkeypatch.setattr(F, "VENDOR_HIT", True)
+    result, _ = run_legacy(tmp_path, authority, keys, vendor=_vendor())
+    r = result.report
+    assert r["vendor_screening"]["n_hits"] == 2
+    assert any(i.startswith("vendor_screening_hit") for i in r["open_issues"])
+    assert r["recommendation"] == "escalate_for_review"
+
+
+def test_an_unreachable_vendor_is_a_data_warning_and_never_blocks(
+    tmp_path, authority, keys, monkeypatch
+):
+    monkeypatch.setattr(F, "VENDOR_ERROR", "connection refused")
+    result, _ = run_legacy(tmp_path, authority, keys, vendor=_vendor())
+    r = result.report
+    vs = r["vendor_screening"]
+    assert vs["status"] == "unavailable" and len(vs["errors"]) == 2
+    assert vs["data_warnings"][0]["kind"] == "vendor_screening_unavailable"
+    assert r["recommendation"] == "low_priority_for_review" and r["open_issues"] == []
+    assert "vendor_screening_unavailable" in result.report_md_path.read_text()
+
+
+def test_low_priority_goes_through_the_gateway_and_a_denial_escalates(
+    tmp_path, authority, keys, monkeypatch
+):
+    result, sdk = run_legacy(tmp_path / "ok", authority, keys)
+    r = result.report
+    gate = r["low_priority_gate"]
+    assert (
+        gate["allowed"]
+        and gate["decision"] == "allow"
+        and r["recommendation_source"] == "case_lead"
+    )
+    (ns,) = [n for n in sdk.direct if n.agent_id == "case_lead:low-priority"]
+    assert ns.recommendation_tool and ns.commands == []
+    assert ns.case_facts == (result.case_dir / "case_facts.json").resolve()
+    facts = json.loads(ns.case_facts.read_text())
+    assert facts["duties_checked"] and facts["triage_percentile"] == 42
+    assert r["case_facts"]["written"] and r["case_facts"]["triage_percentile"] == 42
+    # a tampered facts file reads as "duties not checked": the gateway denies, Python escalates
+    real = F.inproc_gateway
+
+    def tamper(ns, token, authority):
+        if ns.case_facts:
+            f = Path(ns.case_facts)
+            f.write_text(f.read_text().replace('"open_duties": 0', '"open_duties": 1'))
+        return real(ns, token, authority)
+
+    monkeypatch.setattr(F, "inproc_gateway", tamper)
+    result, _ = run_legacy(tmp_path / "bad", authority, keys)
+    r = result.report
+    assert r["recommendation"] == "escalate_for_review"
+    assert r["recommendation_source"].startswith("policy:")
+    assert "duties-must-be-checked" in r["low_priority_gate"]["policy_reasons"]
+    assert r["low_priority_gate"]["allowed"] is False
+
+
+def test_a_missing_triage_percentile_blocks_low_priority_in_python(
+    tmp_path, authority, keys, monkeypatch
+):
+    monkeypatch.setattr(F, "TRIAGE_PERCENTILE", None)
+    result, sdk = run_legacy(tmp_path, authority, keys)
+    assert result.report["recommendation_source"] == "failsafe_triage"
+    assert not [n for n in sdk.direct if n.agent_id == "case_lead:low-priority"]
+
+
+def test_model_per_role_is_used_and_recorded(tmp_path, authority, keys):
+    result, sdk = run_legacy(
+        tmp_path, authority, keys, model_per_role={"verifier": "sonnet", "report_writer": "opus"}
+    )
+    models = {rec.role: rec.options.model for rec in sdk.records}
+    assert models == {
+        "case_lead": "haiku", "transaction_analyst": "haiku", "pattern_specialist": "haiku",
+        "report_writer": "opus", "verifier": "sonnet",
+    }  # fmt: skip
+    assert result.report["models"]["verifier"] == "sonnet"
+    assert result.report["models"]["case_lead"] == "haiku"
+    with pytest.raises(ValueError, match="unknown roles"):
+        _orch(tmp_path, authority, keys, None, model_per_role={"intern": "opus"})
+
+
+def test_parse_model_per_role():
+    from aml_triage.assistant.orchestrator import parse_model_per_role
+
+    assert parse_model_per_role("verifier=sonnet, report_writer=opus") == {
+        "verifier": "sonnet",
+        "report_writer": "opus",
+    }
+    assert parse_model_per_role(["verifier=sonnet", "case_lead=haiku"])["case_lead"] == "haiku"
+    for bad in ("verifier", "intern=opus", "=x"):
+        with pytest.raises(ValueError):
+            parse_model_per_role(bad)
+
+
+def test_workspace_is_a_git_repo_and_agents_get_ws_and_skills(tmp_path, authority, keys):
+    result, sdk = run_legacy(tmp_path, authority, keys)
+    case_dir = result.case_dir
+    assert (case_dir / ".git").is_dir() and result.report["workspace"] == {"ready": True}
+    analyst = sdk.by_role("transaction_analyst")[0]
+    assert {"mcp__aml__ws_read", "mcp__aml__ws_write"} <= set(analyst.offered)
+    assert {"mcp__aml__skill_list", "mcp__aml__skill_get"} <= set(analyst.offered)
+    assert "Skills (skill_list, skill_get)" in analyst.options.system_prompt
+
+
+def test_investigate_cli_sets_claims_models_and_vendor():
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import investigate
+
+    ns = investigate.parse_args([
+        "--alert-id", "7", "--claims-first", "--model-per-role", "verifier=sonnet",
+        "--vendor", "http://127.0.0.1:8781,http://127.0.0.1:8782",
+    ])  # fmt: skip
+    cfg = investigate.apply_config_args(OrchestratorConfig(), ns)
+    assert cfg.claims_first and cfg.model_per_role == {"verifier": "sonnet"}
+    assert cfg.vendor.as_url.endswith("8781") and cfg.vendor.vendor_url.endswith("8782")
+    cfg = investigate.apply_config_args(
+        OrchestratorConfig(), investigate.parse_args(["--alert-id", "7"])
+    )
+    assert not cfg.claims_first and cfg.model_per_role == {} and cfg.vendor is None
+    with pytest.raises(SystemExit):
+        investigate.parse_args(["--alert-id", "7", "--vendor", "only-one-url"])
+
+
+async def _analyst_reads_its_own_note(agent):
+    """A scratch note is labelled untrusted: reading it back taints the analyst's session."""
+    await agent.call("ws_write", {"path": "notes.md", "text": "A1 pays three accounts"})
+    text, err = await agent.call("ws_read", {"path": "notes.md"})
+    assert not err, text
+    return await analyst_script(agent)
+
+
+def test_session_taint_propagates_downstream_only(tmp_path, authority, keys):
+    scripts = default_scripts(transaction_analyst=_analyst_reads_its_own_note)
+    result, sdk = run_legacy(tmp_path, authority, keys, scripts)
+    launch = {rec.role: rec.gateway_args.session_taint for rec in sdk.records}
+    # the analyst starts clean and is tainted by its read; the specialist's input is the
+    # lead's (clean) task; the writer gets the analyst's findings, so it starts tainted, and
+    # the verifier checks the tainted writer's values, so it starts tainted too
+    assert launch["transaction_analyst"] == [] and launch["pattern_specialist"] == []
+    assert launch["case_lead"] == [] and launch["report_writer"] == ["upstream"]
+    assert launch["verifier"] == ["upstream"]  # the writer's session was tainted
+    log = {t["role"]: t for t in result.report["session_taint"]}
+    assert log["transaction_analyst"]["tainted"] and "untrusted_label" in str(
+        log["transaction_analyst"]["sources"]
+    )
+    assert not log["pattern_specialist"]["tainted"] and not log["case_lead"]["tainted"]
+    # the orchestrator's own one-call gateways always start clean
+    assert all(ns.session_taint == [] for ns in sdk.direct)
+
+
+def test_the_vendor_tool_server_offers_one_account_per_call(tmp_path, monkeypatch):
+    from mcp import Client
+
+    from aml_triage.a2a import client as a2a_client
+    from aml_triage.assistant import vendor_server as vs
+
+    seen = []
+
+    async def fake_screen(case_dir, aliases, **kw):
+        seen.append((list(aliases), kw["subject_token"], kw["digest_key"], kw["agent_id"]))
+        return {"label": "untrusted", "results": [{"alias": aliases[0], "hit": False}]}
+
+    monkeypatch.setattr(a2a_client, "screen_async", fake_screen)
+    ns = vs.parse_args([
+        "--case-dir", str(tmp_path), "--token-file", str(tmp_path / "t"),
+        "--as-url", "http://a", "--vendor-url", "http://v",
+    ])  # fmt: skip
+    srv = vs.build_server(ns, subject_token="hop", config=object(), digest_key=b"k" * 32)
+
+    async def go():
+        async with Client(srv) as c:
+            tools = [t.name for t in (await c.list_tools()).tools]
+            res = await c.call_tool("vendor_screen", {"account": A1})
+            return tools, res
+
+    tools, res = anyio.run(go)
+    assert tools == ["vendor_screen"] and not res.is_error
+    assert seen == [([A1], "hop", b"k" * 32, "case_lead:vendor-screen")]

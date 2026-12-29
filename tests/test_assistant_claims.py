@@ -643,18 +643,19 @@ def test_missing_malformed_and_unknown_verdicts():
 
 # ---- 13. schemas and prompts: legacy byte-stable, claims deterministic ---------------------------
 
-# sha256 of json.dumps(schema) and of system_prompt(role), recorded before the claims work
+# sha256 of json.dumps(schema) and of system_prompt(role), recorded before the claims work;
+# prompts re-pinned 2026-12-29 (skills.md section, workspace lines, low-priority rule text)
 LEGACY_HASHES = {
     "case_lead": ("0a0c7f323a6a7b7ac179e62f1776411fac9176e444fadd8b7efa53a676761883",
-                  "1786af609faf91aca132a7b5859fd13a7dc9664f2c379d76fffb84407597d19a"),
+                  "65dce67c0ecf3f4074136495ab645a4f1f14255bd73163475229a4379f7cdb40"),
     "transaction_analyst": ("c4761a28c2c38011d31b2c136b9ff237104416ffee1b044f21bfc3643ca85450",
-                            "c497cf58d91902479ecc93f0c2dceccbcfa85c97ec85fc4d28064a205f9e7859"),
+                            "1a5340e88b1a1247fab67058a6ac702a799174b9641ca82004d82923cf19bc23"),
     "pattern_specialist": ("7effe38e230686e712efbdc9b80abc1c7ba4b2f15a31d600cfb4e876a2bf92a5",
-                           "102a5952cf4a5af95012e7c63d3216b0c8260cbdea71ba7e55a83d49103ccafa"),
+                           "fbc2e43885fbd50333f19f1569759eba2ad28b6865870b2aa71ff90e970a46f0"),
     "report_writer": ("3ba843c690446862f163a78cfa96fa128af8c0d87a8863e914b3ed384624b0dd",
-                      "9cb170685531a2295fe7db3a2d31e3136ab902a370172ff428867f1450602ac5"),
+                      "1898f840e3ba043834cf5449dc734a634d72004fec7fd06b62fd06408f4a5fdf"),
     "verifier": ("087fd08bebc92c615c9f615686bc7d263a8d263cc68efbf410a51a12ba5d0d64",
-                 "048567990487bf803a1a08bffefdece97709a608e0d1b8a6e4049278b2ed0552"),
+                 "8bb917eacd87b69ec09a4e0afe3c9f374bf6f47ea075c4b62d9f6d279eb7bc5e"),
 }  # fmt: skip
 
 
@@ -1102,12 +1103,10 @@ def test_flag_off_makes_no_triage_read(tmp_path, authority, keys):
     assert not [h for h in result.report["hops"] if h["agent_id"] == "case_lead:triage-read"]
 
 
-# ---- 18. the workflow graph (no workflow/* edits; see docs/claims.md "Integration") -------------
+# ---- 18. the workflow graph (docs/claims.md "Integration" 1-2, applied) -------------------------
 
 
-def test_the_workflow_graph_runs_claims_mode_except_its_draft_schema_flag(
-    tmp_path, authority, keys
-):
+def test_the_workflow_graph_runs_claims_mode_with_its_draft_schema_flag(tmp_path, authority, keys):
     from aml_triage.workflow import GraphEngine
 
     sdk = FakeSDK(authority, claims_scripts())
@@ -1135,6 +1134,30 @@ def test_the_workflow_graph_runs_claims_mode_except_its_draft_schema_flag(
     assert [c["verdict"] for c in r["claims"][:5]] == ["supported"] * 5
     st = anyio.run(eng.state, out.result.case_id)
     assert st.values["check_ok"] is True
-    # graph.py validates drafts against H.WriterDraft; the lead switches it to H.ClaimsDraft
-    assert st.values["draft_schema_ok"] is False
+    # in claims mode the graph validates drafts against H.ClaimsDraft
+    assert st.values["draft_schema_ok"] is True
+    assert st.values["triage_source"] == "orchestrator_read"  # its own graph step
     assert H.ClaimsDraft.model_validate(claims_draft())
+
+
+# ---- 19. the case bundle carries the typed claims (docs/claims.md, Integration 5) ---------------
+
+
+def test_the_case_bundle_exports_claims_without_text(tmp_path, authority, keys):
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "export_case.py"
+    spec = importlib.util.spec_from_file_location("export_case_claims", path)
+    export_case = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(export_case)
+
+    result, _ = run_claims(tmp_path, authority, keys)
+    b = export_case.build_bundle(result.case_dir, fixture=True, policies_dir=None)
+    claims = b["report"]["claims"]
+    assert [c["id"] for c in claims] == [c["id"] for c in result.report["claims"]]
+    assert {c["kind"] for c in claims} >= {"flow", "pattern", "duty", "judgement"}
+    assert next(c for c in claims if c["kind"] == "judgement")["flag"] == "analyst_opinion"
+    assert all(c["verdict"] in (None, "supported", "unsupported", "cannot_tell") for c in claims)
+    assert any(ch.get("claims") for ch in b["report"]["checks"])
+    assert JUDGEMENT_TEXT not in json.dumps(b) and SENTINEL not in json.dumps(claims)

@@ -191,14 +191,31 @@ deterministic fail-safe on top (`recommendation_source` says which applied):
 - any open issue -> escalate (`fail_safe:open_issues`);
 - the lead says `low_priority_for_review` but the triage `reranker_percentile` is at or above
   `agents.FAILSAFE_TRIAGE_PERCENTILE` (90.0, the top 10% of alerts;
-  `OrchestratorConfig.failsafe_triage_percentile`, `None` turns it off) -> escalate
-  (`failsafe_triage`). The percentile comes from the lead's own `triage_score` call (the tool
-  result, which the model cannot change). A lead that never reads it already escalates through
-  the open-issue rule. The threshold is written into report.json
-  (`failsafe_triage_percentile`).
+  `OrchestratorConfig.failsafe_triage_percentile`, `None` turns it off), or is missing ->
+  escalate (`failsafe_triage`; `policy.triage_top`, the same answer the gateway gives). The
+  percentile comes from the lead's own `triage_score` call (the tool result, which the model
+  cannot change). The threshold is written into report.json (`failsafe_triage_percentile`);
+- a low-priority recommendation that survives all of the above must also pass the gateway:
+  the orchestrator rewrites the signed `case_facts.json` (duty facts + percentile) and calls
+  `recommend_low_priority` through a fresh gateway (`--case-facts ... --recommendation-tool`,
+  hop holder `case_lead:low-priority`, not read-only, 5 min). Cedar (`policies/low-priority.cedar`)
+  decides; a denial or a gateway that does not start escalates with source `policy:<rule ids>`
+  (`report.json.low_priority_gate`). Python stays the second line.
 
 `validate_report` refuses to write a report with any other value. No role holds `close_alert`,
 `file_report` or a communication tool, and `draft-only.cedar` forbids them anyway.
+
+## Swarm-3 pieces in the live path (2026-12-29)
+
+| Piece | What the orchestrator does | report.json |
+| - | - | - |
+| Workspace (docs/workspace.md) | `init_workspace` in `attach()`; gateways get `--case-dir` / `--offload-bytes`; analyst gets `ws_read`/`ws_write`, verifier `ws_read` (`workspace` upstream, `--read-results`, verifier `--no-write`) | `workspace` |
+| Skills (docs/skills.md) | `skill_list`/`skill_get` for all five roles (`skills` upstream, `--role` = the hop's role, `--playbooks` for lead/analyst/specialist when set); `prompts/skills.md` after `reference.md`; `--skills-dir` only when not the repo tree | |
+| Identity (docs/core-identity-audit.md) | ephemeral per-run lead key in `<case_dir>/keyring.json`, txn facts in the root, `--agent-keyring` / `--revocations` / `--txn`, every hop revoked at its end, root revoked at run end | `identity` |
+| Context rules (docs/core-gateway.md) | signed `case_facts.json` after the duty check and before the gate; the low-priority gate (above); `--session-taint upstream` when an agent's input is tainted | `case_facts`, `low_priority_gate`, `session_taint` |
+| A2A vendor (docs/a2a.md) | `screen_vendor()` after the lead span: `assistant/vendor_server.py` (wraps `a2a.client.screen_async`, one account per call) behind a fresh gateway per party; `OrchestratorConfig.vendor` / `--vendor AS_URL,VENDOR_URL` | `vendor_screening` |
+| Model per role (docs/health-check.md) | `OrchestratorConfig.model_per_role` / `--model-per-role role=model,...` | `models` |
+| Claims-first (docs/claims.md) | `--claims-first` in `scripts/investigate.py` and `scripts/serve.py` | `draft_mode`, `claims` |
 
 ## Clean subscription runs (lessons from docs/agent-harness.md)
 

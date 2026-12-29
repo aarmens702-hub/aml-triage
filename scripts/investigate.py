@@ -4,6 +4,8 @@
     nice -n 10 uv run python scripts/investigate.py --engine graph --alert-id 812710 [--review none]
     nice -n 10 uv run python scripts/investigate.py --engine graph --resume <case_id> \
         [--decision accept|escalate|low_priority|skip --approver <id>]
+    # options: --claims-first, --model-per-role verifier=sonnet,report_writer=sonnet,
+    #          --vendor http://127.0.0.1:8781,http://127.0.0.1:8782 (scripts/run_vendor.py serve)
 
 ``--engine legacy`` (the default for now) runs ``Orchestrator.investigate``; ``--engine graph``
 runs the same steps as a checkpointed LangGraph workflow (docs/workflow.md).
@@ -22,7 +24,46 @@ import json
 import sys
 from pathlib import Path
 
-from aml_triage.assistant.orchestrator import Orchestrator, OrchestratorConfig
+from aml_triage.assistant.orchestrator import (
+    Orchestrator,
+    OrchestratorConfig,
+    VendorSettings,
+    parse_model_per_role,
+)
+
+
+def add_config_args(p: argparse.ArgumentParser) -> None:
+    """Options shared with scripts/serve.py's graph runner."""
+    p.add_argument(
+        "--claims-first", action="store_true", help="typed claims drafts (docs/claims.md)"
+    )
+    p.add_argument(
+        "--typology-samples",
+        type=int,
+        default=3,
+        help="claims-first: at most this many pattern specialist runs (self-consistency)",
+    )
+    p.add_argument(
+        "--model-per-role",
+        action="append",
+        metavar="ROLE=MODEL,...",
+        help="per-role model overrides, e.g. verifier=sonnet,report_writer=sonnet",
+    )
+    p.add_argument(
+        "--vendor",
+        metavar="AS_URL,VENDOR_URL",
+        help="outside screening vendor over A2A (demo; scripts/run_vendor.py serve). Unset: the "
+        "vendor_screen step records 'vendor screening unavailable' and never blocks",
+    )
+
+
+def apply_config_args(cfg: OrchestratorConfig, ns: argparse.Namespace) -> OrchestratorConfig:
+    cfg.claims_first = bool(ns.claims_first)
+    cfg.typology_samples = int(ns.typology_samples)
+    cfg.model_per_role = parse_model_per_role(ns.model_per_role)
+    if ns.vendor:
+        cfg.vendor = VendorSettings.parse(ns.vendor)
+    return cfg
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -45,7 +86,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--reference-index", type=Path, help="reference index (default outputs/memory/...)"
     )
+    add_config_args(p)
     ns = p.parse_args(argv)
+    try:
+        parse_model_per_role(ns.model_per_role)
+        if ns.vendor:
+            VendorSettings.parse(ns.vendor)
+    except ValueError as exc:
+        p.error(str(exc))
     if ns.engine == "legacy" and (ns.resume or ns.decision or ns.review != "none"):
         p.error("--resume, --decision and --review need --engine graph")
     if not ns.resume and ns.alert_id is None:
@@ -59,7 +107,9 @@ def main(argv: list[str] | None = None) -> int:
     import anyio
 
     ns = parse_args(argv)
-    cfg = OrchestratorConfig(model=ns.model, max_delegations=ns.max_delegations)
+    cfg = apply_config_args(
+        OrchestratorConfig(model=ns.model, max_delegations=ns.max_delegations), ns
+    )
     if ns.key_dir:
         cfg.key_dir = ns.key_dir
     if ns.cases_root:
@@ -109,6 +159,10 @@ def main(argv: list[str] | None = None) -> int:
         "report": str(result.report_path),
         "case_close": str(result.case_dir / "case_close.json"),
         "engine": ns.engine,
+        "draft_mode": r.get("draft_mode", "legacy"),
+        "models": r.get("models"),
+        "low_priority_gate": (r.get("low_priority_gate") or {}).get("source"),
+        "vendor_screening": (r.get("vendor_screening") or {}).get("status"),
         **({"epochs": r["workflow"]["epochs"]} if "workflow" in r else {}),
     }
     print(json.dumps(summary, indent=1))

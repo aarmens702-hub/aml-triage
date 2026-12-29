@@ -151,6 +151,20 @@ export interface CitationCheck {
   status: "pass" | "fail" | "unchecked";
   fields_checked: string[];
   mismatches: { field: string | null; cited: string | null; record: string | null }[];
+  claims?: number[]; // claims-first: the claim ids resting on this record
+}
+
+/** A claims-first draft's typed claim (docs/claims.md): no claim text, code status + verdict. */
+export interface Claim {
+  id: number;
+  kind: string | null;
+  status: string;
+  verdict: string | null;
+  verdict_reason: string | null;
+  taint: string[]; // "memo_text" = rests on memo-derived evidence
+  flag: "model_output" | "analyst_opinion" | null;
+  tx_ids: number[];
+  issues: string[];
 }
 
 export interface Audit {
@@ -177,6 +191,7 @@ export interface Bundle {
     narrative_md: string;
     citations: number[];
     checks: CitationCheck[];
+    claims?: Claim[];
     verifier: {
       checked_by: string | string[] | null; n_pass: number; n_fail: number; n_unchecked: number;
     };
@@ -279,6 +294,7 @@ export function parseBundle(raw: unknown): { bundle: Bundle; warnings: string[] 
       narrative_md: typeof report.narrative_md === "string" ? report.narrative_md : "",
       citations: arr<number>(report.citations),
       checks: arr<CitationCheck>(report.checks),
+      ...(Array.isArray(report.claims) ? { claims: arr<Claim>(report.claims) } : {}),
       verifier: isObj(report.verifier)
         ? (report.verifier as Bundle["report"]["verifier"])
         : { checked_by: null, n_pass: 0, n_fail: 0, n_unchecked: 0 },

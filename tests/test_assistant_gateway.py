@@ -177,8 +177,13 @@ def test_orchestrator_with_real_gateway_processes(tmp_path, view):
     assert au["chain_ok"] and audit_mod.verify(result.case_dir / "audit.jsonl").ok
     assert au["every_call_audited"], au["by_agent"]
     n_calls = sum(1 for rec in sdk.records for t, *_ in rec.results if t != "delegate")
-    assert len(sdk.direct) == 1  # the orchestrator's duty check, through a real gateway process
-    assert au["n_tool_call_events"] == n_calls + 1
+    # the orchestrator's own calls, each through a real gateway process: the duty check, and
+    # the low-priority gate when the Python fail-safe left low priority standing
+    gate = r["low_priority_gate"]
+    assert [ns.agent_id for ns in sdk.direct] == ["case_lead:duty-check"] + (
+        ["case_lead:low-priority"] if gate else []
+    )
+    assert au["n_tool_call_events"] == n_calls + len(sdk.direct)
     # the real obligations server answered (checked, or "NOT checked" if the Lean binary is
     # missing); either way the result is typed and the report says so
     ob = r["obligations"]
@@ -187,3 +192,60 @@ def test_orchestrator_with_real_gateway_processes(tmp_path, view):
     assert ("case_lead", "list_transactions") in {(d["agent_id"], d["tool"]) for d in au["denials"]}
     assert (result.case_dir / "ledger" / "transaction_analyst.jsonl").exists()
     assert r["memory"]["sealed"] is True
+
+
+# ---- the low-priority gate through a real gateway process (docs/core-gateway.md) ---------------
+
+
+@pytest.mark.parametrize(
+    ("triage", "obligations", "allowed", "rule"),
+    [
+        ({"reranker_percentile": 42.0}, {}, True, None),
+        ({"reranker_percentile": 95.0}, {}, False, "triage-blocks-low-priority"),
+        ({}, {}, False, "triage-blocks-low-priority"),  # unknown percentile = top decile
+        (
+            {"reranker_percentile": 42.0},
+            {"duties": [{"id": "lctr-1", "duty": "LCTR", "transaction_ids": [1]}]},
+            False,
+            "duty-blocks-low-priority",
+        ),
+    ],
+    ids=["allowed", "top-decile", "no-percentile", "open-duty"],
+)
+def test_low_priority_gate_through_the_real_gateway(tmp_path, triage, obligations, allowed, rule):
+    import test_assistant_fakes as F
+
+    from aml_triage.assistant import duties as D
+    from aml_triage.assistant.orchestrator import _CaseRun
+
+    keys = tmp_path / "keys"
+    authority = identity.Authority(keys, require_signed_hops=True)
+    cfg = OrchestratorConfig(cases_root=tmp_path / "cases", key_dir=keys, tracing_global=False)
+    orch = Orchestrator(cfg, open_case=lambda a: F.FakeCase(), authority=authority)
+
+    async def go():
+        import anyio as _anyio
+
+        cr = _CaseRun(orch, 4242)
+        cr._lock = _anyio.Lock()
+        cr.case = F.FakeCase()
+        cr.attach()
+        cr.obligations = D.summarise({**F.OBLIGATIONS_RESULT, **obligations})
+        gate = await cr.low_priority_gate(triage)
+        cr.end_run()
+        return cr, gate
+
+    cr, gate = anyio.run(go)
+    assert gate["ran"] and gate["allowed"] is allowed, gate
+    if rule:
+        assert rule in gate["policy_reasons"] and gate["source"].startswith("policy:")
+    facts = json.loads((cr.case_dir / "case_facts.json").read_text())
+    assert facts["mac"].startswith("hmac-sha256:") and facts["case_id"] == "case-test-1"
+    calls = [
+        json.loads(x) for x in (cr.case_dir / "audit.jsonl").read_text().splitlines()
+        if json.loads(x).get("type") == "tool_call"
+    ]  # fmt: skip
+    assert [(c["agent_id"], c["tool"]) for c in calls] == [
+        ("case_lead:low-priority", "recommend_low_priority")
+    ]
+    assert calls[0]["decision"] == ("allow" if allowed else "deny")

@@ -50,8 +50,8 @@ A runner asks for a review by awaiting `ctx.wait_for_review(request)`, which emi
 | `run_queued` | (none) | `position` (0 = next), `alert_tx` |
 | `run_started` | `RUN_STARTED` | **`alert_tx`**, **`review`** (`none` / `optional` / `required`), **`runner`** (`replay` / `graph`), `replay_of` (case id of the recorded bundle a replay runner plays; absent for real runs) |
 | `case_opened` | `STATE_SNAPSHOT` | **`case_id`**, `case`: `{alert{tx_id, timestamp, from_account, to_account, amount, currency, payment_format}, accounts[], triage{detector_score, reranker_score, percentile, rank, of, calibrated_probability, reasons[]}}` |
-| `step_started` | `STEP_STARTED` | **`step`** (a graph node: `open_case`, `triage`, `investigate`, `draft`, `check`, `verify`, `revise`, `failsafe`, `recommend`, `human_review`, `finalize`), `visit`, `attempt`, `epoch` |
-| `step_finished` | `STEP_FINISHED` | **`step`**, `visit`, `attempt`, `status` (`ok` / `error` / `interrupted`) |
+| `step_started` | `STEP_STARTED` | **`step`** (a graph node: `open_case`, `triage`, `investigate`, `obligations`, `draft`, `check`, `verify`, `revise`, `vendor_screen`, `failsafe`, `recommend`, `human_review`, `finalize`), `visit`, `attempt`, `epoch` |
+| `step_finished` | `STEP_FINISHED` | **`step`**, `visit`, `attempt`, `status` (`ok` / `error` / `interrupted`), `commit` (the case workspace's git commit for this step, when there is one) |
 | `agent_started` | (custom; AG-UI has no agent span) | **`agent_id`**, `role`, `parent`, `chain` (token chain, list), `purpose`, `token{tools[], read_only, expires_at, hop_signed, n_accounts}` |
 | `agent_finished` | (custom) | **`agent_id`**, `chain`, `status` (`OK` / `ERROR` / `CAPPED`) |
 | `tool_call` | `TOOL_CALL_START`+`END`+`RESULT` in one | **`agent_id`**, **`tool`**, **`decision`** (`allow` / `deny`), `rule` (the first denying rule, null when allowed), `policy_reasons[]`, `denial[{rule, reason}]`, `chain`, `args{}` (only `account, counterparty, direction, tx_id, limit, before_tx_id, evidence_id, case_id`), `returned_tx_ids[]`, `returned_accounts[]`, `records[]` (returned transactions as `agent_tx` rows: `tx_id, timestamp, from_account, to_account, amount_paid, payment_currency, amount_received, receiving_currency, payment_format`; lets the money-flow graph grow live), `truncated`, `audit_seq`, `is_error`, `duration_ms` |
@@ -199,10 +199,11 @@ Status after the wiring round (2026-12-29, W3): items 1 and 3 are done in
    `audit_seq`, the first denying `rule` and `denial[{rule, reason}]`, and for transaction tools
    the ledger line's in-case `records` (agent_tx rows, `<bank>:<account>` ids),
    `returned_tx_ids`, `returned_accounts` and `truncated`; and `report_updated` at the end. Every
-   payload passes `events.clean_payload` (tested). Still open for the owners of
-   `service/events.py` and `ui/src/live.ts`: add `obligations` to `STEPS` and to the UI step
-   strip, and, if wanted, an `obligations` field on `report_updated` (duties, need-a-human
-   items, data warnings) so the live view shows the duty check; the engine's own
+   payload passes `events.clean_payload` (tested). Done 2026-12-29 (W4b): `obligations` and
+   `vendor_screen` are in `STEPS` and in the UI step strip (shown once they run, like `revise`,
+   so older recordings still look right), and `step_finished` may carry `commit`. Still open:
+   an `obligations` field on `report_updated` (duties, need-a-human items, data warnings) so the
+   live view shows the duty check; the engine's own
    `review_requested` / `review_recorded` are service types and are dropped (the service emits
    them through `ctx.wait_for_review`).
 2. **Review (C).** When `start` returns `awaiting_review`, `GraphRunner` awaits

@@ -23,8 +23,8 @@ export interface LiveEvent {
 }
 
 export const STEP_ORDER = [
-  "open_case", "triage", "investigate", "draft", "check", "verify", "revise", "failsafe",
-  "recommend", "human_review", "finalize",
+  "open_case", "triage", "investigate", "obligations", "draft", "check", "verify", "revise",
+  "vendor_screen", "failsafe", "recommend", "human_review", "finalize",
 ] as const;
 
 export type StepState = "pending" | "active" | "done" | "error";
