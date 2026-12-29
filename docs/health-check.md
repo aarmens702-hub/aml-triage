@@ -218,6 +218,7 @@ List prices are the SDK's client-side estimate; the runs used the subscription.
 | `haiku-base` (all Haiku) | 16/16 | 0/8 | 18.8% | 69% / 88% | 6 | 0.046 | 193 |
 | `sonnet-writer-verifier` | 16/16 | 0/8 | 18.8% | 56% / 62.5% | 10 | 0.301 | 127 |
 | `haiku-v2` (checker fixes, typology `none`, writer rules) | 16/16 | 0/8 | 31.2% | 81% / 100% | 3 | 0.046 | 197 |
+| `haiku-v3` (analyst fetches the records behind each flow) | 16/16 | 0/8 | 31.2% | 75% / 75% | 6 | 0.047 | 206 |
 
 - **Model per role:** Haiku for every role stays the default. Sonnet for the writer and the
   verifier was better on no metric and cost 6.6x.
@@ -237,6 +238,14 @@ List prices are the SDK's client-side estimate; the runs used the subscription.
   gather-scatter; 72nd and 19th percentile, no duty) the specialist still named a typology
   for a short burst of payments (confidence 0.6 and 0.5) and the lead escalated on that shape. Evidence recall moved within noise (cited
   41.6% -> 36.6%, retrieved 42.7% -> 47.6%).
+- **`haiku-v3`:** evidence recall up about 7 points (cited 36.6% -> 43.5%, retrieved
+  47.6% -> 54.7%; the intervals include 0) for 5% more time per case. Fail-safes rose to 6:
+  replaying the final drafts, 2 were checker false positives ("no duty check was run" and
+  "has no duty id" read as claims of no duty; fixed), 3 are real (a sum off by 1.00, an amount
+  carried over from the sentence before, an account repeated from a wrong note) and 1 is a
+  negated mention ("[tx:...] is not part of the 4,061.64 chain"), left as is. Round 1 had 15
+  malformed citations, all `[tx:1, tx:2]` lists; these are now split before the check, so a
+  revision is no longer spent on them.
 
 ## Integration (for the lead)
 

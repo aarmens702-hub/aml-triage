@@ -220,7 +220,7 @@ check duties and draft a case a person can verify. Plan, report and write-up:
 
 ## Status
 
-- **Built and wired into the workflow:** everything above. On 2026-12-29: full suite 1,714
+- **Built and wired into the workflow:** everything above. On 2026-12-29: full suite 1,717
   passed, ruff clean, Lean build with every theorem proved (no `sorry`), Cedar SymCC 127 checks
   with no unintended widening.
 - **Real runs through the app:** three alerts on the subscription (2026-12-29). An ACH alert took

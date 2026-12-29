@@ -124,3 +124,8 @@ docs/workspace.md, docs/skills.md, docs/a2a.md Integration sections.
   sample-s30 (paired with v2, measures evidence recall), then a holdout sample excluding s30.
 - **Decision (Aarmen, 2026-12-29): memo taint stays on.** `taint_blocks_low_priority = True`
   is the default: a case where any agent read untrusted text cannot be marked low priority.
+- Health check haiku-v3 (analyst prompt, same sample): recall cited 43.5% / retrieved 54.7%
+  (+7 pts each, CI includes 0), escalation 16/16, typology 31.2%, 6 fail-safes (2 checker false
+  positives, fixed b144551). Also: `[tx:1, tx:2]` lists split before the check (49ff911), the
+  amount-mismatch issue says how to fix it (a4e7448). Merged as 27dcd2a.
+- Next: holdout sample (seed 31, excluding s30) on the merged code.
