@@ -324,6 +324,23 @@ def stated_counts(check: Mapping[str, Any] | None) -> dict[str, set[int]]:
     return out
 
 
+def case_set_only_counts(check: Mapping[str, Any] | None) -> dict[str, set[int]]:
+    """The duty counts that can only be the other case accounts' (per type and for ``duties``):
+    a sentence stating one summarises routine reporting and needs no rule:<id>. A count that
+    equals the alert parties' count is not in it."""
+    c = check or {}
+    counts = c.get("duty_counts") if isinstance(c.get("duty_counts"), Mapping) else {}
+    a = counts.get(ALERT_PARTY) or {}
+    o = counts.get(CASE_SET) or {}
+    out: dict[str, set[int]] = {}
+    for t in o:
+        x, y = _n((a.get(t) or {}).get("count")), _n((o.get(t) or {}).get("count"))
+        out[t.upper()] = {y} if y and y != x else set()
+    x, y = _n(c.get("open_duties")), _n(c.get("case_set_open_duties"))
+    out["duties"] = {y} if y and y != x else set()
+    return out
+
+
 def summary_sentence(check: Mapping[str, Any] | None) -> str | None:
     """A code-built sentence for the case-set duties, safe to copy (its counts are the check's
     and it cites the largest one), or None when there are none."""

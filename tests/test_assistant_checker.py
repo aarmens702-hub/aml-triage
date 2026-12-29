@@ -313,3 +313,28 @@ def test_amounts_in_a_semicolon_list_may_sum_their_own_clause():
     assert _real(s).ok, _real(s).messages()
     bad = s.replace("19,010.33", "19,011.33")
     assert _kinds(_real(bad)) == ["narrative_mismatch"]
+
+
+def test_a_count_of_the_other_accounts_duties_needs_no_rule_id():
+    """Sonnet health run: 'There are 523 LCTR duties on other case accounts, which is routine
+    reporting.' The count is checked against the duty check; only the alert parties' duties
+    must be cited by rule id."""
+    assert _real("There are 523 LCTR duties on other case accounts, which is routine.").ok
+    # the alert parties' count (or the total) still needs a rule id, and a wrong count fails
+    assert _kinds(_real("The alert parties have 11 LCTR duties.")) == ["duty_claim_without_rule"]
+    assert _kinds(_real("534 LCTR duties on case accounts.")) == ["duty_claim_without_rule"]
+    assert _kinds(_real("There are 520 LCTR duties on other case accounts.")) == [
+        "duty_claim_without_rule",
+        "duty_count_mismatch",
+    ]
+
+
+def test_a_bank_id_before_a_currency_is_not_an_amount():
+    """Sonnet health run: '..., paid 14097756 CAD 3760.71 at 04:18 [tx:..]' read the bank of
+    14097756:accteaa4e9fb32bc (named elsewhere in the narrative) as CAD 14,097,756."""
+    s = (
+        "[tx:13969] went to 00752376:acct333e58bb9bdb. "
+        "The originator paid 00752376 EUR 19,009.42 [tx:13969]."
+    )
+    assert _real(s).ok, _real(s).messages()
+    assert "narrative_mismatch" in _kinds(_real("The originator paid 00752399 EUR [tx:13969]."))
