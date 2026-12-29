@@ -1,0 +1,89 @@
+name: Cedar analysis
+
+# Symbolic analysis of policies/*.cedar with the real Cedar SymCC (docs/cedar-analysis.md):
+# never-errors on every policy, always-denies for the guarded tools, change impact against the
+# pinned policy_baselines/ (fails on any widening), and the mutation check.
+# Separate from ci.yml, which runs the same tests with the cedarpy fallback (SymCC tests skip).
+
+on:
+  push:
+    paths:
+      - "policies/**"
+      - "policy_baselines/**"
+      - "src/aml_triage/core/policy.py"
+      - "scripts/cedar_analysis.py"
+      - "scripts/export_policy_model.py"
+      - "tests/test_cedar_analysis.py"
+      - ".github/workflows/cedar.yml"
+  pull_request:
+    paths:
+      - "policies/**"
+      - "policy_baselines/**"
+      - "src/aml_triage/core/policy.py"
+      - "scripts/cedar_analysis.py"
+      - "scripts/export_policy_model.py"
+      - "tests/test_cedar_analysis.py"
+      - ".github/workflows/cedar.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cedar-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Experimental Cedar CLI build (same `cedar` binary, built with the `analyze` feature that
+  # provides `cedar symcc`). Hashes are the release's published .sha256 / GitHub asset digests.
+  CEDAR_CLI_TAG: cedar-policy-cli-v4.15.0
+  CEDAR_CLI_ASSET: cedar-policy-cli-experimental-x86_64-unknown-linux-gnu
+  CEDAR_CLI_SHA256: ec45d255bab4541426c37a75b8c6f4469d356f77c5e8f326d43d4fc0c39861b0
+  # cvc5 1.3.1 is the version Cedar's own CI runs the SymCC tests with.
+  CVC5_TAG: cvc5-1.3.1
+  CVC5_ASSET: cvc5-Linux-x86_64-static
+  CVC5_SHA256: 1a1cda20d2df4938fa4944a69f33ddc9172e319ece0eed0aa09c4d7abede3ed1
+
+jobs:
+  symcc:
+    name: Cedar SymCC (never-errors, guarded, change impact, mutation)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install Cedar CLI (experimental) and cvc5
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tools/bin" && cd "$RUNNER_TEMP/tools"
+          curl -fsSLO "https://github.com/cedar-policy/cedar/releases/download/${CEDAR_CLI_TAG}/${CEDAR_CLI_ASSET}.tar.xz"
+          echo "${CEDAR_CLI_SHA256}  ${CEDAR_CLI_ASSET}.tar.xz" | sha256sum -c -
+          tar xf "${CEDAR_CLI_ASSET}.tar.xz"
+          install -m 755 "${CEDAR_CLI_ASSET}/cedar" bin/cedar
+          curl -fsSLO "https://github.com/cvc5/cvc5/releases/download/${CVC5_TAG}/${CVC5_ASSET}.zip"
+          echo "${CVC5_SHA256}  ${CVC5_ASSET}.zip" | sha256sum -c -
+          unzip -q "${CVC5_ASSET}.zip"
+          install -m 755 "${CVC5_ASSET}/bin/cvc5" bin/cvc5
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          echo "CVC5=$RUNNER_TEMP/tools/bin/cvc5" >> "$GITHUB_ENV"
+          bin/cedar --version
+          bin/cedar symcc --help > /dev/null
+          bin/cvc5 --version | head -1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.12.3"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # --backend symcc: fail if SymCC is missing instead of falling back to cedarpy.
+      - name: Analyse policies
+        run: uv run python scripts/cedar_analysis.py --backend symcc --json cedar-analysis.json
+
+      # Runs the SymCC tests too (they skip only when the tools are missing).
+      - name: Analysis tests
+        run: uv run pytest -q tests/test_cedar_analysis.py

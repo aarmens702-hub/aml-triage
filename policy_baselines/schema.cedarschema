@@ -1,0 +1,49 @@
+// Cedar schema for the Mailo v2 MCP gateway (src/aml_triage/core/gateway.py).
+//
+// One authorization request per tool call:
+//   principal = the calling Agent (built from the verified capability token)
+//   action    = what the tool does (read, write_draft, close_alert, file_report, send_external)
+//   resource  = the Tool, placed in one or more ToolGroups and carrying tags such as "external"
+//   context   = facts the gateway computes from the call's arguments
+
+// An investigation case. `accounts` is the case's account set: the only accounts its agents may
+// look at. The gateway fills it from the token's account scope.
+entity Case {
+  accounts: Set<Account>,
+};
+
+// A bank account, id "<bank>:<account>" as the tool server shows it.
+entity Account;
+
+// A named set of tools (transaction, evidence, triage, drafts, case_actions, communication,
+// external_research, screening). Role permits are written against groups, not single tools.
+entity ToolGroup;
+
+// One MCP tool. Tags: "external" = the call leaves the bank; "communication" = it sends a message.
+entity Tool in [ToolGroup] {
+  tags: Set<String>,
+};
+
+// The agent making the call. `role` is the role signed into its capability token ("" if none).
+// `chain` is the delegation chain of agent ids (orchestrator first).
+entity Agent {
+  role: String,
+  case_id: String,
+  chain: Set<String>,
+  read_only: Bool,
+};
+
+type CallContext = {
+  // the agent's case, with its account set
+  case: Case,
+  // every account the call's arguments name (account, counterparty, ...)
+  accounts: Set<Account>,
+  // the gateway's PII detector fired on the arguments
+  args_contain_pii: Bool,
+};
+
+action read, write_draft, close_alert, file_report, send_external appliesTo {
+  principal: [Agent],
+  resource: [Tool],
+  context: CallContext,
+};
