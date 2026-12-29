@@ -74,3 +74,12 @@ docs/workspace.md, docs/skills.md, docs/a2a.md Integration sections.
 - **Lead decision:** only duties / judgement items involving the alert's sender or receiver
   feed the Cedar case facts and the fail-safe; case-set duties are informational ("routine
   large-cash reporting for other case accounts"). Fact names, Cedar and Lean unchanged.
+- Duty relevance + checker fixes: 1a3a066 (suite 1705 passed). README rewrite; OWASP mapping refresh.
+- Health check started: sample-s30 (16 laundering, 2 per typology + 8 clean), K=1, haiku.
+- Queued after the health check (src frozen while it runs):
+  1. **Close the ASI01 gap:** the lead can read memo text via evidence records and its taint
+     does not reach the low-priority gate. Plan: the gate's gateway starts tainted when the lead
+     session was tainted, and a new Cedar forbid `taint-no-low-priority` (narrowing only; Lean
+     regen + SymCC).
+  2. Fix the orchestrator `session_taint` comment (says every gateway starts tainted).
+  3. Revision keeps the typology unless an open issue is about it (prompt tweak).
