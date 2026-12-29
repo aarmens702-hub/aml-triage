@@ -9,6 +9,11 @@ metadata:
 
 # Recheck duties and amounts
 
+> **Claims mode.** If your prompt asks for verdicts (claims-first), its output format wins:
+> give one verdict per claim, and record each problem as that claim's verdict (unsupported, with
+> record_mismatch, record_missing, not_in_evidence, shape_not_seen or duty_mismatch) instead of
+> an issue. The rest of this skill still applies.
+
 Pick only the claims the draft makes. Each recheck is one call.
 
 | Draft claim | Recheck | Issue when |
@@ -17,7 +22,7 @@ Pick only the claims the draft makes. Each recheck is one call.
 | "no reporting duty" | same | `duties_checked` is false, or `duties` or `needs_human` is not empty |
 | duties not mentioned | same | the check lists duties or `needs_human` items |
 | a CAD total or conversion | `normalise_amounts(tx_ids=[...])` | the CAD sum of the cited records differs |
-| amounts just under $10,000 | `structuring_scan(account=..., direction="in")` | no such cluster, or a different count or total |
+| amounts just under $10,000 | `structuring_scan(account=..., direction="in")`, or `direction="out"` when the draft says the amounts were sent | no such cluster, or a different count or total |
 | a flow total between two accounts | `flow_summary(source=..., depth=1)` | the hop's `n_tx` or `cad` differs |
 | two accounts share an owner | `entity_owner(account=...)` | they are not in the same `owner_group` |
 

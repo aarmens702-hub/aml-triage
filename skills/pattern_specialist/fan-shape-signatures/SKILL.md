@@ -19,12 +19,13 @@ About 3 to 5 tool calls. Counter-indicators for each shape are in
 | - | - | - |
 | fan-out | one account pays many different accounts | `shape = fan-out` on the payer, direction out |
 | fan-in | many different accounts pay one account | `shape = fan-in` on the receiver |
-| gather-scatter | many pay one account (fan-in), which then pays many (fan-out), outgoing after incoming | `shape = hub` on the middle account |
+| gather-scatter | many pay one account (fan-in), which then pays many (fan-out), outgoing after incoming | `shape = hub` on the middle account, or `fan-in` / `fan-out` when one side is at least 5 and at least 3 times the other; check `n_senders` and `n_receivers` |
 | scatter-gather | one account pays several intermediaries, which all pay one destination | depth-2 paths from the source all end at the same account |
 
 The code's rules: `fan-out` needs at least 5 receivers and at least 3 times as many receivers as
 senders; `fan-in` is the same with the sides swapped; `hub` needs at least 3 senders and at
-least 3 receivers.
+least 3 receivers. The rules are checked in that order (fan-out, fan-in, hub) and the first that
+fires is the shape.
 
 ## Steps
 

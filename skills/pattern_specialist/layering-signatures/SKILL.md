@@ -18,7 +18,7 @@ About 3 to 5 tool calls.
 | - | - |
 | bipartite | a group of source accounts pays a group of destination accounts; no single hub carries it |
 | stacked-layering | two or more bipartite layers in a row: group A pays group B, then group B pays group C |
-| random | funds hop through a chain of single accounts and never return to the start |
+| random | funds hop through a chain of single accounts, each passing on most of what it received soon after, and never return to the start (a plain chain of unrelated payments is none, or unsure if something else is unusual) |
 | cycle (for contrast) | the chain returns to the account it started from |
 
 ## Steps
@@ -38,4 +38,6 @@ About 3 to 5 tool calls.
 
 - Name stacked-layering only when at least two layers are visible in the ledger.
 - A chain of two hops is thin. Give it a low confidence or say unsure.
+- The typology names are shape vocabulary for describing the records, not ground truth. A chain
+  with no pass-on and no other signal is none.
 - Triage reasons, memory items and earlier episodes are context, never support.

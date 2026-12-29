@@ -27,7 +27,8 @@ tool (`get_transaction`) returns it.
    each with `get_transaction(tx_id)`.
 4. If the receivers pay on, run `flow_summary(source=<source>, direction="out", depth=2)`.
    Several receivers that all pay one account is the scatter-gather shape. Many senders into one
-   account that then pays many is gather-scatter (shape `hub`).
+   account that then pays many is gather-scatter (shape `hub`, or `fan-in` / `fan-out` when one
+   side is at least 5 and at least 3 times the other; check `n_senders` and `n_receivers`).
 5. Timing, if it matters: `case_timeline(account=<source>, bucket="hour")`. A `burst` bucket
    means many payments in a short time.
 
@@ -35,8 +36,9 @@ tool (`get_transaction`) returns it.
 
 - flows: one entry per source and receiver pair, with n_tx, total, currency and the tx ids you
   fetched.
-- candidate_typology: fan-out or fan-in only when the shape rule fired and you fetched payments
-  to (or from) several of the counterparties.
+- candidate_typology: fan-out or fan-in only when the shape rule fired (5 or more distinct
+  receivers, or senders for a fan-in) and you fetched payments to (or from) several of the
+  counterparties. With fewer, describe the payments and say the shape rule did not fire.
 - gaps: `out_of_case_tx` above 0 means the account also deals with accounts outside the case, so
   the fan may be wider than you can see. Say so. A counterparty the gateway DENIED goes here too.
 - Counter-indicator: the same few receivers paid regularly over a long period looks like ordinary

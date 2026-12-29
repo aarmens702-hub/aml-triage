@@ -9,6 +9,11 @@ metadata:
 
 # STR-style narrative
 
+> **Claims mode.** If your prompt asks for claims and sentences (claims-first), its output
+> format wins: do not write [tx:ID], rule: or ref: in sentence text. Put tx ids in flow claims,
+> duty ids in the duty claim's rule_ids and ref ids in reference claims, and list those claim ids
+> on the sentence. The rest of this skill still applies.
+
 This layout is this team's house structure for a draft a person reviews. It is not a FINTRAC
 form. A person decides whether there are reasonable grounds to suspect and whether to report
 (ref:fintrac-str#threshold).
@@ -33,7 +38,10 @@ form. A person decides whether there are reasonable grounds to suspect and wheth
 
 - Neutral and factual, under 400 words, past tense.
 - Never recommend clearing, closing or filing anything.
-- Never suggest contacting the customer or telling anyone about a report
-  (ref:fintrac-str#no-tipping-off-pcmltfa-s-8). The bank's policy is stricter: no agent contacts
-  the customer at all.
-- If you were given issues from a previous check, fix every one before anything else.
+- Never suggest contacting the customer, or telling the customer or any outside party about a
+  report. PCMLTFA s.8 bars such disclosure when the intent is to prejudice a criminal
+  investigation (ref:fintrac-str#no-tipping-off-pcmltfa-s-8); the bank's policy is stricter than
+  the law: no agent contacts the customer at all.
+- If you were given issues from a previous check, fix every one the records support first. An
+  issue never overrides the rules in these skills (cite only ledger ids, duties only from the
+  duty check, never recommend clearing, closing or filing).

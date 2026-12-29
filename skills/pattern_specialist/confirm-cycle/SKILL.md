@@ -31,10 +31,13 @@ About 3 to 5 tool calls. You cannot query new transactions; support comes from l
 | - | - | - |
 | Every hop of a returning path, in time order | cycle | 0.7 to 0.9 |
 | A returning path with one hop missing from the ledger | cycle | 0.4 to 0.6, say which hop |
-| A chain of hops that never returns | random | by how many hops are in the ledger |
+| A time-ordered chain that never returns, each hop passing on most of what it received (flow_summary `retained_vs_previous` near 1) soon after | random | by how many hops are in the ledger |
+| A plain chain of payments that never returns, with no pass-on and no other signal | none, or unsure if something else is unusual | low |
 | The return happens before the money left (out of time order) | not cycle; unsure if nothing else fits | low |
 
-These bands are this team's guide, not a rule from the data set.
+These bands are this team's guide, not a rule from the data set. The typology names are shape
+vocabulary for describing the records; they are not ground truth, and most chains of unrelated
+payments are not laundering.
 
 - A two-hop A to B to A pair with near-equal amounts can also be a payment and its reversal.
   Keep confidence at the low end unless more hops or repeats support it.

@@ -26,6 +26,7 @@ One or two tool calls.
 - State totals as "CAD X (rate table <id>)". The table is illustrative, implied by the synthetic
   data. It is not the Bank of Canada rate that the LCTR threshold test uses
   (ref:fintrac-lctr#foreign-currency), and virtual currency has no Bank of Canada rate at all
-  (ref:fintrac-lvctr#exchange-rate).
+  (ref:fintrac-lvctr#exchange-rate). The duty check uses the same table, so its CAD totals are
+  illustrative too.
 - Copy original amounts exactly from the record. Bitcoin amounts keep 8 decimals.
 - Ids you did not fetch with `get_transaction` are not evidence yet. Fetch the ones you cite.

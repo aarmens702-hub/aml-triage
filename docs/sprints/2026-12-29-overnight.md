@@ -1,0 +1,57 @@
+# Overnight goal (2026-12-29 → when Aarmen is back)
+
+Aarmen is asleep and delegated every judgement call to the lead. Product, not paper. Goal: the
+assistant is **completely wired, green, and runs a real case end to end in the app**; after that,
+keep improving it in small, tested, committed steps.
+
+## Definition of done (phase 1)
+
+1. Every swarm-3 piece is wired into the live workflow (no "Integration: nothing applied" left that
+   is meant for the product path): workspace, skills, case facts + low-priority hop, identity
+   (run keys, revocation, per-case digest keys), A2A vendor screening node, claims-first flag,
+   model per role, obligations step in the UI event stream.
+2. Full test suite, `ruff check .`, `ruff format --check src tests scripts`, Lean build, SymCC
+   (no unintended widening) all green.
+3. Recorded cases / bundles / `ui/public/cases` regenerated under opaque aliases; no raw ids or
+   labels anywhere an agent or the UI reads.
+4. One real investigation on the subscription through `scripts/serve.py` (graph runner), and a
+   browser check of the UI (queue → live view → case file).
+5. README matches what is built.
+
+## Phase 2: keep improving (in order, each one tested + committed)
+
+1. Health check on a small sample (K=1), then pick a model per role from it.
+2. Fix whatever the real run / health check shows is weakest (prompts, tools, checker).
+3. Claims-first as the default if it passes the health check at least as well as legacy.
+4. UI polish: trace/cost panel, claims view, obligations view.
+5. Demo GIF + README refresh.
+
+## Decisions made by the lead (Aarmen delegated these, 2026-12-29)
+
+- **Taint and outside lookups:** keep the strict rule (a tainted session never reaches an
+  outside or vendor tool). Each outside lookup runs in its own fresh session; vendor screening is
+  an orchestrator-run node, not an agent tool call.
+- **Session taint is always on** in the product path (`--session-taint`), not only with memos.
+- **Missing triage percentile = top decile** in both Python and the gateway (fail-safe: low
+  priority is blocked when the percentile is unknown).
+- **Skills** are reviewed by a lead review agent and pinned `--pin-by lead-review` (not
+  `aarmen`: that attestation stays Aarmen's). The reference corpus keeps its existing pin.
+- **No paid API spend.** Real runs use the Max subscription only (no `ANTHROPIC_API_KEY`, no
+  `--bare`).
+- Commits have no Claude attribution lines; nothing is backdated; pushes go to the private repo.
+
+## How the work runs
+
+- 8 GB laptop: at most two agents at once, disjoint files, `nice`, own tests only; the lead runs
+  the full suite once per round. One real model run at a time.
+- Round W4a (policy/gateway side) and W4b (orchestration side) in parallel with the interface
+  fixed below; then the lead integrates, runs the suite, regenerates cases, runs the real case.
+
+### Fixed interface between W4a and W4b
+
+Gateway CLI flags (W4a adds the missing ones; existing ones keep their names):
+`--case-dir PATH` (workspace root for ws_* tools and result offload), `--offload-bytes N`,
+`--skills-dir PATH` (default `skills/`), `--agent-keyring PATH`, `--revocations PATH`,
+`--case-facts PATH`, `--recommendation-tool`, `--session-taint`.
+Catalog: `ws_read`, `ws_write`, `skill_list`, `skill_get`, `vendor_screen` as specified in
+docs/workspace.md, docs/skills.md, docs/a2a.md Integration sections.

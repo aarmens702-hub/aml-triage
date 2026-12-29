@@ -25,7 +25,7 @@ each lowers confidence and belongs in your reasoning.
 ## scatter-gather
 
 - The intermediaries pay several different destinations, not one.
-- Only one intermediary reaches the destination: that is a chain (random), not a gather.
+- Only one intermediary reaches the destination: that is a chain, not a gather.
 
 ## All four
 

@@ -8,6 +8,11 @@ metadata:
 
 # Check cited fields
 
+> **Claims mode.** If your prompt asks for verdicts (claims-first), its output format wins:
+> give one verdict per claim, and record each problem as that claim's verdict (unsupported, with
+> record_mismatch, record_missing, not_in_evidence, shape_not_seen or duty_mismatch) instead of
+> an issue. The rest of this skill still applies.
+
 You are given the flagged transaction and the cited transactions with the fields the draft
 states about each.
 

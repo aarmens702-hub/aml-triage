@@ -34,6 +34,9 @@ Specialists' free text is not passed to you. Plan from the structured fields onl
 
 | escalate_for_review | low_priority_for_review |
 | - | - |
-| a laundering-like pattern, or open issues, or open duties, or duty items that need a person, or duties not checked | no laundering pattern, no open issues, the duty check ran and found no open duty and nothing for a person |
+| a named typology (anything but none), or unsure, or open issues, or open duties, or duty items that need a person, or duties not checked | typology none, no open issues, the duty check ran and found no open duty and nothing for a person |
+
+Data warnings (eftr_international_unknown, scope_incomplete) do not decide the recommendation;
+they go in the draft as limits.
 
 When in doubt, escalate_for_review. Never suggest clearing or closing the alert.

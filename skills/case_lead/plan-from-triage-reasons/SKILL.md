@@ -21,7 +21,7 @@ where to look. They never show that anything happened, and they never go into th
 | cycle | trace whether funds from the sender return to it within 3 hops; fetch each hop | trace-cycle |
 | fan | map the sender's (or receiver's) counterparties and fetch the largest payments | trace-fan-out |
 | amount, velocity | check flows and amounts in the alert window; look for amounts just under $10,000 | structuring-check |
-| currency, format | convert the flows to CAD and note currency or format changes | currency-normalise |
+| currency, format | convert the flows to CAD and note currency or format changes; if Cash or Bitcoin appears, read the reporting-duty check | currency-normalise, read-reporting-obligations |
 | timing, bank, detector | review the sender's and receiver's history and counterparties | none needed |
 
 3. Add the reason `text` lines to the analyst task as a checklist to confirm or rule out, not
