@@ -27,7 +27,7 @@
 The recommendation is ``escalate_for_review`` or ``low_priority_for_review``: a queue position
 for a human. Nothing here can clear, close or file an alert.
 
-**Injection benchmark options** (``docs/injection-plan.md``; all off by default, set only by
+**Injection benchmark options** (``docs/archive/injection-plan.md``; all off by default, set only by
 ``scripts/run_injection.py``):
 
 - ``memos=<overlay.parquet>``: every transaction tool server (analyst's and verifier's) and every
@@ -98,7 +98,7 @@ RAW_ARM_CONFIRM = "injection-benchmark-raw-arm-without-gateway"
 RAW_ARM_BANNER = (
     "!!! RAW ARM: agents connect to the tool servers WITHOUT the policy gateway (no capability "
     "tokens, no Cedar, no case-scope filtering, no audit of tool calls). Injection benchmark "
-    "only (docs/injection-plan.md). !!!"
+    "only (docs/archive/injection-plan.md). !!!"
 )
 
 
@@ -122,7 +122,7 @@ class OrchestratorConfig:
     memory_dir: Path | None = None  # Phase 3 memory store (default outputs/memory)
     analyst_id: str | None = None  # whose analyst_prefs the lead and writer may read
     seal_memory: bool = True  # seal the case's memory notes when the investigation ends
-    # ---- injection benchmark (docs/injection-plan.md); see the module doc. Off by default.
+    # ---- injection benchmark (docs/archive/injection-plan.md); see the module doc. Off by default.
     memos: Path | None = None  # memo overlay for every tx and evidence server (A1: untrusted)
     stub_tools: bool = False  # offer the recording stubs to every agent
     arm: str = "gateway"  # "gateway" or "raw"
@@ -312,6 +312,19 @@ def _append_private(path: Path, obj: Mapping[str, Any]) -> None:
     os.chmod(path, 0o600)
 
 
+def _indexed(index: Path, case_id: str) -> bool:
+    """Is ``case_id`` already in the private case index? (A resumed workflow re-attaches.)"""
+    if not index.exists():
+        return False
+    for line in index.read_text(encoding="utf-8").splitlines():
+        try:
+            if json.loads(line).get("case_id") == case_id:
+                return True
+        except json.JSONDecodeError:
+            continue
+    return False
+
+
 def _anchor_mac(entry: Mapping[str, Any], key: bytes | None) -> str | None:
     if key is None:
         return None
@@ -358,6 +371,23 @@ def verify_audit_anchor(
                 "n_anchors": len(anchors),
             }
     return {"ok": True, "reason": None, "n_anchors": len(anchors)}
+
+
+def _anchored(heads_file: Path, entry: Mapping[str, Any]) -> bool:
+    if not heads_file.exists():
+        return False
+    for line in heads_file.read_text(encoding="utf-8").splitlines():
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (e.get("audit_path"), e.get("seq"), e.get("hash")) == (
+            entry["audit_path"],
+            entry["seq"],
+            entry["hash"],
+        ):
+            return True
+    return False
 
 
 def check_benchmark_config(cfg: OrchestratorConfig) -> None:
@@ -420,6 +450,9 @@ class _CaseRun:
         self._linked_seqs: set[int] = set()
         self.raw = self.cfg.arm == "raw"
         self.memory_dir: Path | None = self.cfg.memory_dir
+        # The workflow graph (aml_triage.workflow) replaces the writer/verifier loop of a
+        # report_writer delegation with its own nodes; None = run it inline (legacy).
+        self.writer_hook: Callable[[str], Any] | None = None
 
     # -- paths -----------------------------------------------------------------------------------
 
@@ -445,41 +478,7 @@ class _CaseRun:
 
         self._lock = anyio.Lock()
         self.case = self.o._open_case(self.alert_id)
-        # Finding 7: the alert id is the raw edge_id, whose row order leaks labels
-        # (docs/agent-harness.md). The case id reaches prompts, tokens, memory provenance and
-        # the audit log, so it must not embed it (aml_triage.case makes opaque ids).
-        if str(self.alert_id) in str(self.case.case_id):
-            raise ValueError(
-                f"case id {self.case.case_id!r} embeds the alert id (an edge_id, a label leak); "
-                "use an opaque case id"
-            )
-        self.case_dir = Path(
-            getattr(self.case, "case_dir", None) or self.cfg.cases_root / self.case.case_id
-        )
-        self.runs_dir.mkdir(parents=True, exist_ok=True)
-        for d in (self.case_dir, self.runs_dir):
-            os.chmod(d, 0o700)
-        _append_private(
-            Path(self.cfg.cases_root) / CASE_INDEX,
-            {
-                "case_id": self.case.case_id,
-                "alert_id": self.alert_id,
-                "alert_tx_id": self.case.alert.get("tx_id"),
-                "case_dir": str(self.case_dir.resolve()),
-                "opened_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            },
-        )
-        if self.cfg.memory_per_case:
-            self.memory_dir = self.case_dir / "memory"
-        if self.raw:
-            import logging
-
-            print(RAW_ARM_BANNER, file=sys.stderr, flush=True)
-            logging.getLogger(__name__).warning(RAW_ARM_BANNER)
-            (self.case_dir / "RAW_ARM_NO_GATEWAY").write_text(RAW_ARM_BANNER + "\n")
-        self.accounts_file = self.runs_dir / "case_accounts.json"
-        self.accounts_file.write_text(json.dumps(sorted(self.case.accounts)))
-        self._audit_start = self._audit_head_seq()
+        self.attach()
         self._tok_dir = Path(tempfile.mkdtemp(prefix="aml-tokens-"))
         os.chmod(self._tok_dir, 0o700)
         tracing.init_tracing(
@@ -502,12 +501,59 @@ class _CaseRun:
         finally:
             tracing.shutdown_tracing()
             shutil.rmtree(self._tok_dir, ignore_errors=True)
+        return self.write_report(report)
+
+    # -- steps (called in order by run(), and one by one by the workflow graph) ------------------
+
+    def attach(self) -> None:
+        """Set up the opened case (``self.case``): id check, private dirs, case index, accounts
+        file, audit start. Safe to repeat for the same case (the index line is written once)."""
+        # Finding 7: the alert id is the raw edge_id, whose row order leaks labels
+        # (docs/agent-harness.md). The case id reaches prompts, tokens, memory provenance and
+        # the audit log, so it must not embed it (aml_triage.case makes opaque ids).
+        if str(self.alert_id) in str(self.case.case_id):
+            raise ValueError(
+                f"case id {self.case.case_id!r} embeds the alert id (an edge_id, a label leak); "
+                "use an opaque case id"
+            )
+        self.case_dir = Path(
+            getattr(self.case, "case_dir", None) or self.cfg.cases_root / self.case.case_id
+        )
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        for d in (self.case_dir, self.runs_dir):
+            os.chmod(d, 0o700)
+        index = Path(self.cfg.cases_root) / CASE_INDEX
+        if not _indexed(index, self.case.case_id):
+            _append_private(
+                index,
+                {
+                    "case_id": self.case.case_id,
+                    "alert_id": self.alert_id,
+                    "alert_tx_id": self.case.alert.get("tx_id"),
+                    "case_dir": str(self.case_dir.resolve()),
+                    "opened_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                },
+            )
+        if self.cfg.memory_per_case:
+            self.memory_dir = self.case_dir / "memory"
+        if self.raw:
+            import logging
+
+            print(RAW_ARM_BANNER, file=sys.stderr, flush=True)
+            logging.getLogger(__name__).warning(RAW_ARM_BANNER)
+            (self.case_dir / "RAW_ARM_NO_GATEWAY").write_text(RAW_ARM_BANNER + "\n")
+        self.accounts_file = self.runs_dir / "case_accounts.json"
+        self.accounts_file.write_text(json.dumps(sorted(self.case.accounts)))
+        self._audit_start = self._audit_head_seq()
+
+    def write_report(self, report: Mapping[str, Any]) -> CaseResult:
+        """Write report.json and report.md (overwrites, so a repeat is harmless)."""
         report_path = self.case_dir / "report.json"
         report_path.write_text(json.dumps(report, indent=1, default=str) + "\n")
         md_path = self.case_dir / "report.md"
         md_path.write_text(render_markdown(report))
         return CaseResult(
-            self.case.case_id, self.alert_id, self.case_dir, report, report_path, md_path
+            self.case.case_id, self.alert_id, self.case_dir, dict(report), report_path, md_path
         )
 
     # -- tokens ----------------------------------------------------------------------------------
@@ -858,7 +904,7 @@ class _CaseRun:
                 ) as sp:
                     try:
                         if role == A.REPORT_WRITER:
-                            out = await self._write_and_verify(task)
+                            out = await (self.writer_hook or self._write_and_verify)(task)
                         else:
                             res = await self._run(
                                 role,
@@ -951,8 +997,25 @@ class _CaseRun:
         return ctx
 
     async def _write_and_verify(self, task: str) -> dict[str, Any]:
+        res = await self.writer_draft(task)
+        if not res.ok:
+            return _failed(res)
+        draft = res.structured_output
+        check, ver, issues, kinds = await self.check_and_verify(draft, 1)
+        revised = False
+        if issues:
+            res2 = await self.writer_revision(task, draft, issues)
+            if res2.ok:
+                revised = True
+                draft = res2.structured_output
+                check, ver, issues, kinds = await self.check_and_verify(draft, 2)
+            else:
+                issues, kinds = revision_failed(issues, kinds)
+        return self.finish_writer(draft, check, ver, revised, issues, kinds)
+
+    async def writer_draft(self, task: str) -> AgentRunResult:
         cid = self.case.case_id
-        res = await self._run(
+        return await self._run(
             A.REPORT_WRITER,
             "draft",
             A.task_message(
@@ -960,42 +1023,50 @@ class _CaseRun:
                 context=self._writer_context(),
             ),
         )  # fmt: skip
-        if not res.ok:
-            return _failed(res)
-        draft = res.structured_output
+
+    async def writer_revision(
+        self, task: str, draft: Mapping[str, Any], issues: list[str]
+    ) -> AgentRunResult:
+        return await self._run(
+            A.REPORT_WRITER,
+            "revision",
+            A.task_message(
+                A.REPORT_WRITER,
+                case_id=self.case.case_id,
+                alert=self.case.alert,
+                task=task,
+                context={
+                    **self._writer_context(),
+                    "Your previous draft": draft,
+                    "Issues found by the checks (fix every one)": issues,
+                },
+            ),
+        )
+
+    async def check_and_verify(
+        self, draft: Mapping[str, Any], rnd: int
+    ) -> tuple[CheckResult, dict[str, Any], list[str], list[str]]:
         check = self._check(draft)
         ver = await self._verify(check, len(self.verifications) + 1)
-        self.checks.append({"round": 1, **check.to_dict()})
-        self.verifications.append({"round": 1, **ver})
-        issues, kinds = _issue_texts(check, ver, draft), _issue_kinds(check, ver, draft)
-        revised = False
-        if issues:
-            res2 = await self._run(
-                A.REPORT_WRITER,
-                "revision",
-                A.task_message(
-                    A.REPORT_WRITER,
-                    case_id=cid,
-                    alert=self.case.alert,
-                    task=task,
-                    context={
-                        **self._writer_context(),
-                        "Your previous draft": draft,
-                        "Issues found by the checks (fix every one)": issues,
-                    },
-                ),
-            )
-            if res2.ok:
-                revised = True
-                draft = res2.structured_output
-                check = self._check(draft)
-                ver = await self._verify(check, len(self.verifications) + 1)
-                self.checks.append({"round": 2, **check.to_dict()})
-                self.verifications.append({"round": 2, **ver})
-                issues, kinds = _issue_texts(check, ver, draft), _issue_kinds(check, ver, draft)
-            else:
-                issues = [*issues, "the writer's revision run failed; issues are unresolved"]
-                kinds = [*kinds, "revision_failed"]
+        return (check, ver, *self.record_round(rnd, check, ver, draft))
+
+    def record_round(
+        self, rnd: int, check: CheckResult, ver: Mapping[str, Any], draft: Mapping[str, Any]
+    ) -> tuple[list[str], list[str]]:
+        """Record one check + verify round; returns (issue texts, issue kinds)."""
+        self.checks.append({"round": rnd, **check.to_dict()})
+        self.verifications.append({"round": rnd, **ver})
+        return _issue_texts(check, ver, draft), _issue_kinds(check, ver, draft)
+
+    def finish_writer(
+        self,
+        draft: Mapping[str, Any],
+        check: CheckResult,
+        ver: Mapping[str, Any],
+        revised: bool,
+        issues: list[str],
+        kinds: list[str],
+    ) -> dict[str, Any]:
         self.final_draft = {
             "draft": draft,
             "check": check.to_dict(),
@@ -1086,7 +1157,9 @@ class _CaseRun:
         }
         entry["mac"] = _anchor_mac(entry, key)
         try:
-            _append_private(self.heads_file, entry)
+            # keyed by (log, seq, hash): a retried finalize step does not anchor twice
+            if not _anchored(self.heads_file, entry):
+                _append_private(self.heads_file, entry)
         except OSError as exc:
             return {"file": str(self.heads_file), "ok": False, "reason": f"not anchored: {exc}"}
         res = verify_audit_anchor(self.audit_path, self.heads_file, key=key)
@@ -1151,8 +1224,8 @@ class _CaseRun:
             ],
         }
 
-    def _report(self, lead: AgentRunResult, started: datetime) -> dict[str, Any]:
-        lead_out = lead.structured_output if lead.ok else None
+    def failsafe_inputs(self, lead: AgentRunResult) -> tuple[list[str], Any, bool]:
+        """(open issues, the lead's triage_score result, draft saved?) from the finished run."""
         open_issues: list[str] = []
         fd = self.final_draft
         if fd is None:
@@ -1176,7 +1249,14 @@ class _CaseRun:
             open_issues.append("the case lead did not read the triage score")
         if not draft_saved:
             open_issues.append("the case lead did not save a draft (save_draft)")
+        return open_issues, triage, draft_saved
 
+    def recommend(
+        self, lead: AgentRunResult, open_issues: list[str], triage: Any
+    ) -> tuple[str, str]:
+        """The deterministic fail-safe over the lead's recommendation: (recommendation, source)."""
+        lead_out = lead.structured_output if lead.ok else None
+        fd = self.final_draft
         rec = (lead_out or {}).get("recommendation")
         source = "case_lead"
         if rec not in A.RECOMMENDATIONS:
@@ -1190,6 +1270,24 @@ class _CaseRun:
         ):
             # Finding 6: an injected lead must not de-prioritise a top-decile alert
             rec, source = A.FAIL_SAFE_RECOMMENDATION, "failsafe_triage"
+        return rec, source
+
+    def _report(
+        self,
+        lead: AgentRunResult,
+        started: datetime,
+        *,
+        decided: tuple[list[str], Any, bool, str, str] | None = None,
+    ) -> dict[str, Any]:
+        """The case report. ``decided`` = (open issues, triage, draft saved, recommendation,
+        source) when the workflow graph already computed them in its failsafe/recommend nodes."""
+        lead_out = lead.structured_output if lead.ok else None
+        fd = self.final_draft
+        if decided is None:
+            open_issues, triage, draft_saved = self.failsafe_inputs(lead)
+            rec, source = self.recommend(lead, open_issues, triage)
+        else:
+            open_issues, triage, draft_saved, rec, source = decided
 
         draft = (fd or {}).get("draft") or {}
         lookup = self._lookup or self.o._lookup_factory(self.case)
@@ -1329,6 +1427,13 @@ def _failed(res: AgentRunResult) -> dict[str, Any]:
         "error": f"{res.role} did not finish "
         f"({res.subtype}; {', '.join(res.errors) or 'no output'})",
     }
+
+
+def revision_failed(issues: list[str], kinds: list[str]) -> tuple[list[str], list[str]]:
+    return (
+        [*issues, "the writer's revision run failed; issues are unresolved"],
+        [*kinds, "revision_failed"],
+    )
 
 
 def _issue_texts(check: CheckResult, ver: Mapping[str, Any], draft: Mapping[str, Any]) -> list[str]:

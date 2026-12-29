@@ -1,6 +1,12 @@
 """Investigate one alert with the Mailo v2 agent team (Claude Agent SDK, subscription only).
 
     nice -n 10 uv run python scripts/investigate.py --alert-id 812710 [--model haiku]
+    nice -n 10 uv run python scripts/investigate.py --engine graph --alert-id 812710 [--review none]
+    nice -n 10 uv run python scripts/investigate.py --engine graph --resume <case_id> \
+        [--decision accept|escalate|low_priority|skip --approver <id>]
+
+``--engine legacy`` (the default for now) runs ``Orchestrator.investigate``; ``--engine graph``
+runs the same steps as a checkpointed LangGraph workflow (docs/workflow.md).
 
 Writes outputs/cases/<case_id>/report.json and report.md (plus runs/, audit.jsonl, traces.jsonl).
 The recommendation is escalate_for_review or low_priority_for_review; agents never clear, close
@@ -19,14 +25,29 @@ from aml_triage.assistant.orchestrator import Orchestrator, OrchestratorConfig
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--alert-id", type=int, required=True, help="alert id (edge_id of the alert)")
+    p.add_argument("--alert-id", type=int, help="alert id (edge_id of the alert)")
+    p.add_argument("--engine", choices=("legacy", "graph"), default="legacy")
+    p.add_argument("--review", choices=("none", "optional", "required"), default="none",
+                   help="graph engine: human review interrupt (default none)")  # fmt: skip
+    p.add_argument("--resume", metavar="CASE_ID", help="graph engine: continue this case")
+    p.add_argument("--decision", choices=("accept", "escalate", "low_priority", "skip"),
+                   help="graph engine, with --resume: answer a pending human review")  # fmt: skip
+    p.add_argument("--approver", help="who decided (with --decision)")
+    p.add_argument("--note", default="", help="optional review note (with --decision)")
     p.add_argument("--model", default="haiku", help="model alias or id for every agent")
     p.add_argument("--key-dir", type=Path, help="identity key dir (default data/keys/)")
     p.add_argument("--cases-root", type=Path, help="default outputs/cases/")
     p.add_argument("--max-delegations", type=int, default=6)
     p.add_argument("--cli-path", help="Claude Code binary (default: the SDK's bundled CLI)")
     p.add_argument("--digest-key-file", type=Path, help="HMAC key for audit digests (recommended)")
-    return p.parse_args(argv)
+    ns = p.parse_args(argv)
+    if ns.engine == "legacy" and (ns.resume or ns.decision or ns.review != "none"):
+        p.error("--resume, --decision and --review need --engine graph")
+    if not ns.resume and ns.alert_id is None:
+        p.error("--alert-id is required (or --engine graph --resume CASE_ID)")
+    if ns.decision and not (ns.resume and ns.approver):
+        p.error("--decision needs --resume and --approver")
+    return ns
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,7 +63,25 @@ def main(argv: list[str] | None = None) -> int:
         cfg.cli_path = ns.cli_path
     if ns.digest_key_file:
         cfg.digest_key_file = ns.digest_key_file
-    result = anyio.run(Orchestrator(cfg).investigate, ns.alert_id)
+    orch = Orchestrator(cfg)
+    if ns.engine == "graph":
+        from aml_triage.workflow import GraphEngine
+
+        eng = GraphEngine(orch, review=ns.review)
+        if ns.resume:
+            decision = None
+            if ns.decision:
+                decision = {"decision": ns.decision, "approver": ns.approver, "note": ns.note}
+            out = anyio.run(lambda: eng.resume(ns.resume, decision))
+        else:
+            out = anyio.run(eng.start, ns.alert_id)
+        if out.status != "finished":
+            print(json.dumps({"case_id": out.case_id, "status": out.status,
+                              "review_request": out.review_request}, indent=1))  # fmt: skip
+            return 0
+        result = out.result
+    else:
+        result = anyio.run(orch.investigate, ns.alert_id)
     r = result.report
     summary = {
         "case_id": r["case_id"],
@@ -57,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
         "turns": r["totals"]["num_turns"],
         "wall_s": r["totals"]["wall_s"],
         "report": str(result.report_path),
+        "engine": ns.engine,
+        **({"epochs": r["workflow"]["epochs"]} if "workflow" in r else {}),
     }
     print(json.dumps(summary, indent=1))
     return 0
