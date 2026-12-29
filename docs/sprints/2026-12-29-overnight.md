@@ -129,3 +129,6 @@ docs/workspace.md, docs/skills.md, docs/a2a.md Integration sections.
   positives, fixed b144551). Also: `[tx:1, tx:2]` lists split before the check (49ff911), the
   amount-mismatch issue says how to fix it (a4e7448). Merged as 27dcd2a.
 - Next: holdout sample (seed 31, excluding s30) on the merged code.
+- Holdout sample-s31 (seed 31, s30 excluded), merged code: escalated 16/16, clean low priority
+  1/8 (first ever), typology right 6.2% (s30 gain did not hold), citations all pass 81% / 88%,
+  4 fail-safes, recall 31.9% / 45.1%. The prompt tuning helped citations, not typology.

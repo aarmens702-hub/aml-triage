@@ -219,6 +219,7 @@ List prices are the SDK's client-side estimate; the runs used the subscription.
 | `sonnet-writer-verifier` | 16/16 | 0/8 | 18.8% | 56% / 62.5% | 10 | 0.301 | 127 |
 | `haiku-v2` (checker fixes, typology `none`, writer rules) | 16/16 | 0/8 | 31.2% | 81% / 100% | 3 | 0.046 | 197 |
 | `haiku-v3` (analyst fetches the records behind each flow) | 16/16 | 0/8 | 31.2% | 75% / 75% | 6 | 0.047 | 206 |
+| `holdout-s31` (v3 + fixes, fresh sample, seed 31) | 16/16 | 1/8 | 6.2% | 81% / 88% | 4 | 0.045 | 198 |
 
 - **Model per role:** Haiku for every role stays the default. Sonnet for the writer and the
   verifier was better on no metric and cost 6.6x.
@@ -246,6 +247,11 @@ List prices are the SDK's client-side estimate; the runs used the subscription.
   negated mention ("[tx:...] is not part of the 4,061.64 chain"), left as is. Round 1 had 15
   malformed citations, all `[tx:1, tx:2]` lists; these are now split before the check, so a
   revision is no longer spent on them.
+- **`holdout-s31`** (24 alerts never used for tuning, s30 excluded): laundering escalated
+  16/16 and the first clean alert reached low priority (1/8). Typology right fell to 6.2%
+  (1/16): the 18.8% -> 31.2% on s30 did not carry over, so treat it as fitted to s30 or noise.
+  Naming the typology stays the weakest part; the recommendation does not depend on it for
+  laundering alerts. Recall cited 31.9%, retrieved 45.1%.
 
 ## Integration (for the lead)
 
