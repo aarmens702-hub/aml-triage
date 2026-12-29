@@ -286,6 +286,7 @@ facts, so it hides only what the principal can never use.
 | `skills-*` | `skills.cedar` | Each investigating role lists and reads only its own skills; lead, analyst and pattern specialist also read promoted playbooks; no agent writes skills (`docs/skills.md`). |
 | `role-case-lead-vendor-screen` | `roles.cedar` | Demo: the case lead may screen case parties with the outside vendor (orchestrator node, `docs/a2a.md`). |
 | `taint-no-vendor` | `taint.cedar` | A tainted session sends nothing to the vendor (tag `vendor`). |
+| `taint-no-low-priority` | `taint.cedar` | A tainted session cannot recommend low priority. The orchestrator's low-priority gate launches with `--session-taint upstream` when any agent session of the span read untrusted text (OWASP ASI01). |
 | `memory-v2-*` | `memory-v2.cedar` | Memory v2 rules (entity graph, cross-case counts for the case lead only, episodes, reference corpus; `docs/memory-v2.md`, policy matrix there). |
 | (default deny) | `default-deny.cedar` | No policy, just a comment: Cedar denies anything no permit matches. Reported as `default-deny`. |
 

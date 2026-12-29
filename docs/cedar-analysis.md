@@ -91,6 +91,11 @@ caught, the close_alert permit is caught by `guarded`, the overflow forbid by `n
 4 forbid deletions are `info` (redundant today: `draft-only` and the three `ws-*` forbids above).
 `domain` passes.
 
+**2026-12-29, taint reaches the low-priority gate (OWASP ASI01).** One forbid,
+`taint-no-low-priority` in `taint.cedar`: a tainted session cannot call `recommend_low_priority`.
+Narrowing only (the Lean table loses 4 permitted triples, 21,800 to 21,796). Re-pinned; SymCC: 127
+results, 0 failed (59 policies); deleting the new forbid is caught by `change-impact`.
+
 The cedarpy fallback evaluates Tool resources only (the exporter's space), so on the two File
 signatures it re-checks the Tool table: it is a test, and the File half is SymCC's (and
 `tests/test_workspace_cedar.py`'s matrix).

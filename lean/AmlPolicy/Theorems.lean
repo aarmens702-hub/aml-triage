@@ -267,7 +267,8 @@ theorem gate_iff :
     ∀ r t (e : EnvCtx), gate r t e =
       ((intended r).contains t &&
         ((!e.sessionTainted ||
-            (!t.isExternal && !t.isVendor && !trustedMemoryWrites.contains t)) &&
+            (!t.isExternal && !t.isVendor && !trustedMemoryWrites.contains t &&
+              decide (t ≠ .recommend_low_priority))) &&
          (decide (t ≠ .recommend_low_priority) || e.caseClear))) := by
   decide +kernel
 
@@ -289,19 +290,25 @@ theorem gate_tainted :
       t.isExternal = false ∧ t ∉ trustedMemoryWrites := by
   decide +kernel
 
+theorem gate_tainted_no_low_priority :
+    ∀ r (e : EnvCtx), e.sessionTainted = true → gate r .recommend_low_priority e = false := by
+  decide +kernel
+
 theorem gate_taint_only :
     ∀ r t (e : EnvCtx), t.isExternal = false → t.isVendor = false → t ∉ trustedMemoryWrites →
+      t ≠ .recommend_low_priority →
       gate r t { e with sessionTainted := true } = gate r t e := by
   decide +kernel
 
 theorem gate_low_priority :
     ∀ r (e : EnvCtx), gate r .recommend_low_priority e = true →
       e.dutiesChecked = true ∧ e.hasOpenDuties = false ∧ e.hasNeedsHuman = false ∧
-        e.triageTop = false := by
+        e.triageTop = false ∧ e.sessionTainted = false := by
   decide +kernel
 
 theorem gate_low_priority_clear :
-    ∀ (e : EnvCtx), e.caseClear = true → gate .case_lead .recommend_low_priority e = true := by
+    ∀ (e : EnvCtx), e.caseClear = true → e.sessionTainted = false →
+      gate .case_lead .recommend_low_priority e = true := by
   decide +kernel
 
 theorem gate_facts_only_low_priority :
@@ -399,7 +406,8 @@ theorem permitted_iff :
         (!t.touchesAccount || c.accountsInCase) &&
         (!c.readOnlyToken || decide (t.action = .read)) &&
         (!c.sessionTainted ||
-          (!t.isExternal && !t.isVendor && !trustedMemoryWrites.contains t)) &&
+          (!t.isExternal && !t.isVendor && !trustedMemoryWrites.contains t &&
+            decide (t ≠ .recommend_low_priority))) &&
         (decide (t ≠ .recommend_low_priority) || c.caseClear)) := by
   intro r t c
   rw [permitted_eq, base_iff, gate_iff]
@@ -546,25 +554,34 @@ theorem tainted_permits :
       t.isExternal = false ∧ t ∉ trustedMemoryWrites :=
   fun r t c h1 h2 => gate_tainted r t c.env h1 (permitted_true.mp h2).2
 
+/-- A tainted session never recommends low priority (taint-no-low-priority): text that may
+    have steered the case lead cannot also lower the case's place in the queue. -/
+theorem tainted_no_low_priority :
+    ∀ r c, c.sessionTainted = true → permitted r .recommend_low_priority c = false :=
+  fun r c h => permitted_false_of_gate (gate_tainted_no_low_priority r c.env h)
+
 /-- Taint takes nothing else away: the same request from a tainted session gets exactly the
     same decision on every tool that is neither external, nor the vendor, nor a trusted-memory
-    write (reads, case notes, drafts, workspace notes, skills, the recommendation). -/
+    write, nor the low-priority recommendation (reads, case notes, drafts, workspace notes,
+    skills). -/
 theorem taint_only_blocks_external_and_trusted_writes :
     ∀ r t c, t.isExternal = false → t.isVendor = false → t ∉ trustedMemoryWrites →
+      t ≠ .recommend_low_priority →
       permitted r t ⟨c.call, { c.env with sessionTainted := true }⟩ = permitted r t c := by
-  intro r t c h1 hv h2
+  intro r t c h1 hv h2 hl
   show (base r t c.call && gate r t { c.env with sessionTainted := true }) =
     (base r t c.call && gate r t c.env)
-  rw [gate_taint_only r t c.env h1 hv h2]
+  rw [gate_taint_only r t c.env h1 hv h2 hl]
 
 /-! ## Low-priority recommendations (policies/low-priority.cedar) -/
 
 /-- A permitted low-priority recommendation means the duties were checked, none is open,
-    nothing needs a person, and triage is below the top decile; and it was the case lead. -/
+    nothing needs a person, triage is below the top decile and the session is untainted; and
+    it was the case lead. -/
 theorem low_priority_requires_clear_case :
     ∀ r c, permitted r .recommend_low_priority c = true →
       r = .case_lead ∧ c.dutiesChecked = true ∧ c.hasOpenDuties = false ∧
-        c.hasNeedsHuman = false ∧ c.triageTop = false := by
+        c.hasNeedsHuman = false ∧ c.triageTop = false ∧ c.sessionTainted = false := by
   intro r c h
   obtain ⟨hb, hg⟩ := permitted_true.mp h
   exact ⟨base_low_priority_lead r c.call hb, gate_low_priority r c.env hg⟩
@@ -597,17 +614,17 @@ theorem triage_blocks_low_priority :
   intro r c h
   cases hp : permitted r .recommend_low_priority c
   · rfl
-  · have := (low_priority_requires_clear_case r c hp).2.2.2.2
+  · have := (low_priority_requires_clear_case r c hp).2.2.2.2.1
     rw [h] at this
     exact absurd this (by decide)
 
-/-- The rule is not vacuous: a writable case lead on a clear case is permitted, whatever the
-    session's taint or the PII flag (the tool names no account). -/
+/-- The rule is not vacuous: a writable case lead in an untainted session on a clear case is
+    permitted, whatever the PII flag (the tool names no account). -/
 theorem low_priority_usable :
-    ∀ c, c.readOnlyToken = false → c.caseClear = true →
+    ∀ c, c.readOnlyToken = false → c.caseClear = true → c.sessionTainted = false →
       permitted .case_lead .recommend_low_priority c = true :=
-  fun c h1 h2 => permitted_true.mpr
-    ⟨base_low_priority_writable c.call h1, gate_low_priority_clear c.env h2⟩
+  fun c h1 h2 h3 => permitted_true.mpr
+    ⟨base_low_priority_writable c.call h1, gate_low_priority_clear c.env h2 h3⟩
 
 /-- The case facts are read only for the low-priority recommendation: on every other tool the
     decision does not depend on them. -/

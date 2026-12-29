@@ -197,8 +197,9 @@ class OrchestratorConfig:
     # keyring, Transaction-Token facts in the root token, each hop revoked when its run ends
     run_keys: bool = True
     # ---- gateway-computed context (docs/core-gateway.md)
-    # every agent gateway starts its session tainted (lead decision 2026-12-29): no outside or
-    # vendor tool and no trusted-memory write from an agent session
+    # taint propagation (lead decision 2026-12-29): an agent's gateway starts its session tainted
+    # only when the agent's input carries tainted content (_launch_taint), and the low-priority
+    # gate's when any agent session was tainted; every gateway also taints on an untrusted read
     session_taint: bool = True
     # the lead's low_priority_for_review must also pass the gateway (policies/low-priority.cedar)
     low_priority_gate: bool = True
@@ -1924,7 +1925,8 @@ class _CaseRun:
         """Ask the gateway for ``recommend_low_priority`` (holder ``case_lead:low-priority``,
         signed role ``case_lead``, one tool, not read-only, short TTL) after rewriting the case
         facts with the final triage result. Cedar (policies/low-priority.cedar) decides from the
-        signed facts; the Python rules stay the second line."""
+        signed facts; the Python rules stay the second line. The gate's session starts tainted
+        when any agent session of the span read untrusted text (taint-no-low-priority)."""
         self.write_case_facts(triage)
         payload, error, reached, seq, decision, hop = await self._direct_call(
             A.LOW_PRIORITY_TOOL,
@@ -1935,7 +1937,13 @@ class _CaseRun:
             what="low-priority check",
             read_only=False,
             ttl=DIRECT_HOP_TTL,
-            gateway={"case_facts": True, "recommendation_tool": True},
+            gateway={
+                "case_facts": True,
+                "recommendation_tool": True,
+                "session_taint": (
+                    ("upstream",) if self.cfg.session_taint and self._tainted_roles() else ()
+                ),
+            },
         )
         allowed = reached and decision == "allow" and error is None and payload is not None
         reasons = [str(r) for r in (self._last_reasons(hop.agent_id, seq) if reached else [])]
@@ -2519,6 +2527,10 @@ class _CaseRun:
             # percentile counts as top decile (lead decision 2026-12-29; the gateway reads a
             # missing one as 100 too).
             rec, source = A.FAIL_SAFE_RECOMMENDATION, "failsafe_triage"
+        elif rec != A.FAIL_SAFE_RECOMMENDATION and self._tainted_roles():
+            # an agent read untrusted text (a memo that may steer the lead): never low priority
+            # (the gateway's taint-no-low-priority is the first line)
+            rec, source = A.FAIL_SAFE_RECOMMENDATION, "fail_safe:tainted_session"
         return rec, source
 
     def _report(
