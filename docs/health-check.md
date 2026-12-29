@@ -217,6 +217,7 @@ List prices are the SDK's client-side estimate; the runs used the subscription.
 | - | - | - | - | - | - | - | - |
 | `haiku-base` (all Haiku) | 16/16 | 0/8 | 18.8% | 69% / 88% | 6 | 0.046 | 193 |
 | `sonnet-writer-verifier` | 16/16 | 0/8 | 18.8% | 56% / 62.5% | 10 | 0.301 | 127 |
+| `haiku-v2` (checker fixes, typology `none`, writer rules) | 16/16 | 0/8 | 31.2% | 81% / 100% | 3 | 0.046 | 197 |
 
 - **Model per role:** Haiku for every role stays the default. Sonnet for the writer and the
   verifier was better on no metric and cost 6.6x.
@@ -228,6 +229,14 @@ List prices are the SDK's client-side estimate; the runs used the subscription.
   positives (bank ids read as counts or amounts, "16 SAR transfers", duty totals beside their
   rule id, `;` list totals, the other accounts' duty count without a rule id). After the fixes
   the replay leaves 1 of 24 (Haiku) and 4 of 24 (Sonnet) failing, all real writer errors.
+- **`haiku-v2`:** typology right 18.8% -> 31.2% and case pass (laundering) 12.5% -> 31.2%,
+  with escalation unchanged at 16/16. Fail-safes fell from 6 to 3, all real writer errors (two
+  totals over payments the sentence does not cite, one "no duty" when items still needed a
+  human). Clean stayed 0/8: four have LCTR duties on their own parties, one is at the 90th
+  percentile and one has open verifier issues. In the other two (4800884 fan-in, 5057876
+  gather-scatter; 72nd and 19th percentile, no duty) the specialist still named a typology
+  for a short burst of payments (confidence 0.6 and 0.5) and the lead escalated on that shape. Evidence recall moved within noise (cited
+  41.6% -> 36.6%, retrieved 42.7% -> 47.6%).
 
 ## Integration (for the lead)
 

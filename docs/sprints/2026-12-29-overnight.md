@@ -114,3 +114,11 @@ docs/workspace.md, docs/skills.md, docs/a2a.md Integration sections.
   the vendor and trusted memory, and low priority rests on the signed case facts (duties,
   judgement items, triage < 90) as before. Cedar `taint-no-low-priority` stays in either case;
   the switch decides whether the gate's session starts tainted.
+- Health check haiku-v2 (main f43121e, same sample, 1.31 h, $1.10 list): laundering escalated
+  16/16, typology right 31.2% (was 18.8%), case pass laundering 31.2% (was 12.5%), citations all
+  pass 81% / 100% (was 69% / 88%), fail-safes 3 (was 6; all real writer errors). Clean low
+  priority still 0/8: 5 of 8 are blocked by the signed facts (own-party duties, top decile),
+  1 by open verifier issues, and 2 are shape-only typologies (confidence 0.5-0.6). Not tuning the typology
+  prompt further on this sample, to avoid fitting it; a fresh sample checks it instead.
+- Merged checker-fp 6a13c25 (analyst fetches the records behind each flow). Next: haiku-v3 on
+  sample-s30 (paired with v2, measures evidence recall), then a holdout sample excluding s30.
