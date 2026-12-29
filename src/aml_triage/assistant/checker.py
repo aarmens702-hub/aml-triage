@@ -490,7 +490,8 @@ class Issue:
             return (
                 f"the narrative sentence citing [tx:{self.tx_id}] states {self.field} "
                 f"{self.stated!r}, which matches none of the records cited in that sentence "
-                "(amount_paid, amount_received, or their total or average)"
+                "(amount_paid, amount_received, or their total or average); cite in that same "
+                "sentence every payment the amount covers, or remove the amount"
             )
         if self.kind == "unsupported_no_duty_claim":
             return (
