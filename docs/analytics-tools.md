@@ -63,18 +63,18 @@ This tool buckets in-case transactions, oldest first, for one account or the who
 ### `flow_summary(source=alert sender, direction="out", depth=2, window_days=None, top_k=10)`
 
 This tool follows money paths over in-case transactions, excluding self-transfers, for up to
-3 hops.
+3 steps.
 
-- **Time-respecting.** Going `out`, a hop u→v uses all u→v transactions at or after the earliest
-  transaction of the previous hop. The next hop starts from the earliest of those. Going `in`, the
-  rule runs backwards: each earlier hop uses transactions at or before the latest transaction of
-  the next hop. So a payment made before the money arrived never extends a path (tested).
-- **Per hop:** `n_tx`, `cad`, `first`, `last`, up to 20 `tx_ids`, and `retained_vs_previous`
-  (this hop's CAD over the previous hop's).
-- **Per path:** `accounts`, `bottleneck_cad` (smallest hop) and `retained_end_to_end`.
+- **Time-respecting.** Going `out`, a step u→v uses all u→v transactions at or after the earliest
+  transaction of the previous step. The next step starts from the earliest of those. Going `in`, the
+  rule runs backwards: each earlier step uses transactions at or before the latest transaction of
+  the next step. So a payment made before the money arrived never extends a path (tested).
+- **Per step:** `n_tx`, `cad`, `first`, `last`, up to 20 `tx_ids`, and `retained_vs_previous`
+  (this step's CAD over the previous step's).
+- **Per path:** `accounts`, `bottleneck_cad` (smallest step) and `retained_end_to_end`.
 - **Ranking and caps.** Paths are ranked by bottleneck, then length. The search keeps the best
   500 partial paths per depth.
-- **Cycles.** A path that returns to the source after 2 or more hops is reported under `cycles`.
+- **Cycles.** A path that returns to the source after 2 or more steps is reported under `cycles`.
 - **Shape of the source.** The source's in-case senders and receivers, rules checked in order:
   - `fan-out`: at least 5 receivers, and at least 3 times as many receivers as senders;
   - `fan-in`: the same rule with senders and receivers swapped;
@@ -220,7 +220,7 @@ transactions and about 248k transactions touching hub accounts.
 
 `tests/test_analytics.py` (14 tests) uses a hand-built case with known answers:
 
-- a time-violating hop (C→D before A→B) is never part of a path;
+- a time-violating step (C→D before A→B) is never part of a path;
 - the cycles A→B→C→A and A→D→A are found;
 - two CAD 9,500 deposits at 23:00 and 01:00 straddle the fixed window, but not with
   `window_start_minute=1320`;
@@ -239,7 +239,7 @@ transactions and about 248k transactions touching hub accounts.
 - a full `open_case` pipeline case on the fixture CSV;
 - the real CLI over stdio.
 
-## Integration (for the lead to apply)
+## Integration (for the integration lead to apply)
 
 **1. Catalog, in `core/policy.py` `TOOL_CATALOG`.** Account arguments are single strings, so the
 gateway's `_named_accounts` and Cedar `case-scope` check them as they are. A list argument would

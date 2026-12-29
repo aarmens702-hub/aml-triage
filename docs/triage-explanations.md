@@ -105,13 +105,13 @@ With equal-width bins, the nested-CV observed rates track the predictions. For e
 bin 0.9–1.0 holds 412 alerts with a mean prediction of 0.981 and an observed rate of 0.971.
 Bin 0.8–0.9 holds 50 with 0.852 against 0.880.
 
-Caveats the lead should know:
+Caveats the integration lead should know:
 
 1. **The test alerts are a different population** (see Drift below). PSI of the re-ranker score
    between val out-of-fold and test is 2.01, and the median raw score is 0.065 on val against
    0.276 on test. A val-fitted map is only as good as its transfer, and it can't be checked
    without test labels, which this brief rules out. The doc in section 3 asks for a recheck on
-   a later labelled window. That is the lead's call, on a frozen window.
+   a later labelled window. That is the integration lead's call, on a frozen window.
 2. **The top of the map is a plateau at 1.0.** The highest val OOF scores were all laundering,
    so 189 test alerts get `p_laundering = 1.0`, and 584 of 30,303 get ≥ 0.5. Suggest showing it
    as "≥ 0.97" or capping it at the top bin's observed rate (0.971) in the tool text. See
@@ -158,7 +158,7 @@ bands are < 0.1 stable, 0.1–0.25 moderate and ≥ 0.25 major. No labels are us
    transactions and test days 8–9 at 33–43. Days 10–17 run at 565–727 per 1,000, but they hold
    only 11–396 transactions each (the dataset's tail).
 
-## Integration (for the lead / agent B; I did not edit these files)
+## Integration (for the integration lead / agent B; I did not edit these files)
 
 ### 1. `src/aml_triage/agent/triage_server.py` (agent B)
 
@@ -214,14 +214,14 @@ Tests: the fixture `scores` parquet in `test_triage_server.py` has no new column
 `set(sc) == {...}` assertion stays valid. Add one case with the new columns that asserts
 `alert_id` is absent and that no `similar_id` equals an edge id.
 
-### 2. Checker, verifier and orchestrator (lead / agent C)
+### 2. Checker, verifier and orchestrator (integration lead / agent C)
 
 - Treat `reasons`, `p_laundering` and `similar_alerts` as `model_output`. The assistant checker
   must refuse them as evidence citations, the same way it handles the raw scores.
 - The verifier must not receive the triage output (the independence rule in section 3).
-- The lead can plan from `family`: `cycle` means "ask the analyst to trace the cycle", `fan`
+- The case lead can plan from `family`: `cycle` means "ask the transaction analyst to trace the cycle", `fan`
   means "map the counterparties", `amount` and `velocity` mean "check flow and amounts in the
-  window". The analyst gets the `text` list as a checklist.
+  window". The transaction analyst gets the `text` list as a checklist.
 
 ### 3. Similar-alert resolution (memory v2 / analyst workspace, agents G and I)
 
@@ -232,8 +232,8 @@ Tests: the fixture `scores` parquet in `test_triage_server.py` has no new column
 
 ### 4. Catalog / Cedar
 
-No new tool is needed. `triage_score` stays read-only and takes no arguments. If the lead
-exposes a `resolve_similar` tool later, it needs a Cedar permit scoped to the lead role, and its
+No new tool is needed. `triage_score` stays read-only and takes no arguments. If the integration lead
+exposes a `resolve_similar` tool later, it needs a Cedar permit scoped to the case lead role, and its
 output must be case ids, never alert ids.
 
 ### 5. README

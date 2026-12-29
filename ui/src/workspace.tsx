@@ -300,7 +300,7 @@ function ReviewPanel({ meta, onDone }: { meta: RunMeta; onDone: () => void }) {
   const [error, setError] = useState<string | null>(null);
   if (!req || meta.review === "none") return null;
   const send = async () => {
-    if (!/^[A-Za-z0-9_.:@-]{1,64}$/.test(approver.trim())) { setError("Enter your approver ID"); return; }
+    if (!/^[A-Za-z0-9_.:@-]{1,64}$/.test(approver.trim())) { setError("Enter your analyst ID"); return; }
     if (!choice) { setError("Select a review decision"); return; }
     setBusy(true);
     setError(null);
@@ -321,7 +321,7 @@ function ReviewPanel({ meta, onDone }: { meta: RunMeta; onDone: () => void }) {
           <p className="govuk-body">
             The agents recommend <strong>{recLabel(req.recommendation).toLowerCase()}</strong>
             {req.n_open_issues != null ? <> with {req.n_open_issues} open issue{req.n_open_issues === 1 ? "" : "s"}</> : null}.
-            Your review goes into the audit chain.
+            Your review goes into the audit log.
           </p>
           {error ? <Problem>{error}</Problem> : null}
           <div className="govuk-form-group">
@@ -339,7 +339,7 @@ function ReviewPanel({ meta, onDone }: { meta: RunMeta; onDone: () => void }) {
             </fieldset>
           </div>
           <div className="govuk-form-group">
-            <label className="govuk-label govuk-label--s" htmlFor="review-approver">Your approver ID</label>
+            <label className="govuk-label govuk-label--s" htmlFor="review-approver">Your analyst ID</label>
             <input id="review-approver" className="govuk-input govuk-input--width-10" value={approver}
               onChange={(e) => setApprover(e.target.value)} maxLength={64} spellCheck={false} />
           </div>

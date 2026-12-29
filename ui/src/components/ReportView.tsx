@@ -205,7 +205,7 @@ export function ReportView({ bundle, onCite, onAccount, selectedTx }: Props) {
   const ctx: Ctx = { checks, refNo, onCite, onAccount, selectedTx };
   return (
     <>
-      <h2 className="govuk-heading-l govuk-!-margin-top-6">Agents' draft report</h2>
+      <h2 className="govuk-heading-l govuk-!-margin-top-6">Agents' draft</h2>
       {v.n_fail ? (
         <div className="govuk-warning-text">
           <span className="govuk-warning-text__icon" aria-hidden="true">!</span>

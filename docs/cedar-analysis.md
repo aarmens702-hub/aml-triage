@@ -82,7 +82,7 @@ signature, all 8):
 
 The intended widenings, in words: the transaction analyst may read and write its own scratch
 notes and read stored results; the verifier may read stored results; each of the five
-investigating roles may list skills and read its own role's skills (lead, analyst and pattern
+investigating roles may list skills and read its own role's skills (case lead, transaction analyst and pattern
 specialist also promoted playbooks); the case lead may call `vendor_screen` (an orchestrator
 node, in-case alias only, never in a tainted session). Then `--update-baseline`. Full SymCC run
 after re-pinning (about 8 s): 125 results, 0 failed. `never-errors` passes for all 58 policies
@@ -133,7 +133,7 @@ the nine new permits (`role-obligations-read`, `role-analytics`,
 `role-pattern-specialist-analytics` and the six `memory-v2-*` permits), that each of those nine
 widens the old baseline on its own, and that no old policy changed. The cedarpy diff over the
 exporter space listed the newly permitted (role, tool) pairs. They are exactly the docs' matrices
-(obligations for analyst, lead and verifier; analytics for analyst and verifier, shape tools for
+(reporting duties for transaction analyst, case lead and verifier; analytics for transaction analyst and verifier, shape tools for
 the pattern specialist; memory v2 as in docs/memory-v2.md). Nothing was narrowed in that space.
 The baseline was then re-pinned.
 
@@ -201,7 +201,7 @@ the real policy text and every role string and group mix. Lean keeps what SymCC 
 the hand-written `intended` table, `permitted_iff`, the separation-of-duties theorems, and the
 token model.
 
-## Integration (for the lead)
+## Integration (for the integration lead)
 
 Step 1 was applied in the 2026-12-29 wiring round (`decision-groups` is in
 `policies/draft-only.cedar`, the baseline is re-pinned). Suggested follow-ups:

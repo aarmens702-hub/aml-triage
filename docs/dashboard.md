@@ -2,16 +2,16 @@
 
 A static web page that replays one investigation: the case board (with ML triage scores), the
 money-flow graph, the live trace of agents and tool calls (policy denials in red), the draft
-report with clickable citations and verifier results, and the audit-chain check. It is the
+report with clickable citations and verifier results, and the audit-log check. It is the
 public demo, so it reads a recorded **case bundle** and never calls a model.
 
 | File | What it is |
 | - | - |
-| `scripts/export_case.py` | Bundles a case folder into one `case-bundle.json`. This is the adapter between the orchestrator's output and the UI. |
+| `scripts/export_case.py` | Bundles a case directory into one `case-bundle.json`. This is the adapter between the orchestrator's output and the UI. |
 | `tests/test_export_case.py` | 23 pytest tests: the fixture case, the fixture rewritten in the orchestrator's real key spellings, and a hygiene scan of every shipped bundle. |
 | `ui/` | Vite + React + TypeScript app. `npm run build` writes static files to `ui/dist/`. |
 | `ui/src/bundle.ts` | TypeScript types for the bundle, plus `parseBundle()` (checks a loaded file and fills defaults). |
-| `ui/fixtures/make_fixture_case.py` | Writes the **synthetic** fixture case folder (`ui/fixtures/case-fixture-001/`). |
+| `ui/fixtures/make_fixture_case.py` | Writes the **synthetic** fixture case directory (`ui/fixtures/case-fixture-001/`). |
 | `ui/public/cases/` | Bundles shipped with the static build: `index.json`, two recorded runs and the fixture (below). |
 
 ## Data flow
@@ -52,7 +52,7 @@ and `?guide` and `?theme` are ignored (the GOV.UK styles have one theme and no g
 | File in `ui/public/cases/` | What it is |
 | - | - |
 | `case-20261229T103506Z-e8cd16d9f983.json` | **Default.** Real run through the app (graph runner, 2026-12-29) on alert tx 4890467 (ACH, rank 1): 15 workflow steps, 34 tool calls, 0 denials, 24 citations pass, escalate (verifier contested gather-scatter vs fan-out). Audit verified at the anchored head. |
-| `case-20261229T103951Z-5261cb4d24a0.json` | Real run on alert tx 4549180 (Cash, 34th percentile): large case set (1,743 transactions), many LCTR duties on case accounts; shows the Obligations panel at scale. |
+| `case-20261229T103951Z-5261cb4d24a0.json` | Real run on alert tx 4549180 (Cash, 34th percentile): large case set (1,743 transactions), many LCTR duties on case accounts; shows the reporting duties panel at scale. |
 | `case-20261229T104410Z-e42dcf51e68e.json` | Real run on alert tx 4548718 (Cheque, 34th percentile): small case (31 transactions), typology unsure. |
 | `case-fixture-001.json` | The synthetic fixture (below). |
 
@@ -76,7 +76,7 @@ the alert's opaque `tx_id`, so the file names use `case-tx<alert tx>-...`.
 one account splits USD ~39k across four intermediaries, which pay it on to a collector the
 next day, with every leg under USD 10,000. It has 6 agents, 22 tool calls and 3 denials:
 
-- `case-scope`: the analyst asks about an account outside the case set.
+- `case-scope`: the transaction analyst asks about an account outside the case set.
 - `no-pii-to-external`: the demo news agent puts an account id in a web search.
 - `default-deny`: the report writer tries to read a raw transaction.
 
@@ -90,7 +90,7 @@ nice -n 10 uv run python scripts/export_case.py ui/fixtures/case-fixture-001 \
   --out ui/public/cases/case-fixture-001.json --index ui/public/cases/index.json
 ```
 
-## Case folder the exporter reads (for the orchestrator owner)
+## Case directory the exporter reads (for the orchestrator owner)
 
 The exporter reads loosely: every file is optional, and where noted it accepts other key
 spellings. Matching this contract gives the full dashboard. `ui/fixtures/case-fixture-001/`
@@ -110,7 +110,7 @@ is a complete example.
 **Span conventions** (attribute names; `aml.kind` is the clearest signal):
 
 - **Agent run:** `aml.kind="agent_run"` (or span name `agent_run` / `agent:<id>`), `agent.id`
-  [`agent_id`], `agent.parent`, `agent.chain` [`chain`] (a list or a JSON list; the lead's
+  [`agent_id`], `agent.parent`, `agent.chain` [`chain`] (a list or a JSON list; the case lead's
   self-hop `[case_lead, case_lead]` is shown as `[case_lead]`), `ok` (gives the status), and the
   token on that hop: `token.tools` (a list), `token.read_only`, `token.expires_at` (ISO),
   `token.hop_signed` (a bool, a list of bools, or that list as a JSON string), `token.accounts` (a
@@ -246,7 +246,7 @@ lists recorded runs before the fixture.
   re-ranker percentile with rank), a one-line headroom note (agent AUROC 0.48 vs re-ranker 0.95
   at telling detector false alarms from true alerts, `outputs/headroom_report.md`; a constant in
   `CaseBoard.tsx`), the agents' draft recommendation ("Agents draft. A person decides."), the
-  typology with each agent's own call and the verifier's blind re-check, the citation pass/fail
+  typology with each agent's own call and the verifier's, the citation pass/fail
   count, and the open issues by severity.
 - **Money flow** (Cytoscape.js, loaded as its own chunk): only accounts some transaction or link
   touches are drawn (a real case set has ~100 accounts), plus the two alert parties. Up to 14
@@ -255,7 +255,7 @@ lists recorded runs before the fixture.
   fanned out on its own side and further hops on outer rings. Alert parties and hubs (5+
   neighbours) keep bold labels at any zoom; other labels appear when zoomed in. Case accounts
   are solid, accounts outside the case are dashed, alert parties have an orange ring. The alert
-  transaction is orange and labelled, cited transactions are blue, other retrieved ones grey,
+  is orange and labelled, cited transactions are blue, other retrieved ones grey,
   and counterparty links (a `counterparties()` result with no transaction pulled) are dashed and
   hidden once a drawn transaction joins the same two accounts. Click a node or an edge for
   details: amounts, which agent retrieved it, the replay step where it first appeared, and any

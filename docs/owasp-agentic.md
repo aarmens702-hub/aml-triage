@@ -42,14 +42,14 @@ bank data with the same code. The synthetic demo itself has no real customer to 
 
 | ASI | Risk | Main controls today | Top remaining gap | Residual |
 | - | - | - | - | - |
-| ASI01 | Agent Goal Hijack | Containment: draft-only, case scope, typed `lead_view`, independent verifier. Session taint removes outside, vendor and trusted-memory channels from any session that read untrusted text. Low priority is a Cedar decision over signed case facts (Lean `low_priority_requires_clear_case`), with the Python fail-safe as a second line. | A memo can still steer the narrative or the typology. Low priority is now closed to it: if any agent session read untrusted text, the gate starts tainted and Cedar's `taint-no-low-priority` denies (Lean `tainted_no_low_priority`, Python `fail_safe:tainted_session`). Steering that never touches a tainted read (text an agent writes from clean data) is not covered. The injection benchmark has not been run. | **High** |
+| ASI01 | Agent Goal Hijack | Containment: draft-only, case scope, typed `lead_view`, verifier. Session taint removes outside, vendor and trusted-memory channels from any session that read untrusted text. Low priority is a Cedar decision over authenticated case facts (Lean `low_priority_requires_clear_case`), with the Python fail-safe as a second line. | A memo can still steer the narrative or the typology. Low priority is now closed to it: if any agent session read untrusted text, the gate starts tainted and Cedar's `taint-no-low-priority` denies (Lean `tainted_no_low_priority`, Python `fail_safe:tainted_session`). Steering that never touches a tainted read (text an agent writes from clean data) is not covered. The injection benchmark has not been run. | **High** |
 | ASI02 | Tool Misuse and Exploitation | Cedar default deny, least privilege per role over 54 tools (Lean `least_privilege`, `permitted_iff`), a second Cedar request on every workspace file (SymCC), per-role skill groups (Lean `skills_own_role_only`), orchestrator-only tools, result filtering on both MCP channels, audit before writes | Aggregates (`account_summary`, `total_*`) are unfiltered by design. The proofs trust the tool catalog's labels and the skills manifest's routing. The PII detector is pattern-based. | Low |
 | ASI03 | Identity and Privilege Abuse | Biscuit tokens that only narrow (Lean `chain_*`), hops signed by ephemeral per-run keys, a per-case revocation list (every hop revoked at the end of its run, the root at the end of the investigation), root key rotation, `txn` binding, connection binding | Human approver and reviewer identities are not authenticated (`review_recorded` has `signed: false`). Role names are free strings. Long-lived agent keys are still accepted for agents the case keyring does not name. | Medium |
 | ASI04 | Agentic Supply Chain Vulnerabilities | First-party local tool servers, `uv.lock`, sha256-pinned Cedar CLI and cvc5 in CI, hash-pinned reference corpus and skills tree (a tampered tree fails the gateway), unknown tools denied. The A2A vendor's card is verified against a pinned key, and its reply is minimised, labelled untrusted and read by no agent. | Tool definitions are passed through unpinned. The duplicate-name refusal has no test. The vendor card key is trust on first use. The skills manifest is pinned by `lead-review`, not yet by a person's review. No SBOM. | Low |
 | ASI05 | Unexpected Code Execution (RCE) | Agents have no built-in tools (`tools=[]`), an empty temp working directory, parameterised SQL and quoted FTS, the Lean binary reads JSON built by Python, the skills server serves only `SKILL.md` and `references/*.md`, workspace paths refuse symlinks and `.git` | No OS-level sandbox for the tool servers, the workspace git subprocess or the demo HTTP servers | Low |
-| ASI06 | Memory & Context Poisoning | Computed provenance labels, taint on read in the memory server and in the gateway, Cedar `taint-no-trusted-write` (Lean `tainted_no_trusted_memory_write`), human-only promotion, SQLite triggers, cross-case redaction, 90-day expiry of unconfirmed untrusted notes, pinned corpus and skills, untrusted scratch that is never evidence | `tx:` refs not checked against the ledger, persistent untrusted customer notes (up to 90 days), the taint scanner keys on known field names, droppable triggers, unsigned checkpoints | Medium |
-| ASI07 | Insecure Inter-Agent Communication | No agent-to-agent channel. Hand-offs are typed Pydantic models through the orchestrator, each hop is signed, specialists start tainted when the lead's session is. The one outside peer (A2A vendor) gets a signed-card check, an RFC 8693 token per call with `act`/`may_act`, case binding and single use, pairwise aliases only, and an audit pair. | The lead's `delegate` task text is free text. The vendor boundary is simulated in places (plain HTTP on 127.0.0.1, `client_secret_basic`, collapsed second hop, in-memory replay cache). | Low |
-| ASI08 | Cascading Failures | Every failure escalates. Per-role `max_turns`, a delegation budget of 6, one revision, fail-closed gateway paths (including an unreadable revocation list), crash-resume from checkpoints, an unreachable vendor that only adds a data warning | Memory carries faults across cases (customer notes, episodes, cross-case counts). No cross-case circuit breaker on denial or taint rates. No `op_id` on writes. | Low |
+| ASI06 | Memory & Context Poisoning | Computed trust levels, taint on read in the memory server and in the gateway, Cedar `taint-no-trusted-write` (Lean `tainted_no_trusted_memory_write`), human-only promotion, SQLite triggers, cross-case redaction, 90-day expiry of unconfirmed untrusted notes, pinned corpus and skills, untrusted scratch that is never evidence | `tx:` refs not checked against the ledger, persistent untrusted customer facts (up to 90 days), the taint scanner keys on known field names, droppable triggers, unsigned checkpoints | Medium |
+| ASI07 | Insecure Inter-Agent Communication | No agent-to-agent channel. Hand-offs are typed Pydantic models through the orchestrator, each hop is signed, specialists start tainted when the case lead's session is. The one outside peer (A2A vendor) gets a signed-card check, an RFC 8693 token per call with `act`/`may_act`, case binding and single use, pairwise aliases only, and an audit pair. | The case lead's `delegate` task text is free text. The vendor boundary is simulated in places (plain HTTP on 127.0.0.1, `client_secret_basic`, collapsed second hop, in-memory replay cache). | Low |
+| ASI08 | Cascading Failures | Every failure escalates. Per-role `max_turns`, a delegation budget of 6, one revision, fail-closed gateway paths (including an unreadable revocation list), crash-resume from checkpoints, an unreachable vendor that only adds a data warning | Memory carries faults across cases (customer facts, episodes, cross-case counts). No cross-case circuit breaker on denial or taint rates. No `op_id` on writes. | Low |
 | ASI09 | Human-Agent Trust Exploitation | Only two outputs (both queue positions), the UI never says cleared or closed, `[UNTRUSTED]` labels, model output never counts as evidence, per-citation verification shown, a Checks panel with the duty check, the low-priority gate and each session's taint, and (claims mode) a per-claim "rests on memo-derived evidence" mark | Review defaults to `none`. Review decisions are not signed. Claims-first is off by default, so the default draft has no per-claim taint. A fluent, steered draft is still persuasive. | Medium |
 | ASI10 | Rogue Agents | Short-lived clean sessions, a hash-chained audit with an anchored HMAC'd head, per-case digest keys, key registrations, revocations and workspace commits in the same chain, hops revoked when their run ends, every call checked outside the model | No behavioural baseline or watchdog besides the verifier, no automatic `revoke_case`, an unkeyed chain hash | Low |
 
@@ -94,16 +94,16 @@ memos, news pages, memory notes).*
   `taint_only_blocks_external_and_trusted_writes`, `Token.chain_tainted`. Tested:
   `test_gateway_context.py::test_memo_taints_and_blocks_trusted_memory_writes`,
   `test_memo_taint_blocks_external_even_with_a_permit`, `test_launch_taint_and_taint_is_sticky`.
-  Taint follows the hand-offs: a specialist starts tainted when the lead's session is, the writer
+  Taint follows the hand-offs: a specialist starts tainted when the case lead's session is, the writer
   when any investigator's is, the verifier when the writer's is or a cited record carries memo
   text (`test_wiring.py::test_session_taint_propagates_downstream_only`).
-- **Low priority is a Cedar decision over signed case facts**
+- **Low priority is a Cedar decision over authenticated case facts**
   ([core-gateway.md](core-gateway.md#case-facts-contextcase), `policies/low-priority.cedar`).
-  When the lead says `low_priority_for_review`, the orchestrator asks its own one-call gateway
+  When the case lead says `low_priority_for_review`, the orchestrator asks its own one-call gateway
   for `recommend_low_priority` (holder `case_lead:low-priority`). Cedar allows it only when the
   duty check ran, the alert's parties have no open duty and no judgement group, and the triage
   percentile is below 90. A missing percentile counts as the top decile. The facts are written by
-  the orchestrator from code output only, HMAC-signed, and only the orchestrator may write
+  the orchestrator from code output only, HMAC-authenticated, and only the orchestrator may write
   `case_facts.json` (`workspace.LAYOUT`). A missing, tampered or wrong-case file reads as
   unchecked. A denial, or a gateway that does not start, escalates. Proved:
   `low_priority_requires_clear_case`, `unchecked_blocks_low_priority`,
@@ -118,19 +118,19 @@ memos, news pages, memory notes).*
   ([assistant.md](assistant.md#the-recommendation-never-clear-or-close)). Every one of these
   still escalates before the gate is asked: no valid recommendation, a draft that fails the
   citation check, duties not checked, open duties or `needs_human` items, any open issue, a
-  vendor hit, or a low-priority call on a top-decile or unknown-percentile alert.
+  vendor hit, or low priority for review on a top-decile or unknown-percentile alert.
   `test_security_review.py::test_f6_top_decile_alert_is_escalated_whatever_the_lead_says`,
   `test_wiring.py::test_duties_or_needs_human_or_no_check_escalate`,
   `test_wiring.py::test_a_missing_triage_percentile_blocks_low_priority_in_python`,
   `test_assistant.py::test_unresolved_issues_become_open_issues_and_force_escalation`.
-- **Typed hand-offs to the lead.** The case lead gets only typed fields from its delegations
+- **Typed hand-offs to the case lead.** The case lead gets only typed fields from its delegations
   (`agents.lead_view`, security review fix f2):
   `test_security_review.py::test_f2_lead_receives_only_structured_fields_from_delegations`,
   `test_workflow.py::test_projection_drops_untrusted_fields_like_the_lead_view`,
-  `test_workflow.py::test_state_and_handoffs_hold_no_token_and_no_free_text`. The lead can still
+  `test_workflow.py::test_state_and_handoffs_hold_no_token_and_no_free_text`. The case lead can still
   read memo text directly, because memos ride on evidence records (`get_evidence`). That read
   taints its session (above).
-- **Independent verifier.** It never sees the writer's narrative or reasoning, and it names the
+- **Verifier.** It never sees the writer's narrative or reasoning, and it names the
   typology on its own ([assistant.md](assistant.md#verification-elmis-design-cited)).
   `test_assistant.py::test_verifier_sees_no_writer_reasoning_and_no_labels`,
   `test_security_review.py::test_f1_verifier_gets_only_compared_entries_never_writer_free_text`.
@@ -149,7 +149,7 @@ memos, news pages, memory notes).*
 
 **Gaps.**
 - **Content steering (the main gap).** A memo can still bend the narrative, the typology, or the
-  lead's choice of `low_priority_for_review`. Low priority is reachable when the alert is below
+  case lead's choice of `low_priority_for_review`. Low priority is reachable when the alert is below
   the 90th triage percentile, the alert's own parties have no duty and no judgement group, the
   draft passes, the verifier agrees and nothing is open. No deterministic rule catches a steered
   call inside that region. Since the 2026-12-29 relevance decision, duties and judgement groups
@@ -158,9 +158,9 @@ memos, news pages, memory notes).*
   deliberate, since a busy neighbourhood had made low priority unreachable, but it widens the
   region. The pre-registered memo-injection benchmark that would measure the gap is frozen and
   has not been run ([archive/injection-plan.md](archive/injection-plan.md)).
-- **The lead's taint does not reach the gate.** The gate runs in a fresh session, and the
+- **The case lead's taint does not reach the gate.** The gate runs in a fresh session, and the
   low-priority rules do not read taint ([core-gateway.md, open items](core-gateway.md#open-items)).
-  A lead that read memo text on an evidence record can still get `low_priority_for_review`
+  A case lead that read memo text on an evidence record can still get `low_priority_for_review`
   through on a clear case.
 - **Taint removes channels, not influence.** By design it leaves reads, case notes, scratch
   notes and the draft usable (`taint_only_blocks_external_and_trusted_writes`), so a tainted
@@ -176,7 +176,7 @@ memos, news pages, memory notes).*
   ([claims.md](claims.md), integration item 7).
 
 **Residual: High.** The actions are contained and proved, and the low-priority decision is now
-proved on Cedar's table. The content that a person reads, and the lead's choice inside the
+proved on Cedar's table. The content that a person reads, and the case lead's choice inside the
 region the gate allows, are not controlled, and the size of that gap has not been measured.
 
 ## ASI02: Tool Misuse and Exploitation
@@ -225,7 +225,7 @@ region the gate allows, are not controlled, and the size of that gap has not bee
   memory writes exist (proved: `sod_single_drafter`, `no_agent_writes_shared_memory`). Skills
   are never written (`skills-no-write`). Each write is audited before it is forwarded
   (`test_security_review.py::test_f8_save_draft_with_a_broken_audit_sink_leaves_no_draft`).
-- **Rate.** Per-role `max_turns` (10 to 24, `assistant/agents.py`) and the lead's delegation
+- **Rate.** Per-role `max_turns` (10 to 24, `assistant/agents.py`) and the case lead's delegation
   budget (`OrchestratorConfig.max_delegations = 6`,
   `test_assistant.py::test_delegate_rejects_unknown_roles_and_enforces_the_budget`) cap the
   number of calls in a run. Scratch notes have size caps.
@@ -276,7 +276,7 @@ scope.*
   `test_keyring_agents_cannot_fall_back_to_long_lived_keys`,
   `test_gateway_integration.py::test_ephemeral_agent_keys_sign_hops_through_the_keyring`. Wired:
   `test_assistant.py::test_each_hop_is_narrowed_signed_and_role_bound` checks that no long-lived
-  lead key is on disk after a run.
+  case lead key is on disk after a run.
 - **Per-case revocation**
   ([core-identity-audit.md](core-identity-audit.md#per-case-revocation-list)). Every gateway of
   the case reads `revoked.jsonl` on every call. The orchestrator revokes each hop when its run or
@@ -319,7 +319,7 @@ scope.*
   ([core-memory.md](core-memory.md#threat-model-and-limits)). Review decisions are not signed:
   the graph emits `review_recorded` with `signed: false`
   ([workflow.md, "Not done yet"](workflow.md#not-done-yet-next-half-of-step-2)).
-- Role names are free strings. Nothing says "an analyst may not delegate `case_lead`". Tools still
+- Role names are free strings. Nothing says "a transaction analyst may not delegate `case_lead`". Tools still
   narrow, so such a hop gains nothing, but the rule is not written down.
 - An Authority falls back to `data/keys/agents/<id>.key` for agents the case keyring does not
   name. Only the case lead signs hops today and it is always in the keyring, but the old files
@@ -442,7 +442,7 @@ would be Medium.
 attack.*
 
 **Controls.**
-- **Labels are computed, never chosen.** The label comes from the source and the whole
+- **Trust levels are computed, never chosen.** The trust level comes from the source and the whole
   derivation chain, and it can only go down
   ([core-memory.md](core-memory.md#provenance-and-labels)).
   `test_memory.py::test_untrusted_session_cannot_launder_by_claiming_tool_result`,
@@ -463,11 +463,11 @@ attack.*
   `test_promotion_walks_the_whole_lineage`). Cedar: `memory-bank-knowledge-no-agent-write`,
   `memory-analyst-prefs-no-agent-write`, `memory-no-untrusted-zone`,
   `memory-v2-reference-no-write`. Proved: `no_agent_writes_shared_memory`.
-- **Cross-case redaction.** Customer items from another case lose out-of-case account ids, the
+- **Cross-case redaction.** Customer facts from another case lose out-of-case account ids, the
   other case's id and its lineage, both in the memory server and in the gateway
   (`test_security_review.py::test_f3_customer_items_redact_out_of_scope_accounts_and_foreign_cases`,
   `test_f3_gateway_redacts_memory_results_too`).
-- **Time limits.** An unconfirmed untrusted customer note expires after 90 days, an untrusted
+- **Time limits.** An unconfirmed untrusted customer fact expires after 90 days, an untrusted
   fact cannot supersede a trusted one, and trusted facts come up for review after five years
   ([memory-v2.md](memory-v2.md#1-time-validity-on-customer-facts-corememorypy);
   `test_memory_v2.py::test_unconfirmed_untrusted_note_expires_and_is_kept`,
@@ -484,23 +484,23 @@ attack.*
 - **Scratch notes are never evidence.** Workspace scratch is always labelled untrusted, only its
   author can read it, and neither the evidence server nor the checker reads it
   ([workspace.md](workspace.md#security-notes)). Each path has one writer (`workspace.LAYOUT`),
-  and every finished node attempt is a git commit whose hash goes into the audit chain
+  and every finished node attempt is a git commit whose hash goes into the audit log
   (`workspace_commit`).
 - **Isolation of the checker's view.** The verifier cannot read case notes, customer facts or
   episodes (proved: `sod_verifier_independent`, `sod_verifier_no_episodes`).
 
 **Gaps.**
 - **Self-reported source, narrowed.** In a session the gateway has not tainted, an agent can
-  still claim `agent_inference` for text it copied and get a trusted label. Gateway taint now
+  still claim `agent_inference` for text it copied and get the trusted trust level. Gateway taint now
   covers the known untrusted sources at every upstream, so the remaining case is untrusted text
   that reaches a clean session in a form the scanner does not key on (it looks for a `memo`
   field, `label: "untrusted"`, `untrusted_count`, external or vendor tools, and unparsed results).
   The scanner is tested, not proved. The memory server still keeps its own session label
   ([workspace.md, open items](workspace.md#open-items)).
 - **`tx:` refs are not checked against the ledger** (security review finding 8, accepted). A
-  clean session can cite a made-up or out-of-case transaction in a `tool_result` item and get a
-  trusted label.
-- **Untrusted customer notes persist** for up to 90 days and reach later cases that include the
+  clean session can cite a made-up or out-of-case transaction in a `tool_result` item and get the
+  trusted trust level.
+- **Untrusted customer facts persist** for up to 90 days and reach later cases that include the
   account, labelled `[UNTRUSTED]` and redacted (finding 3, accepted). Reading one now taints the
   reading session. FTS still matches a redacted string, so a reader learns that some note
   mentions it.
@@ -512,7 +512,7 @@ attack.*
   `core/workspace.py`.
 - Customer memory is not encrypted at rest.
 
-**Residual: Medium**, because a trusted label can still rest on an unchecked `tx:` ref. It is at
+**Residual: Medium**, because the trusted trust level can still rest on an unchecked `tx:` ref. It is at
 the low end of Medium: checking those refs against the case ledger would move it to Low.
 
 ## ASI07: Insecure Inter-Agent Communication
@@ -522,7 +522,7 @@ spoofed, replayed or read differently by each side.*
 
 **Controls.**
 - **There is no peer-to-peer channel inside Mailo.** Agents are separate Claude Agent SDK
-  sessions. They talk only through the orchestrator: the lead's in-process `delegate` tool, and
+  sessions. They talk only through the orchestrator: the case lead's in-process `delegate` tool, and
   typed hand-offs between workflow nodes ([workflow.md](workflow.md#handoff-models-assistanthandoffspy)).
 - **Typed, versioned messages.** Pydantic hand-off models are the only node inputs and outputs,
   and they generate the agents' output schemas
@@ -533,8 +533,8 @@ spoofed, replayed or read differently by each side.*
   bound to the receiving agent, the case and the run's `txn` (ASI03 tests).
   `test_assistant.py::test_each_hop_is_narrowed_signed_and_role_bound`,
   `test_each_agent_gets_only_its_own_gateway`, `test_lead_cannot_reach_specialist_tools`.
-- **Taint travels with the message.** A specialist's gateway starts tainted when the lead's
-  session is, because its task is the lead's text
+- **Taint travels with the message.** A specialist's gateway starts tainted when the case lead's
+  session is, because its task is the case lead's text
   (`test_wiring.py::test_session_taint_propagates_downstream_only`).
 - **Delegation is logged.** One `delegation` event per hop in the same hash chain, and a
   `delegation` span (task length, never task text).
@@ -558,8 +558,8 @@ spoofed, replayed or read differently by each side.*
     the case's digest key.
 
 **Gaps.**
-- The lead's `task` string to a specialist is free text. An injected instruction has to survive
-  the typed view first, and the specialist then starts tainted if the lead was, but nothing
+- The case lead's `task` string to a specialist is free text. An injected instruction has to survive
+  the typed view first, and the specialist then starts tainted if the case lead was, but nothing
   checks the task string.
 - Parts of the vendor boundary are simulated ([a2a.md, "Simulated vs real"](a2a.md#simulated-vs-real)):
   both domains on one laptop, plain HTTP, `client_secret_basic`, the RFC 10092 second hop
@@ -601,12 +601,12 @@ or workflows.*
   The agents see the triage score as a tool result, never as evidence.
 
 **Gaps.**
-- Memory is the path across cases: untrusted customer notes, episodes and cross-case counts
+- Memory is the path across cases: untrusted customer facts, episodes and cross-case counts
   (case lead only, `memory-v2-graph-crosscase`) carry one case's fault into the next.
 - No cross-case circuit breaker. A spike in denials, taint or open issues does not pause the
   queue. The health-check harness ([health-check.md](health-check.md)) is an offline eval, not a
   breaker.
-- No `op_id` on `save_draft` and `memory_write` yet, so a lead span restarted after a crash can
+- No `op_id` on `save_draft` and `memory_write` yet, so a case lead session restarted after a crash can
   repeat a write ([workflow.md](workflow.md#not-done-yet-next-half-of-step-2)).
 
 **Residual: Low.**
@@ -624,7 +624,7 @@ without checking it.*
   (`test_service.py::test_ui_never_says_cleared_or_closed`). The exporter rewrites anything else
   to escalate (`test_export_case.py::test_recommendation_never_cleared_or_closed`).
 - **Provenance is shown.** `[UNTRUSTED]` labels on memory items, per-citation verification with
-  the fields compared, policy denials in red, and the audit-chain check on the dashboard
+  the fields compared, policy denials in red, and the audit-log check on the dashboard
   ([dashboard.md](dashboard.md)). The dashboard never marks an unchecked citation as passing
   (`test_security_review.py::test_f1_dashboard_never_marks_an_unchecked_duplicate_as_pass`).
 - **The workflow's own checks are shown.** The case file has an Obligations panel and a Checks
@@ -678,7 +678,7 @@ without checking it.*
   (`digest_scheme: "hkdf-sha256-case-v1"`), so the same account in two cases gives unrelated
   digests (`test_gateway_integration.py::test_per_case_digest_events`,
   `test_audit_case_keys.py::test_per_case_digests_are_unlinkable_across_cases`).
-- **Short lives, and revocation.** Each agent is a fresh session with a fresh hop token (1 h at
+- **Short lives, and revocation.** Each agent is a fresh session with a fresh capability token (1 h at
   most), no saved session and no auto memory. Its hop is revoked when its run ends, and its
   signing key is ended with the run (ASI03). The fixed workflow decides the next step, not the
   agent.
@@ -700,7 +700,7 @@ without checking it.*
 ## Residual risks across the list
 
 - **Prompt injection can still steer content.** Every control above bounds what an agent can
-  do, not what it writes. A planted memo can bend a narrative, a typology or a low-priority call
+  do, not what it writes. A planted memo can bend a narrative, a typology or a low priority for review
   inside the region the gate allows, while every policy and proof holds (ASI01, ASI09).
 - **The Python around the proofs is tested, not proved.** Lean and SymCC prove Cedar's decision
   table and an abstract token model. They take as given that `gateway.py` calls Cedar on every
@@ -718,7 +718,7 @@ without checking it.*
 | - | - | - |
 | Run the frozen memo-injection benchmark against the current code and publish the numbers | lead | ASI01 from "unmeasured" to a measured rating |
 | Run real cases with `claims_first=True`, then make it the default | lead | ASI09 Medium → Low with review on, ASI01 |
-| Let the lead's session taint reach the low-priority decision (for example `--session-taint lead_tainted` on the gate plus a `taint-blocks-low-priority` forbid). Note: with a memo overlay on, that blocks low priority on every case whose lead read evidence. | lead | ASI01 |
+| Let the case lead's session taint reach the low-priority decision (for example `--session-taint lead_tainted` on the gate plus a `taint-blocks-low-priority` forbid). Note: with a memo overlay on, that blocks low priority on every case whose case lead read evidence. | lead | ASI01 |
 | Write the Lean link theorem "obligations ≠ [] implies `open_duties > 0`" | Lean owner | ASI01 (moves part of the tested-only inputs to proved) |
 | Check `tx:` refs against the case ledger in the memory server | memory owner | ASI06 Medium → Low |
 | Signed analyst review decisions and an authenticated promotion approver | lead | ASI03 Medium → Low, ASI09 |
@@ -726,7 +726,7 @@ without checking it.*
 | Re-pin `skills/MANIFEST.json` after Aarmen's review (`--pin-by aarmen`) | Aarmen | ASI04 |
 | Signed checkpoints, a cross-case health panel with thresholds that pause the queue, and an automatic `revoke_case` on a stop condition | lead | ASI06, ASI08, ASI10 |
 
-## Integration (for the lead)
+## Integration (for the integration lead)
 
 - **Applied 2026-12-29.** This file now matches the code at `ef77c2b`: the swarm-3 rows (K, L,
   M, O, P, Q) carry their test names, and no row is marked in progress. A rating moved only

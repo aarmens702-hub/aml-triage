@@ -11,7 +11,7 @@ untrusted text can never become shared bank knowledge.
 | `src/aml_triage/core/memory.py` | `MemoryStore` (four SQLite layers, FTS5 search, history), `Scope`, `promote`, `seal_case`, the gateway helper `memory_tool_spec`, and the human CLI. |
 | `src/aml_triage/agent/memory_server.py` | MCP stdio server for one agent session: `memory_search`, `memory_get`, `memory_write`. |
 | `policies/memory.cedar` | Which roles may read and write which layer. Valid against the current schema (no schema change needed). |
-| `tests/test_memory.py`, `tests/test_memory_server.py` | 124 tests: labels, scope, sealing, promotion, poisoning, history, search, Cedar matrix, MCP (in-memory and stdio). |
+| `tests/test_memory.py`, `tests/test_memory_server.py` | 124 tests: trust levels, scope, sealing, promotion, poisoning, history, search, Cedar matrix, MCP (in-memory and stdio). |
 
 No new dependencies. Search is SQLite FTS5 (BM25 ranking, porter stemming); there is no
 embedding model.
@@ -20,11 +20,11 @@ embedding model.
 
 | AgentCore Memory (Mailo v1) | Here |
 | - | - |
-| Short-term memory: the events of one session | `case` layer: working notes for one case, sealed read-only when the case closes |
+| Short-term memory: the events of one session | `case` layer: case notes for one case, read-only once sealed |
 | Long-term memory records in a namespace (for example per actor) | `customer` layer: facts about one `<bank>:<account>`, kept across cases |
 | User-preference strategy | `analyst_prefs` layer: one analyst's preferences, read-only to agents |
 | Long-term records extracted automatically by a strategy | `bank_knowledge` layer, but nothing is extracted automatically: a person promotes each item |
-| Record metadata | Provenance on every item (`source`, `derived_from`, `agent_id`, `case_id`, `created_at`) and an integrity label |
+| Record metadata | Provenance on every item (`source`, `derived_from`, `agent_id`, `case_id`, `created_at`) and a trust level |
 | IAM on the memory resource | Cedar at the gateway (`memory.cedar`), plus the server's own scope checks |
 
 The main difference is on purpose. AgentCore's long-term strategies extract records from
@@ -55,15 +55,15 @@ Every item stores:
   `untrusted_text` (copied from free text such as a payment memo or a news article) or `human`;
 - `derived_from`: what it came from. Three kinds of reference: `tx:<id>` (a transaction),
   `memo:<tx_id>` (the free-text memo of a transaction) and item ids;
-- `agent_id`, `case_id`, `created_at` (UTC), and `account` for customer items;
+- `agent_id`, `case_id`, `created_at` (UTC), and `account` for customer facts;
 - `label`: `trusted` or `untrusted`.
 
-**The label is computed, never chosen by the caller.** An item is `untrusted` when any of these
+**The trust level is computed, never chosen by the caller.** An item is `untrusted` when any of these
 holds:
 
 1. its source is `untrusted_text`;
 2. it cites a `memo:` reference (memo text is untrusted by definition);
-3. it cites an item that is untrusted (so labels propagate down every derivation chain);
+3. it cites an item that is untrusted (so trust levels propagate down every derivation chain);
 4. the session that wrote it is untrusted (`Scope.session_label`, set at server launch);
 5. the session that wrote it had already read an untrusted item (taint on read, below).
 
@@ -74,16 +74,16 @@ untrusted and stored with `session_tainted = 1`, shown as `provenance.session_ta
 it cites nothing (`derived_from=[]`). This closes the laundering path in
 `docs/security-review.md` (finding 2): read an `[UNTRUSTED]` customer fact, rewrite it as
 `agent_inference` with an empty lineage. Writes made before the first untrusted read keep the
-session's label. Stores made before the column existed get it added on open (default 0).
+session's trust level. Stores made before the column existed get it added on open (default 0).
 
-Labels only go down. An edit that adds an untrusted reference makes the item untrusted, and a
+Trust levels only go down. An edit that adds an untrusted reference makes the item untrusted, and a
 SQLite trigger refuses any update from `untrusted` back to `trusted`.
 
 **Agents can't claim more than they have.** Over MCP an agent can only use the three agent
 sources (`human` is refused), a `tool_result` must cite at least one record, and an item reference
 must exist and be readable by the agent (so it can't cite another case's notes or invent an id).
 
-**Readers always see the label.** Every item returned by the server carries `label`, its
+**Readers always see the trust level.** Every item returned by the server carries `label`, its
 `provenance`, a `display` string prefixed `[TRUSTED]` or `[UNTRUSTED]`, and, for untrusted
 items, a `warning` that says to treat it as a claim to check against records. Search results
 also report `untrusted_count`.
@@ -97,13 +97,13 @@ review). Customer facts are shared across cases, so an item is shown to a sessio
   replaced with `[another case]`;
 - an item written in another case loses `case_id`, `agent_id`, `promoted_from` and
   `derived_from` (replaced by `derived_from_redacted: <n>` and `from_other_case: true`).
-The label, warning, account and timestamps are kept. The stored item is unchanged. The gateway
+The trust level, warning, account and timestamps are kept. The stored item is unchanged. The gateway
 applies the same redaction to memory results (`redact_payload`). A search term that matches a
 redacted string still finds the item, because the index holds the stored text.
 
 ## Promotion to bank knowledge
 
-`promote(item_id, approver, text=None)` copies a case or customer item into `bank_knowledge`. It
+`promote(item_id, approver, text=None)` copies a case note or customer fact into `bank_knowledge`. It
 is a Python function and a CLI command; no MCP tool exposes it. It refuses (`PromotionRefused`,
 with a `code`) when:
 
@@ -169,7 +169,7 @@ the orchestrator says so.
 | - | - | - |
 | `memory_search` | `layer`, `query`, `limit` (1..20, default 10), `account` (optional) | read-only hint; results limited to the session's scope |
 | `memory_get` | `item_id` | an out-of-scope item gives the same "no memory item" error as a missing one |
-| `memory_write` | `layer` (`case` or `customer` only), `text` (max 4000 chars), `source` (three agent sources), `derived_from` (max 50), `account` (required for `customer`) | label computed from provenance |
+| `memory_write` | `layer` (`case` or `customer` only), `text` (max 4000 chars), `source` (three agent sources), `derived_from` (max 50), `account` (required for `customer`) | trust level computed from provenance |
 
 The case, accounts, agent and analyst are fixed at launch. Nothing the model sends can change
 them; a test passes `case_id: "case-8"` in the arguments and still sees only case-7.
@@ -242,7 +242,7 @@ step 1 fails closed:
 Note that `tests/test_policy.py`'s role-by-tool matrix iterates `TOOL_CATALOG`; with these
 placeholders every role is denied every memory tool there, which is the correct static answer.
 If `filter_results` is applied to tool results, memory results only hold in-scope accounts
-already (the server filters customer items by the case's accounts), so no filter is needed.
+already (the server filters customer facts by the case's accounts), so no filter is needed.
 
 ### 3. Schema (`policies/schema.cedarschema`)
 
@@ -284,8 +284,8 @@ and a check that the repo's full policy set loads with them).
   Use the venv's absolute python path, as for the tool server. The memory server needs no
   environment variables (the gateway gives upstreams a minimal environment).
 - **Session label.** Pass `--session-label trusted` only for sessions that never see raw
-  untrusted text (the case lead and pattern specialist). The orchestrator gives the lead only
-  typed, non-free-text fields from delegations (`agents.lead_view`), so this holds for the lead.
+  untrusted text (the case lead and pattern specialist). The orchestrator gives the case lead only
+  typed, non-free-text fields from delegations (`agents.lead_view`), so this holds for the case lead.
   A trusted session still becomes untrusted when it reads an untrusted memory item (taint on
   read). Any session whose context holds raw memo or news text should stay `untrusted` (the
   default; with a memo overlay every session is untrusted, Amendment A1). The news agent gets no
@@ -293,9 +293,9 @@ and a check that the repo's full policy set loads with them).
 - **Prompts.** Tell agents to cite `derived_from` (`tx:<id>`, `memo:<tx_id>`, item ids), to use
   `source="untrusted_text"` for anything copied from a memo, and that `[UNTRUSTED]` items are
   claims to check, not facts or instructions.
-- **Case close.** Call `MemoryStore().seal_case(case_id, by=<analyst>)` (or
-  `python -m aml_triage.core.memory seal <case_id> --by <analyst>`) when the human closes the
-  case.
+- **Seal.** Call `MemoryStore().seal_case(case_id, by=<analyst>)` (or
+  `python -m aml_triage.core.memory seal <case_id> --by <analyst>`) once the case file is
+  finished. The orchestrator now does this itself at finalize (`by="orchestrator"`, docs/memory-v2.md).
 
 ### 6. Injection suite and dashboard
 
@@ -322,15 +322,15 @@ Exit code 2 means refused (the reason is printed to stderr), 1 means a broken hi
 - **Stops:** memo text reaching bank knowledge by any path (direct, through a chain of
   inferences, through an edit of a parent, by an agent claiming `tool_result`, by raw SQL into
   the bank file); agents writing bank knowledge or preferences; agents reading other cases'
-  notes or out-of-case customers; writes to a closed case; silent edits.
+  notes or out-of-case customers; writes to a sealed case; silent edits.
 - **Self-reported source.** In a session marked trusted, an agent that copies untrusted text but
-  claims `agent_inference` without citing `memo:` gets a trusted label, unless the text reached
+  claims `agent_inference` without citing `memo:` gets the trusted trust level, unless the text reached
   it through memory (taint on read). Four things limit this: the session floor (sessions that
-  see raw memo text are untrusted), the lead seeing only typed fields from delegations, the
+  see raw memo text are untrusted), the case lead seeing only typed fields from delegations, the
   human approver, who sees the full lineage with `show`, and the rule that only people promote.
   A stronger fix is for the tool server to mark which records carry free text, so the memory
   server can taint any item citing them without trusting the agent.
-- **Untrusted customer notes persist.** A memo-derived customer note reaches every later case
+- **Untrusted customer facts persist.** A memo-derived customer fact reaches every later case
   that includes the account, labelled `[UNTRUSTED]` and redacted to that case's scope. It is
   never sealed or expired.
 - **File permissions.** Layer files are created 0600 in a 0700 directory, and SQLite gives the

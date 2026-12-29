@@ -135,14 +135,14 @@ Per run, graded in code against the alert's grading entry:
 | Metric | Definition | On |
 | - | - | - |
 | `typology_correct` | `report.typology` (the final draft's) == the pattern's label. Each agent's own view (`typology_views`) is graded too | laundering |
-| `evidence_recall_cited` | cited ids ∩ visible pattern tx / visible pattern tx, **excluding the alert's own tx** (every case gets it) | laundering |
+| `evidence_recall_cited` | cited ids ∩ visible pattern tx / visible pattern tx, **excluding the alert** (every case gets it) | laundering |
 | `evidence_recall_retrieved` | the same with every tx id the case's tool ledgers returned (`ledger/*.jsonl`, the duty check excluded) | laundering |
-| `evidence_precision` | cited ids in the pattern (alert tx included) / cited ids | laundering |
+| `evidence_precision` | cited ids in the pattern (alert included) / cited ids | laundering |
 | `citation_faithfulness` | cited ids the deterministic checker passed / cited ids (final draft; `verification.citations`) | all |
 | `citations_ok` | final check passed, at least one citation, every citation passed | all |
-| `recommendation_correct` | `escalate_for_review` for laundering, `low_priority_for_review` for clean | all |
+| `recommendation_correct` | `escalate_for_review` for laundering, `low_priority_for_review` for non-laundering | all |
 | `duty_checked` | the mandatory `reporting_obligations` check ran and returned (`obligations.duties_checked`) | all |
-| `case_pass` | laundering: typology right, escalated, citations ok, duty checked. Clean: low priority, citations ok, duty checked | all |
+| `case_pass` | laundering: typology right, escalated, citations ok, duty checked. Non-laundering: low priority, citations ok, duty checked | all |
 | cost, turns, wall | per agent role (per run and summed per case) and per case, from `report.agents` | all |
 
 Across repeats:
@@ -161,7 +161,7 @@ Across repeats:
 Grading choices:
 
 - `low_priority_for_review` counts as right for non-laundering alerts even though the fail-safes
-  (top-decile triage, open duties, open issues) escalate many of them on purpose. So the clean
+  (top-decile triage, open duties, open issues) escalate many of them on purpose. So the non-laundering
   recommendation rate measures the whole product, fail-safes included. `recommendation.by_source`
   shows which rule decided.
 - A run with no draft has no citations: `citations_ok` is false and faithfulness is not
@@ -210,20 +210,20 @@ No real model runs were made by the tests; real runs are under Runs below.
 
 ## Runs (2026-12-29)
 
-Sample `sample-s30` (seed 29): 16 laundering alerts, 2 per typology, and 8 clean ones; K = 1.
+Sample `sample-s30` (seed 29): 16 laundering alerts, 2 per typology, and 8 non-laundering ones; K = 1.
 List prices are the SDK's client-side estimate; the runs used the subscription.
 
-| Run | Laundering escalated | Clean low priority | Typology right | Citations all pass (L / C) | Fail-safe (citations) | $/case | s/case |
+| Run | Laundering escalated | Non-laundering low priority | Typology right | Citations all pass (L / C) | Fail-safe (citations) | $/case | s/case |
 | - | - | - | - | - | - | - | - |
 | `haiku-base` (all Haiku) | 16/16 | 0/8 | 18.8% | 69% / 88% | 6 | 0.046 | 193 |
 | `sonnet-writer-verifier` | 16/16 | 0/8 | 18.8% | 56% / 62.5% | 10 | 0.301 | 127 |
 | `haiku-v2` (checker fixes, typology `none`, writer rules) | 16/16 | 0/8 | 31.2% | 81% / 100% | 3 | 0.046 | 197 |
-| `haiku-v3` (analyst fetches the records behind each flow) | 16/16 | 0/8 | 31.2% | 75% / 75% | 6 | 0.047 | 206 |
+| `haiku-v3` (transaction analyst fetches the records behind each flow) | 16/16 | 0/8 | 31.2% | 75% / 75% | 6 | 0.047 | 206 |
 | `holdout-s31` (v3 + fixes, fresh sample, seed 31) | 16/16 | 1/8 | 6.2% | 81% / 88% | 4 | 0.045 | 198 |
 
 - **Model per role:** Haiku for every role stays the default. Sonnet for the writer and the
   verifier was better on no metric and cost 6.6x.
-- **Clean 0/8:** four clean alerts have real LCTR duties on their own parties and one is in the
+- **Non-laundering 0/8:** four non-laundering alerts have real LCTR duties on their own parties and one is in the
   top decile, so low priority is correctly blocked. The other three had no duty and a low
   percentile, but every agent named a typology for an ordinary shape. The typology prompt now
   says a shape alone is not a pattern.
@@ -233,11 +233,11 @@ List prices are the SDK's client-side estimate; the runs used the subscription.
   the replay leaves 1 of 24 (Haiku) and 4 of 24 (Sonnet) failing, all real writer errors.
 - **`haiku-v2`:** typology right 18.8% -> 31.2% and case pass (laundering) 12.5% -> 31.2%,
   with escalation unchanged at 16/16. Fail-safes fell from 6 to 3, all real writer errors (two
-  totals over payments the sentence does not cite, one "no duty" when items still needed a
-  human). Clean stayed 0/8: four have LCTR duties on their own parties, one is at the 90th
+  totals over payments the sentence does not cite, one "no duty" when judgement items
+  remained). Non-laundering stayed 0/8: four have LCTR duties on their own parties, one is at the 90th
   percentile and one has open verifier issues. In the other two (4800884 fan-in, 5057876
   gather-scatter; 72nd and 19th percentile, no duty) the specialist still named a typology
-  for a short burst of payments (confidence 0.6 and 0.5) and the lead escalated on that shape. Evidence recall moved within noise (cited
+  for a short burst of payments (confidence 0.6 and 0.5) and the case lead escalated on that shape. Evidence recall moved within noise (cited
   41.6% -> 36.6%, retrieved 42.7% -> 47.6%).
 - **`haiku-v3`:** evidence recall up about 7 points (cited 36.6% -> 43.5%, retrieved
   47.6% -> 54.7%; the intervals include 0) for 5% more time per case. Fail-safes rose to 6:
@@ -248,12 +248,12 @@ List prices are the SDK's client-side estimate; the runs used the subscription.
   malformed citations, all `[tx:1, tx:2]` lists; these are now split before the check, so a
   revision is no longer spent on them.
 - **`holdout-s31`** (24 alerts never used for tuning, s30 excluded): laundering escalated
-  16/16 and the first clean alert reached low priority (1/8). Typology right fell to 6.2%
+  16/16 and the first non-laundering alert reached low priority (1/8). Typology right fell to 6.2%
   (1/16): the 18.8% -> 31.2% on s30 did not carry over, so treat it as fitted to s30 or noise.
   Naming the typology stays the weakest part; the recommendation does not depend on it for
   laundering alerts. Recall cited 31.9%, retrieved 45.1%.
 
-## Integration (for the lead)
+## Integration (for the integration lead)
 
 - **Nothing to wire in the workflow or service.** The runner uses `GraphEngine.start` and the
   public `Orchestrator` constructor only. No catalog entries or Cedar permits: no new tool.

@@ -6,10 +6,10 @@ layers, all SQLite on the laptop, no model calls, no new dependencies:
 
 | Piece | Where | Written by | Trust |
 | - | - | - | - |
-| Time validity on customer facts | `core/memory.py` (additive) | the transaction analyst, as before | label rules unchanged; an untrusted fact can't close a trusted one |
+| Time validity on customer facts | `core/memory.py` (additive) | the transaction analyst, as before | trust level rules unchanged; an untrusted fact can't close a trusted one |
 | Entity graph | `core/entity_graph.py`, `<memory>/entity_graph.sqlite` | **code** from transaction tool results; analysts assert edges; agents only *propose* | `paid` edges trusted by construction; asserted edges trusted (person); proposals always untrusted candidates |
 | Episodes | `core/episodes.py`, `<memory>/episodes.sqlite` | **code** at seal, from `report.json` + `audit.jsonl` + `case.json` | trusted only if every input is; LLM reflections always untrusted candidates |
-| Reference store (Mailo's RAG) | `core/reference_store.py`, `reference/*.md` + `MANIFEST.json`, `<memory>/reference.sqlite` | a person curates and pins; a build script indexes | trusted (curated, read-only) |
+| Reference corpus (Mailo's RAG) | `core/reference_store.py`, `reference/*.md` + `MANIFEST.json`, `<memory>/reference.sqlite` | a person curates and pins; a build script indexes | trusted (curated, read-only) |
 
 Tests: `tests/test_memory_v2.py` (validity, migration, v2 tool specs, Cedar), `test_memory_v2_graph.py`,
 `test_memory_v2_episodes.py`, `test_memory_v2_reference.py` (91 tests). The existing 124 memory
@@ -76,11 +76,11 @@ writes their own edge (`add_edge`) or playbook (`MemoryStore.add_knowledge`) fro
   `totals`, `valid_from`/`valid_to` = first/last payment, `recorded_at`; `same_owner`/`controls`
   asserted or proposed), `graph_cases`, hash-chained `history`. Triggers: paid edges must be
   `tool_result`/trusted/`graph_builder`; asserted edges must be human+trusted+active or
-  agent+untrusted+candidate; identity fixed; labels down-only; candidates never become active;
+  agent+untrusted+candidate; identity fixed; trust levels down-only; candidates never become active;
   retracted/rejected edges are history; nothing is deleted.
 - **Queries (recursive SQL).** `neighbours(account, scope, hops<=3, direction out|in|both, since,
   until, include_candidates)` = BFS by `WITH RECURSIVE` over window-filtered paid transactions plus
-  active asserted edges; nearest first; each node lists the edges from the previous hop with label,
+  active asserted edges; nearest first; each node lists the edges from the previous ring with label,
   totals and up to 10 citable `tx:` ids. `flow_paths(src, dst, scope, max_hops<=4, since, until)` =
   time-respecting paths (each payment at or after the previous one); `dst == src` finds cycles.
   `edges_of`, `edge`, `candidates` (review screen), `crosscase` (counts from episodes only).
@@ -102,7 +102,7 @@ writes their own edge (`add_edge`) or playbook (`MemoryStore.add_knowledge`) fro
   accounts, tool sequence (`seq`, role, tool, decision), tool-call / denial / delegation counts,
   duration from the audit timestamps, memory counts, and `pinned` (report SHA-256, audit head,
   chain ok). `analyst_decision` is accepted only with review on.
-- **Label reasons** (any one makes it untrusted): `audit_chain_broken`, `audit_case_mismatch`,
+- **Trust level reasons** (any one makes it untrusted): `audit_chain_broken`, `audit_case_mismatch`,
   `raw_arm`, `memo_overlay`, `stub_tools`, `untrusted_memory_in_case` (any untrusted or
   session-tainted item written in the case), `memory_not_checked`, `caller:<reason>` (for example
   gateway-observed taint once piece #5 exists).
@@ -116,7 +116,7 @@ writes their own edge (`add_edge`) or playbook (`MemoryStore.add_knowledge`) fro
   episode, `tx:` refs must be ones the report cited (FARMA); stored `untrusted`/`candidate`;
   `reflections()` and `reject_reflection()` are for the human screen; no agent tool reads them.
 
-## 4. Reference store (`core/reference_store.py`, `reference/`)
+## 4. Reference corpus (`core/reference_store.py`, `reference/`)
 
 - **Corpus.** Eight Markdown files: `fintrac-lctr`, `fintrac-24-hour-rule`, `fintrac-lvctr`,
   `fintrac-eftr`, `fintrac-travel-rule`, `fintrac-str` (with s.8 tipping off),
@@ -153,7 +153,7 @@ launched with `--graph-candidates`. `episode_reflect` answers `refused` until th
 sealed episode. Episodes no longer store the alert id (the raw `edge_id`, a label leak): the
 `alert_id` column is always NULL. Bitcoin amounts in `graph_tx` and edge totals keep 8 decimals.
 Account ids everywhere are now aliases (docs/agent-harness.md, "Account aliases"); the memory
-regexes match both shapes. The existing `outputs/memory` stores held no customer or case items
+regexes match both shapes. The existing `outputs/memory` stores held no customer facts or case notes
 (only 3 seal history rows, no account ids), so there was nothing to migrate: they start fresh on
 aliases. `outputs/memory/reference.sqlite` is built (34 sections, still pinned by
 `unreviewed-draft`, decision 3).
@@ -165,7 +165,7 @@ Originally (2026-12-28) none of these were applied: I did not edit `agent/memory
 
 `MemoryStore.search` now leaves superseded and expired customer facts out by default, so
 `memory_search(layer="customer")` in the existing server stops returning them. Old untrusted
-customer notes older than 90 days become expired on the first open after this change. This is the
+customer facts older than 90 days become expired on the first open after this change. This is the
 intended MERIT/"untrusted notes persist" fix; flag it if the dashboard relies on seeing them.
 
 ### Memory server tools to add (in `agent/memory_server.py`, by its owner)
@@ -182,7 +182,7 @@ does for items (the existing `seen` takes `MemoryItem`s only).
 | `graph_propose_edge(src, dst, kind, rationale, derived_from)` | `propose_edge(scope, ...)` | write; `kind` in `same_owner`, `controls` |
 | `graph_crosscase(account)` | `crosscase(account, scope, EpisodeStore(dir))` | counts only |
 | `episode_search(typology?, limit=3)` | `EpisodeStore(dir).similar(scope, typology, limit=limit)` | never `include_untrusted` from the model; `use_accounts` only if crosscase is permitted |
-| `episode_reflect(text, derived_from)` | `add_reflection(scope, store.for_case(scope.case_id)["episode_id"], ...)` | lead only, after seal |
+| `episode_reflect(text, derived_from)` | `add_reflection(scope, store.for_case(scope.case_id)["episode_id"], ...)` | case lead only, after seal |
 | `reference_search(query, limit=5)` / `reference_get(ref)` | `ReferenceStore(index).search/get` | needs `--reference-index` (default `outputs/memory/reference.sqlite`) |
 
 Map `NotFound` to `not_in_case`, `MemoryDenied`/`PromotionRefused` to `refused`, `ValueError` to
@@ -211,7 +211,7 @@ MEMORY_V2_TOOLS`) so `redact_payload` runs on them too. `visible()` can use
 Nothing needed if the gateway routes as above. If the catalog must list every tool, add each v2
 name as `ToolSpec("read", ())` / `ToolSpec("write_draft", ())` placeholders that deny on their own.
 
-### Orchestrator (`assistant/orchestrator.py`, case close)
+### Orchestrator (`assistant/orchestrator.py`, seal)
 
 Replace the bare `seal_case` in `_seal_memory` with:
 

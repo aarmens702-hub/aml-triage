@@ -76,7 +76,7 @@ and the secret in `data/keys/a2a/orchestrator.secret`; the AS stores only its SH
 | Parameter | Value |
 | - | - |
 | `grant_type` | `urn:ietf:params:oauth:grant-type:token-exchange` |
-| `subject_token` | the case lead's Biscuit hop (narrowed to `vendor_screen`, read-only, 5 min, signed by the lead's key) |
+| `subject_token` | the case lead's Biscuit hop (narrowed to `vendor_screen`, read-only, 5 min, signed by the case lead's key) |
 | `subject_token_type` | `urn:mailo:params:oauth:token-type:biscuit`. RFC 8693 section 3 allows any absolute URI, and Biscuit has no registered one. |
 | `requested_token_type` | `urn:ietf:params:oauth:token-type:jwt` (optional) |
 | `audience` | `https://screening-vendor.example/a2a` (required: every token is audience-restricted) |
@@ -326,14 +326,14 @@ result = screen(case_dir, ["10293847:acct0123456789ab"], subject_token=hop, conf
   others. `kid` is the RFC 7638 thumbprint. The synthetic list is marked synthetic everywhere,
   and an unmarked list or a non-alias planted entry is refused.
 
-## Integration (for M and the lead; not wired here)
+## Integration (for M and the integration lead; not wired here)
 
 **Items 1 and 2 applied** (W4a, 2026-12-29), with one change from the proposal below:
 `vendor_screen` is in `policy.ORCHESTRATOR_TOOLS`, not `TOOL_CATALOG`, and not in
-`ROLE_TOOLS["case_lead"]`, because the lead decided it runs as an orchestrator node and is never
+`ROLE_TOOLS["case_lead"]`, because the integration lead decided it runs as an orchestrator node and is never
 an agent tool (same as `recommend_low_priority`). Cedar is as below
 (`role-case-lead-vendor-screen`, `taint-no-vendor`), and the gateway also taints on any vendor
-result (source `vendor`). Item 3 (the node and its tool server) is W4b's / the lead's.
+result (source `vendor`). Item 3 (the node and its tool server) is W4b's / the integration lead's.
 
 **1. Catalog entry** (`core/policy.py`, M):
 
@@ -377,12 +377,12 @@ nothing else needs registering. Alternatively, extend
 resource.tags.contains("vendor")` in place of a new rule.
 
 **Consequence of the taint rule.** The vendor's reply is labelled untrusted, so the first call
-taints the session, and so does any memo the lead read earlier. The model-driven lead can
+taints the session, and so does any memo the case lead read earlier. The model-driven case lead can
 therefore screen at most once per session, and only before it reads evidence. That is the
 intended Rule of Two behaviour.
 
 **3. Recommended orchestrator wiring.** Run the screening the way `recommend_low_priority`
-runs: as an orchestrator step (a workflow node after `open_case`, lead-owned), not a model
+runs: as an orchestrator step (a workflow node after `open_case`, owned by the integration lead), not a model
 choice.
 
 1. The orchestrator mints the case lead's root token with `vendor_screen` in its tools.
@@ -398,7 +398,7 @@ choice.
 
 Through the gateway the call gets Cedar (role, case scope, taint) and a `tool_call` audit
 event, and `screen()` adds its own `a2a_intent`/`a2a_call` pair. The tool server, the node and
-the gateway launch line belong to the lead (`workflow/*` and the service are off limits to this
+the gateway launch line belong to the integration lead (`workflow/*` and the service are off limits to this
 piece).
 
 **4. Mapping to the standards.**

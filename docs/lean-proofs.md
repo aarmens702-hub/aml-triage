@@ -75,7 +75,7 @@ by `decide +kernel` (the kernel evaluates each case). No proof uses `sorry` or `
 | `sod_drafter_not_transaction_reader` | A role that can `save_draft` can read none of the four transaction tools, in any context. |
 | `sod_no_role_drafts_and_verifies` | No role can both save the draft and read raw transactions (the verifier's checking capability). |
 | `sod_verifier_writes_nothing` | The verifier is permitted only `read` actions. |
-| `sod_verifier_independent` | The verifier cannot search or get the case's working notes or customer facts. |
+| `sod_verifier_independent` | The verifier cannot search or get the case notes or customer facts. |
 | `no_agent_writes_shared_memory` | No role writes bank knowledge or analyst preferences. |
 | `news_agent_no_memory` | The news agent can use only `web_search` and `news_fetch`. |
 | `obligations_readers_cannot_file` | Only the transaction analyst, case lead and verifier can read `reporting_obligations`, and none of them can `file_report`. |
@@ -85,7 +85,7 @@ by `decide +kernel` (the kernel evaluates each case). No proof uses `sorry` or `
 | `tainted_no_external` | A tainted session is never permitted an external tool, for any role. |
 | `tainted_no_vendor` | A tainted session is never permitted the outside screening vendor (`taint-no-vendor`), for any role. |
 | `tainted_no_trusted_memory_write` | A tainted session never writes customer facts, graph edges, bank knowledge or analyst preferences. |
-| `tainted_no_low_priority` | A tainted session is never permitted `recommend_low_priority` (`taint-no-low-priority`, OWASP ASI01). The orchestrator's gate starts tainted when any agent session of the span was. |
+| `tainted_no_low_priority` | A tainted session is never permitted `recommend_low_priority` (`taint-no-low-priority`, OWASP ASI01). The orchestrator's gate starts tainted when any agent session during the case lead session was. |
 | `taint_only_blocks_external_and_trusted_writes` | Taint changes no other decision (it also excludes vendor tools and the low-priority recommendation). Workspace notes and skills stay usable in a tainted session. |
 | `vendor_case_lead_only` | Only the case lead is ever permitted a vendor tool (`vendor_screen`, run by an orchestrator node). |
 | `skills_own_role_only` | Each `skill_get_<role>` is permitted only to that role: another role's skill reads like an unknown one. |

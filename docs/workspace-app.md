@@ -169,14 +169,14 @@ decision form) and the timeline (agent activity and decision history). One light
   opens a form under the header (analyst ID, reason; GOV.UK error messages) and ends on a success
   banner. Two tabs:
   - **Summary:** a summary list (payment and parties, the agents' recommendation, typology,
-    model risk, citations, reporting duties), the agents' draft report with numbered citations (a citation the checker found
+    model risk, citations, reporting duties), the agents' draft with numbered citations (a citation the checker found
     wrong is red; the source list is folded under the report), the money-flow graph (one box per
     account and one edge per account pair, in columns that follow the money; it opens on the
     alert's accounts; clicking an account or edge lists its payments), the reporting duties, and
     on the right the decision history, open issues and case details.
   - **Investigation log:** the agent timeline with the replay player (tool calls, denials,
     handoffs and their tokens), each agent's typology call and the raw scores, the workflow
-    controls (vendor screen, low-priority gate, session taint, models) and the audit chain.
+    controls (vendor screen, low-priority gate, session taint, models) and the audit log.
   The decision buttons are off while a run is still going and on the static build (no backend).
 - **Case files** (`#/cases`): status, alert, the agents' recommendation, owner, source, finished;
   "Next case" walks the files that have no decision yet.
@@ -204,7 +204,7 @@ args, token ids) is cleaned; a bundle with an edge id and a failing runner end i
 without leaking the id or server paths; the UI source never says cleared/closed; review flow and
 review timeout; restart reload; audit-record conversion and the audit tail.
 
-## Integration (for the lead; I did not edit these files)
+## Integration (for the integration lead; I did not edit these files)
 
 Status after the wiring round (2026-12-29, W3): items 1 and 3 are done in
 `workflow/graph.py`, `assistant/orchestrator.py` and `service/runners.py`.
@@ -221,7 +221,7 @@ Status after the wiring round (2026-12-29, W3): items 1 and 3 are done in
    payload passes `events.clean_payload` (tested). Done 2026-12-29 (W4b): `obligations` and
    `vendor_screen` are in `STEPS` and in the UI step strip (shown once they run, like `revise`,
    so older recordings still look right), and `step_finished` may carry `commit`. Still open:
-   an `obligations` field on `report_updated` (duties, need-a-human items, data warnings) so the
+   an `obligations` field on `report_updated` (duties, judgement items, data warnings) so the
    live view shows the duty check; the engine's own
    `review_requested` / `review_recorded` are service types and are dropped (the service emits
    them through `ctx.wait_for_review`).

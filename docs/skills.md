@@ -2,7 +2,7 @@
 
 Built 2026-12-29 from `docs/research/component-upgrades.md` section 5. Mailo's five roles get
 short, curated procedures in the Agent Skills format (`SKILL.md`). A small read-only MCP server
-serves them behind each agent's gateway, so Cedar decides each fetch and the audit chain records
+serves them behind each agent's gateway, so Cedar decides each fetch and the audit log records
 it.
 
 Why a server and not the SDK's native skills: native skills load only through `setting_sources`
@@ -31,11 +31,11 @@ Confidence bands and counter-indicators are labelled as this team's guide, not a
 | Role | Skill | Use when |
 | - | - | - |
 | transaction_analyst | `trace-fan-out` | mapping counterparties of a payer (or receiver) with `flow_summary` + `counterparty_risk` |
-| | `trace-cycle` | checking whether funds return within 3 hops; one fetched payment per hop |
+| | `trace-cycle` | checking whether funds return within 3 steps; one fetched payment per step |
 | | `structuring-check` | amounts just under $10,000 within 24 h (`structuring_scan`), lined up with the duty check |
 | | `currency-normalise` | flows in several currencies; `normalise_amounts` and the rate-table caveat |
 | | `read-reporting-obligations` | reading duties, `needs_human`, `data_warnings`, and a failed check |
-| pattern_specialist | `confirm-cycle` | deciding cycle from the ledger alone (time order, every hop) |
+| pattern_specialist | `confirm-cycle` | deciding cycle from the ledger alone (time order, every step) |
 | | `fan-shape-signatures` | fan-out vs fan-in vs gather-scatter vs scatter-gather (+ `references/counter-indicators.md`) |
 | | `layering-signatures` | bipartite vs stacked-layering vs random |
 | | `none-or-unsure` | thin ledgers, competing shapes, calibrated confidence |
@@ -45,7 +45,7 @@ Confidence bands and counter-indicators are labelled as this team's guide, not a
 | verifier | `check-cited-fields` | field-by-field rubric within the 10-call budget |
 | | `verify-typology-blind` | own typology first, then grade the claim (+ `references/graded-examples.md`) |
 | | `recheck-duties-and-amounts` | recomputing duty, CAD total, near-threshold and same-owner claims from code |
-| case_lead | `plan-from-triage-reasons` | reason family to analyst task, never as evidence |
+| case_lead | `plan-from-triage-reasons` | reason family to transaction analyst task, never as evidence |
 | | `delegation-budget` | delegation order and count, recommendation table |
 
 Front matter (the Agent Skills fields plus string-valued `metadata`):
@@ -141,7 +141,7 @@ class PlaybookSource(Protocol):
   `PlaybookSource` over `MemoryStore` directly.
 - Tested with a fake source only.
 
-## Integration (for the lead and the owners named)
+## Integration (for the integration lead and the owners named)
 
 **Gateway, catalog and Cedar applied** (W4a, 2026-12-29): `--skills-dir` (default `skills/`),
 per-call routing in `Gateway.spec_for` / `visible`, `policy.SKILL_TOOLS` in `ROLE_TOOLS` for the
@@ -256,7 +256,7 @@ Matrix (what the block permits, `read` only):
 | report_writer, verifier | yes | yes | no | no |
 | screening_agent, news_agent, no role | no | no | no | no |
 
-### Orchestrator (`assistant/orchestrator.py` and `assistant/agents.py`, agent Q / the lead)
+### Orchestrator (`assistant/orchestrator.py` and `assistant/agents.py`, agent Q / the integration lead)
 
 1. `ToolServers.command`: a new upstream name.
 
@@ -277,7 +277,7 @@ Matrix (what the block permits, `read` only):
 3. `system_prompt`: when the role holds `skill_list`, append a shared, byte-stable `skills.md`
    section after `reference.md` (text below). For prompt caching, do not inline the index; the
    agent calls `skill_list` itself.
-4. Optional, plan node later: the lead's typed `delegate` task can carry `skill` / `playbook_ids`
+4. Optional, plan node later: the case lead's typed `delegate` task can carry `skill` / `playbook_ids`
    names that the orchestrator adds to the specialist's task message.
 
 ### Prompt lines to add (agent Q)

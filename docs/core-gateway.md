@@ -53,7 +53,7 @@ has no per-request hook to add `_meta`. A token in either place would be somethi
 see, copy or swap. A per-connection token lives in the `mcp.json` the orchestrator writes
 (`"env": {"AML_CAPABILITY_TOKEN": ...}`), out of the model's reach. It costs one gateway process
 per agent, which is cheap. `test_model_cannot_escalate_with_a_token_in_args_or_meta` checks that a
-writer who passes an analyst token in `capability`, `capability_token` or `_meta` is still
+writer who passes a transaction analyst token in `capability`, `capability_token` or `_meta` is still
 treated as the writer.
 
 ## What happens on each call
@@ -222,7 +222,7 @@ gateway never writes it. Schema `aml-case-facts/1`:
 | `duties_checked` | bool | the `reporting_obligations` check ran and returned a result |
 | `open_duties` | int ≥ 0 | duties found (the duty check's `open_duties`) |
 | `needs_human` | int ≥ 0 | judgement items only (`needs_human_count`). Decision 1: `data_warnings` are never counted |
-| `triage_percentile` | int 0..100 or null | the triage re-ranker percentile rounded down (floor keeps `>= 90` exact); null = unknown, read as 100. `case_facts_from_duty_check` writes 100 for an unknown percentile (lead decision 2026-12-29) |
+| `triage_percentile` | int 0..100 or null | the triage re-ranker percentile rounded down (floor keeps `>= 90` exact); null = unknown, read as 100. `case_facts_from_duty_check` writes 100 for an unknown percentile (integration lead decision 2026-12-29) |
 | `n_data_warnings` | int ≥ 0 | reported only, never read by policy |
 | `epoch`, `written_at`, `sources` | | informational (e.g. `{"obligations_ref": {path, sha256}}`) |
 | `mac` | `"hmac-sha256:<hex>"` | HMAC-SHA256 over `aml-triage/case-facts/v1\n` + the canonical JSON of every other key |
@@ -281,12 +281,12 @@ facts, so it hides only what the principal can never use.
 | `role-pattern-specialist-analytics` | `roles.cedar` | Pattern specialist: may read the three shape tools (`case_timeline`, `flow_summary`, `structuring_scan`, group `analytics_patterns`). |
 | `memory-*` | `memory.cedar` | Memory layer rules (Phase 3, `docs/core-memory.md`). |
 | `taint-no-external`, `taint-no-trusted-write` | `taint.cedar` | Session taint (above). |
-| `role-case-lead-low-priority`, `duties-must-be-checked`, `duty-blocks-low-priority`, `triage-blocks-low-priority` | `low-priority.cedar` | The low-priority fail-safe (above). |
-| `role-workspace-read`, `role-workspace-write`, `ws-scratch-owner`, `ws-results-read`, `ws-no-cross-agent-scratch`, `ws-write-scratch-only`, `ws-same-case` | `workspace.cedar` | Case workspace (below and `docs/workspace.md`): the analyst reads and writes its own scratch notes and reads stored results; the verifier reads stored results; never another agent's scratch, never a write outside scratch, never another case. |
-| `skills-*` | `skills.cedar` | Each investigating role lists and reads only its own skills; lead, analyst and pattern specialist also read promoted playbooks; no agent writes skills (`docs/skills.md`). |
+| `role-case-lead-low-priority`, `duties-must-be-checked`, `duty-blocks-low-priority`, `triage-blocks-low-priority` | `low-priority.cedar` | The low-priority gate (above). |
+| `role-workspace-read`, `role-workspace-write`, `ws-scratch-owner`, `ws-results-read`, `ws-no-cross-agent-scratch`, `ws-write-scratch-only`, `ws-same-case` | `workspace.cedar` | Case workspace (below and `docs/workspace.md`): the transaction analyst reads and writes its own scratch notes and reads stored results; the verifier reads stored results; never another agent's scratch, never a write outside scratch, never another case. |
+| `skills-*` | `skills.cedar` | Each investigating role lists and reads only its own skills; case lead, transaction analyst and pattern specialist also read promoted playbooks; no agent writes skills (`docs/skills.md`). |
 | `role-case-lead-vendor-screen` | `roles.cedar` | Demo: the case lead may screen case parties with the outside vendor (orchestrator node, `docs/a2a.md`). |
 | `taint-no-vendor` | `taint.cedar` | A tainted session sends nothing to the vendor (tag `vendor`). |
-| `taint-no-low-priority` | `taint.cedar` | A tainted session cannot recommend low priority. The orchestrator's low-priority gate launches with `--session-taint upstream` when any agent session of the span read untrusted text (OWASP ASI01). |
+| `taint-no-low-priority` | `taint.cedar` | A tainted session cannot recommend low priority. The orchestrator's low-priority gate launches with `--session-taint upstream` when any agent session during the case lead session read untrusted text (OWASP ASI01). |
 | `memory-v2-*` | `memory-v2.cedar` | Memory v2 rules (entity graph, cross-case counts for the case lead only, episodes, reference corpus; `docs/memory-v2.md`, policy matrix there). |
 | (default deny) | `default-deny.cedar` | No policy, just a comment: Cedar denies anything no permit matches. Reported as `default-deny`. |
 
@@ -382,7 +382,7 @@ them checks that a signed hop passes and an unsigned one is rejected.
 - **The Python glue is tested, not proved.** `taint_sources`, `read_case_facts` and
   `case_facts_from_duty_check` are covered by `tests/test_gateway_context.py`. Lean and SymCC
   take the context as given.
-- **The lead's own taint does not reach the recommendation.** The recommendation is asked
+- **The case lead's own taint does not reach the recommendation.** The recommendation is asked
   through the orchestrator's own gateway (a fresh session), and the low-priority rules do not
   read taint. Pass `--session-taint lead_tainted` there if that should change.
 - **Aggregates are not filtered.** `account_summary`, `total_matching` and
@@ -396,8 +396,8 @@ them checks that a signed hop passes and an unsigned one is rejected.
 - **File permissions.** The CLI sets `umask 077`, so the audit log and anything its upstreams
   write are private to the owner.
 - **Role names are free strings.** Identity signs whatever role the delegator names. A role
-  cannot widen a hop's tools, because tools still only narrow, but there is no rule such as "an
-  analyst may not delegate the `case_lead` role". Cedar decides by role, so such a hop gets
+  cannot widen a hop's tools, because tools still only narrow, but there is no rule such as "a
+  transaction analyst may not delegate the `case_lead` role". Cedar decides by role, so such a hop gets
   only the tools both the role and the token allow.
 - **Result `_meta` is passed through.** The filter reads `content` and `structuredContent`, not
   the upstream result's `_meta`. The tool servers set none, but a third-party upstream could put
@@ -423,7 +423,7 @@ docs/core-identity-audit.md (each Integration section is marked applied). Tests:
 | `--revocations PATH` | `<case_dir>/revoked.jsonl`, checked on every call. A revoked token (or a token below a revoked hop, or a revoked agent or case) is denied `identity:revoked`; an unreadable file denies every call (`identity:revocation_unavailable`). Missing file = no revocations. |
 | `--txn ID` | Bind the connection to one Transaction-Token `txn` (the run id): a token for another `txn` is denied `identity:txn_mismatch`. |
 | `--per-case-digest` / `--no-per-case-digest` | Default on when `--case-id` is given: the audit digest key is `audit.case_digest_key(master, case_id)` (HKDF), every `tool_call` event says `digest_scheme: "hkdf-sha256-case-v1"`, and the prefix stays `hmac-sha256:`. |
-| `--session-taint [WHY]` | Unchanged, but WHY is now optional (bare flag gives `launch:always`). Taint-on-read is always on; the orchestrator passes a WHY only when the agent's own input is tainted (lead decision, corrected 2026-12-29). |
+| `--session-taint [WHY]` | Unchanged, but WHY is now optional (bare flag gives `launch:always`). Taint-on-read is always on; the orchestrator passes a WHY only when the agent's own input is tainted (integration lead decision, corrected 2026-12-29). |
 
 **Workspace File check.** A `ws_*` call is decided twice: the Tool request (role permits in
 `workspace.cedar`) and a File request for the path it names (`workspace.file_resource` ->
@@ -455,7 +455,7 @@ decile *or unknown*. `gateway.case_facts_from_duty_check(check, pct)` now writes
 missing percentile, so Python readers of the facts get the same fail-safe as Cedar
 (`triage-blocks-low-priority`). The orchestrator's `_top_triage` should call `policy.triage_top`.
 
-## Integration (swarm 3, M; for the lead)
+## Integration (swarm 3, M; for the integration lead)
 
 1. **Write `case_facts.json` after the obligations step.** In `_CaseRun.check_obligations` (and
    again in `failsafe` if the triage percentile becomes known later), from code output only:
@@ -469,11 +469,11 @@ missing percentile, so Python readers of the facts get the same fail-safe as Ced
                       epoch=epoch, sources={"obligations_ref": obligations_ref}, **facts)
    ```
 
-   `triage_percentile` must come from the triage tool's result (code), not the lead's text.
+   `triage_percentile` must come from the triage tool's result (code), not the case lead's text.
    The workspace path rules (K, `core/workspace.py`) should list `case_facts.json` with writer
    `orchestrator`, label trusted, so no agent can write it.
-2. **Route the lead's low-priority recommendation through the gateway.** In `recommend`, when
-   the lead says `low_priority_for_review` and the Python rules have not already escalated,
+2. **Route the case lead's low-priority recommendation through the gateway.** In `recommend`, when
+   the case lead says `low_priority_for_review` and the Python rules have not already escalated,
    mint a hop like the duty check's (holder `case_lead:low-priority`, signed role `case_lead`,
    tools `[recommend_low_priority]`, **not** read-only, short TTL) and launch
    `python -m aml_triage.core.gateway --audit ... --agent-id case_lead:low-priority --case-id
@@ -483,7 +483,7 @@ missing percentile, so Python readers of the facts get the same fail-safe as Ced
    the gateway did not start: `escalate_for_review` with source `policy:<rule ids>` (the denial
    text names them). Count the call in `direct_calls` and link it with `_link_audit`, as the duty
    check does. Python's `D.blocking` and `_top_triage` stay as the second line. A missing triage
-   percentile is the top decile on both sides (lead decision 2026-12-29): `policy.triage_top`.
+   percentile is the top decile on both sides (integration lead decision 2026-12-29): `policy.triage_top`.
 3. **Pass the case-facts flag to agent gateways too** (optional). Agents are never offered
    `recommend_low_priority`, so this only matters if one ever is.
 4. **Session floor.** Launch an agent's gateway with `--session-taint <why>` when its task

@@ -105,7 +105,7 @@ in alphabetical order.
 | `transaction_ids` | The transactions the report covers, in input order. A certificate: `total_cents` is their sum. |
 | `total_cents` | Sum of `amount_cents` of `transaction_ids`. Always ≥ 1,000,000 for LCTR/LVCTR/EFTR; any amount for the directive. |
 | `window` | The fixed 24-hour window: `index`, `start_minute` (inclusive), `end_minute` (exclusive, = start + 1440). `null` for the directive. |
-| `aggregation` | Sorted list of `basis:party` keys that each produce exactly this transaction set (`conductor`, `on_behalf_of`, `beneficiary`). When several keys give the same set, one report suffices, so they are merged. Overlapping but different sets are separate obligations (FINTRAC: all overlapping reports are required). |
+| `aggregation` | Sorted list of `basis:party` keys that each produce exactly this transaction set (`conductor`, `on_behalf_of`, `beneficiary`). When several keys give the same set, one report suffices, so they are merged. Overlapping but different sets are separate reporting duties (FINTRAC: all overlapping reports are required). |
 | `single_transaction` | `true` when the report covers one transaction. |
 | `receipt_day` / `receipt_date` | Day number / ISO date of the **earliest** transaction in the report (conservative: gives the earliest deadline). A window from 9:00 to 8:59 spans two calendar days. |
 | `deadline_day` / `deadline_date` | LCTR: receipt day + 15 calendar days. LVCTR and EFTR: the 5th working day after the receipt day, under the config's calendar. Directive: `null`. |
@@ -117,7 +117,7 @@ in alphabetical order.
 | `kind` | Raised when |
 | - | - |
 | `window_straddle` | Same-kind, same-party transactions (counted ones) within 24 consecutive hours of the first total $10,000 or more, but fall in more than one fixed window, so no single report covers them all. Possible structuring; an STR needs a human. |
-| `directive_high_risk` | A transaction has `directive_country` `IR`, `KP` or `RU`: high-risk under a ministerial directive, enhanced due diligence. For `IR` there is also an `IRAN_DIRECTIVE` obligation. |
+| `directive_high_risk` | A transaction has `directive_country` `IR`, `KP` or `RU`: high-risk under a ministerial directive, enhanced due diligence. For `IR` there is also an `IRAN_DIRECTIVE` reporting duty. |
 | `exemption_relied_on` | A cash, VC or EFT transaction was left out of aggregation because of `from_financial_entity_or_public_body` or `exempt_beneficiary`. A human must confirm the exempt status. |
 
 `transaction_ids`, `total_cents`, `reason` and `rule_ref` appear on every `needs_human` item.
@@ -127,14 +127,14 @@ in alphabetical order.
 Errors (exit 1): invalid JSON, a missing required field, an unknown `kind` or
 `directive_country`, `ts_minute` < 1440, duplicate transaction ids.
 
-Determinism: the set of obligations (ids, transaction sets, totals) depends only on the input as a
+Determinism: the set of reporting duties (ids, transaction sets, totals) depends only on the input as a
 multiset of transactions (theorem 6). Only the order of `obligations`, `needs_human` and
 `transaction_ids` follows input order. Sort on your side before hashing.
 
 Cost: quadratic in the number of transactions. 3,000 random transactions take about 1.7 s on
 the M3; per-case inputs are far smaller.
 
-**What E must re-check in Python** (the checker's output is a certificate): every obligation's
+**What E must re-check in Python** (the checker's output is a certificate): every reporting duty's
 `transaction_ids` are input ids, their `amount_cents` add up to `total_cents`, and `total_cents`
 ≥ 1,000,000 unless the duty is `IRAN_DIRECTIVE`.
 
@@ -171,7 +171,7 @@ From FINTRAC guidance pages, read 2026-12-28 (quotes in `docs/research/memory-an
 | Electronic funds transfer report (EFTR) | `kind = eft`, `international = true`, not `eft_intermediary`; same threshold and aggregation. Deadline: 5th working day ("5 business days", same calendar). | [EFTR guidance](https://fintrac-canafe.canada.ca/guidance-directives/transaction-operation/eft-dt/eft-dt-eng) |
 | 24-hour rule | A **fixed** window that the entity defines (`window_start_minute`), 1440 minutes long, partitioning time; not a sliding window. Amounts of any size are aggregated. Three aggregation types: same conductor, same third party (`on_behalf_of`), same beneficiary. Each type and party is its own group, so overlapping groups give separate reports ("all overlapping reports are required"), and keys giving the identical set are merged into one report ("one report suffices"). Kinds never mix. | [24-hour rule](https://fintrac-canafe.canada.ca/guidance-directives/transaction-operation/24hour/1-eng) |
 | Exceptions | Cash or VC received from a financial entity or public body is not counted. An `exempt_beneficiary` amount under $10,000 is not aggregated; one of $10,000 or more is still reported alone. Each relied-on exception is returned as `exemption_relied_on`. | LCTR / LVCTR / 24-hour rule pages |
-| Iran ministerial directive | Every transaction with `directive_country = IR` gives an `IRAN_DIRECTIVE` obligation, at any amount, of any kind. | [Directives](https://fintrac-canafe.canada.ca/obligations/directives-eng), [2026-07-15 advisory](https://fintrac-canafe.canada.ca/notices-avis/avs/2026-07-15-eng) |
+| Iran ministerial directive | Every transaction with `directive_country = IR` gives an `IRAN_DIRECTIVE` reporting duty, at any amount, of any kind. | [Directives](https://fintrac-canafe.canada.ca/obligations/directives-eng), [2026-07-15 advisory](https://fintrac-canafe.canada.ca/notices-avis/avs/2026-07-15-eng) |
 | DPRK and Russia directives | High-risk (enhanced due diligence, records), no "report all" duty: `directive_high_risk` only. | Directives page |
 
 ## What is simplified
@@ -217,13 +217,13 @@ by `decide`; the general ones by induction and core list lemmas.
 | # | Brief's theorem | Lean names | Statement as proved |
 | - | - | - | - |
 | 1 | Window partition | `window_unique`, `window_span`, `window_contains`, `window_lt_day`, `window_succ` | Minute `t` is in window `w` iff `windowOf t = w` (exactly one). For `w ≥ 1` the window is `[windowLo w, windowLo w + 1440)`. Two minutes in one window are < 1440 apart; `t + 1440` is in the next window. Plus a `decide` example that 8:59/9:00 split and 9:00–8:59 next day do not. |
-| 2 | Completeness (never misses) | `complete`, `complete'` | For any sublist `S` of the input whose members all share one key (duty, window, aggregation type, party, none excepted) with `total S ≥ $10,000`, some obligation with that key contains all of `S`. |
-| 3 | Soundness (every report justified) | `obligation_sound`, `obligation_nonempty` | Every obligation has total ≥ $10,000, total = the sum of its transactions, and every transaction in it is in the input, has the obligation's duty, is counted, is in its window and has its party under its aggregation type. |
-| 4 | $10,000.00 boundary | `single_reportable`, `boundary_exact`, `boundary_below`, `boundary_9999_99` | A counted transaction of exactly 1,000,000 cents (or more) is always reported; one under (999,999) alone gives no obligation. `decide` example on concrete cash. |
+| 2 | Completeness (never misses) | `complete`, `complete'` | For any sublist `S` of the input whose members all share one key (duty, window, aggregation type, party, none excepted) with `total S ≥ $10,000`, some reporting duty with that key contains all of `S`. |
+| 3 | Soundness (every report justified) | `obligation_sound`, `obligation_nonempty` | Every reporting duty has total ≥ $10,000, total = the sum of its transactions, and every transaction in it is in the input, has the same duty, is counted, is in its window and has its party under its aggregation type. |
+| 4 | $10,000.00 boundary | `single_reportable`, `boundary_exact`, `boundary_below`, `boundary_9999_99` | A counted transaction of exactly 1,000,000 cents (or more) is always reported; one under (999,999) alone gives no reporting duty. `decide` example on concrete cash. |
 | 5 | Monotone | `covered_mono`, `coveredBy_mono`, `covered_append` | If `txs` is a sublist of `txs'` (appending, prepending, interleaving), every transaction covered for `txs` is covered for `txs'`, per duty. |
-| 6 | Order independent | `covered_perm`, `coveredBy_perm`, `obligations_perm` | For a permutation of the input, coverage per duty is unchanged, and every obligation has a counterpart with the same key, same total and a permuted transaction list. |
+| 6 | Order independent | `covered_perm`, `coveredBy_perm`, `obligations_perm` | For a permutation of the input, coverage per duty is unchanged, and every reporting duty has a counterpart with the same key, same total and a permuted transaction list. |
 | 7 | Static vs sliding | `static_le_sliding`, `static_ne_sliding` | Everything the fixed-window rule reports is reported under the sliding reading; the converse fails (witness: the straddle case). |
-| 8 | Straddle counterexample | `straddle_no_obligation`, `straddle_two_minutes`, `straddle_sliding_covered`, `straddle_flagged` | Two $9,000 cash deposits, same conductor and beneficiary, at 8:59 and 9:01 (9:00 window start): $18,000 two minutes apart and **no** obligation. The sliding reading would report both, and the checker returns them as a `window_straddle` item. |
+| 8 | Straddle counterexample | `straddle_no_obligation`, `straddle_two_minutes`, `straddle_sliding_covered`, `straddle_flagged` | Two $9,000 cash deposits, same conductor and beneficiary, at 8:59 and 9:01 (9:00 window start): $18,000 two minutes apart and **no** reporting duty. The sliding reading would report both, and the checker returns them as a `window_straddle` item. |
 | 9 | Exemptions | `exempt_small_never_reported`, `all_exempt_small_none`, `exempt_large_still_reported`, `fe_exception` | An exempt-beneficiary amount under $10,000 is never in any report; an input of only such amounts gives none however large the sum; an exempt-beneficiary amount ≥ $10,000 (not from a financial entity) is still reported; cash/VC from a financial entity or public body is never reported. |
 | 10 | Disjoint duties | `duty_kind`, `duty_unique`, `lctr_lvctr_disjoint`, `eftr_needs_international`, `other_never_reported` | LCTR members are cash, LVCTR members VC, EFTR members international non-intermediary EFTs. A transaction is covered by at most one duty. Kind `other` never gives a threshold report. |
 | 11 | Deadlines | `deadline_after`, `deadline_mono`, `deadline_lctr`, `deadline_working`, `deadline_skips` | The deadline is after the receipt day and monotone in it. LCTR = +15. For LVCTR/EFTR the deadline is a working day (unless the calendar has no working day for 400 days running) and at least 5 days on, and each step passes only over non-working days. `decide` example with a holiday. |
@@ -250,7 +250,7 @@ the binary calls exactly those functions. What is **not** proved:
 
 - **Reasonable grounds to suspect** (STR): weighs facts, context and indicators together. Window
   straddles are returned as possible indicators, never as a verdict. STR has no threshold, so
-  "no obligation" from this tool never means "nothing to report".
+  "no reporting duty" from this tool never means "nothing to report".
 - **"Knows"** in the 24-hour rule and **reasonable measures** (third-party determination,
   missing travel-rule fields): judgement. The model treats matching ids as knowledge.
 - **Exempt status** (public body, very large corporation, pension fund, financial entity):
@@ -258,7 +258,7 @@ the binary calls exactly those functions. What is **not** proved:
 - **Enhanced due diligence** under the directives: `directive_high_risk`.
 - **As soon as practicable**, the risk-based approach, and the directive's reporting form.
 
-## Integration (for the lead)
+## Integration (for the integration lead)
 
 - E's tool server calls `lean/.lake/build/bin/amlrules` with the JSON above and should return the
   binary's output plus its own input hash and the binary's git SHA (architecture v3, #6).

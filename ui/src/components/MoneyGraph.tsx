@@ -432,7 +432,7 @@ function Legend({ hasLinks }: { hasLinks: boolean }) {
   return (
     <ul className="app-legend">
       <li><i className="app-key-line app-key-line--alert" /> Alert payment</li>
-      <li><i className="app-key-line app-key-line--cited" /> Cited in the report</li>
+      <li><i className="app-key-line app-key-line--cited" /> Cited in the draft</li>
       <li><i className="app-key-box" /> Alert party</li>
       {hasLinks ? <li><i className="app-key-line app-key-line--counterparty" /> Counterparty only</li> : null}
     </ul>
@@ -448,7 +448,7 @@ function TxTable({ txs, bundle, visibleTx, selected, account, onSelect, caption 
   onSelect: (s: Selection) => void; caption: ReactNode;
 }) {
   const cell = "govuk-table__cell";
-  const heads = ["Payment", "Time", ...(account ? ["Direction"] : []), "Amount", "Method", "In the report"];
+  const heads = ["Payment", "Time", ...(account ? ["Direction"] : []), "Amount", "Method", "In the draft"];
   return (
     <div className="app-table-wrap">
       <table className="govuk-table govuk-!-font-size-16">

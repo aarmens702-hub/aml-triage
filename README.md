@@ -84,17 +84,17 @@ sequence without checkpoints.
 
 ## What the analyst gets
 
-Each case folder holds:
+Each case file holds:
 
 - **`report.md` / `report.json`:** the money flow, the typology (fan-in, cycle, scatter-gather,
   ...) and a narrative in which every cited transaction is in the evidence ledger and matches it
   field by field.
 - **Reporting duties:** what the modelled FINTRAC rules require of the case's transactions (large
-  cash, large virtual currency, the 24-hour rule), with deadlines, items that need a person
+  cash, large virtual currency, the 24-hour rule), with deadlines, judgement items
   (`needs_human`, such as window-straddling deposits) and data warnings. Only duties that involve
-  the alert's own sender or receiver can block a low-priority call; duties on other case accounts
-  are listed as routine reporting.
-- **An independent check:** a verifier that never sees the writer's narrative names the typology
+  the alert's own sender or receiver can block low priority for review; duties on other case
+  accounts are listed as case-set duties.
+- **The verifier:** an agent that never sees the writer's narrative names the typology
   on its own and lists open issues. One revision is allowed.
 - **A recommendation that is only a queue position.** Any failure escalates: no valid
   recommendation, a failed citation check, an open issue, an open or unchecked duty, a vendor
@@ -108,23 +108,23 @@ Each case folder holds:
 
 A LangGraph `StateGraph` with SQLite checkpoints (`thread_id = case_id`), so a crashed run
 resumes. Nodes pass typed Pydantic handoffs and `{path, sha256}` file references, and each node
-writes a `graph_step` record to the audit chain.
+writes a `graph_step` record to the audit log.
 
 ```mermaid
 flowchart LR
   OC["open_case"] --> TR["triage"] --> INV["investigate<br/>case lead + specialists"]
-  INV -->|"lead asks for a draft"| OB["obligations<br/>Lean duty check"]
-  OB --> DR["draft<br/>report writer"] --> CK["check<br/>citation + duty rules"] --> VE["verify<br/>independent verifier"]
+  INV -->|"case lead asks for a draft"| OB["obligations<br/>Lean duty check"]
+  OB --> DR["draft<br/>report writer"] --> CK["check<br/>citation + duty rules"] --> VE["verify<br/>verifier"]
   VE -->|"open issues, at most 1"| RV["revise"] --> CK
-  VE -->|"typed result to the lead"| INV
-  INV -->|"lead finished"| VS["vendor_screen<br/>A2A, demo"]
+  VE -->|"typed result to the case lead"| INV
+  INV -->|"case lead finished"| VS["vendor_screen<br/>A2A, demo"]
   VS --> FS["failsafe"] --> RC["recommend"]
   RC -->|"review = none (default)"| FI["finalize"]
   RC -.->|"review = optional / required"| HR["human_review"] -.-> FI
 ```
 
-`obligations` runs once per epoch (before the first draft, or after the lead if it never asked
-for one). `triage`, `obligations`, `check`, `vendor_screen`, `failsafe`, `recommend` and
+`obligations` runs once per epoch (before the first draft, or after the case lead finishes if it
+never asked for one). `triage`, `obligations`, `check`, `vendor_screen`, `failsafe`, `recommend` and
 `finalize` are code, not models. "Finalize" means the case file is complete; nothing is filed or
 closed. Details: [docs/workflow.md](docs/workflow.md), [docs/assistant.md](docs/assistant.md).
 
@@ -140,7 +140,7 @@ flowchart LR
   AG["Agent session<br/>Claude Agent SDK"] --> B
   subgraph GW["Per-agent MCP gateway"]
     direction LR
-    B["Biscuit token<br/>signature, expiry, tools,<br/>accounts, revocation"] --> C["Cedar<br/>default deny; taint and<br/>signed case facts"]
+    B["Biscuit token<br/>signature, expiry, tools,<br/>accounts, revocation"] --> C["Cedar<br/>default deny; taint and<br/>authenticated case facts"]
     C --> A["Hash-chained<br/>audit record"] --> F["Forward"] --> S["Case-scope filter<br/>on the result"] --> T["Taint the session<br/>on untrusted text"]
   end
   F --> TS
@@ -164,7 +164,7 @@ flowchart LR
 | Identity | Biscuit capability tokens that only narrow; each hop signed by the delegator. Root keyring with rotation, ephemeral per-run agent keys, per-case revocation list, Transaction-Token-shaped facts. | [core-identity-audit.md](docs/core-identity-audit.md) |
 | Audit + tracing | Hash-chained JSONL with keyed digests (per-case keys), case heads anchored and checked at the end of each run; OpenTelemetry spans. | [core-identity-audit.md](docs/core-identity-audit.md) |
 | FINTRAC rules | `lean/AmlRules`: LCTR, LVCTR, EFTR, the fixed-window 24-hour rule, exemptions, deadlines, ministerial directives; served by the read-only `reporting_obligations` tool. | [fintrac-rules.md](docs/fintrac-rules.md), [obligations-tool.md](docs/obligations-tool.md) |
-| Memory | Four SQLite layers (case, customer, bank knowledge, analyst preferences) with computed provenance labels; v2 adds an entity graph built by code, episodes sealed at case close, time-valid customer facts and a pinned reference corpus of FINTRAC guidance. | [core-memory.md](docs/core-memory.md), [memory-v2.md](docs/memory-v2.md) |
+| Memory | Four SQLite layers (case, customer, bank knowledge, analyst preferences) with computed trust levels; v2 adds an entity graph built by code, an episode recorded when each case is sealed, time-valid customer facts and a pinned reference corpus of FINTRAC guidance. | [core-memory.md](docs/core-memory.md), [memory-v2.md](docs/memory-v2.md) |
 | Workspace | `outputs/cases/<id>/`: one writer per path, git commit per step, large results stored as files with a handle, Cedar rules on files. | [workspace.md](docs/workspace.md) |
 | Skills | 17 role skills in Agent Skills (`SKILL.md`) format, hash-pinned, served read-only behind the gateway. | [skills.md](docs/skills.md) |
 | Claims-first drafts | Optional (`--claims-first`): typed claims each checked by code, one verifier verdict per claim. Off by default. | [claims.md](docs/claims.md) |
@@ -183,7 +183,7 @@ Everything below is enforced in code outside the model. "Proved" means Lean or C
 | Case scope | Every account a call names must be in the case; results naming other accounts are withheld. | Lean `case_scope`; gateway tests |
 | No PII out, no tipping off | External tools are denied customer-looking arguments; no communication tool is ever permitted. | Lean `no_pii_to_external`, `no_communication` |
 | Session taint | Once a session reads untrusted text (payment memos, external or untrusted memory results), it loses external tools, the vendor and trusted memory writes. | Lean `tainted_*`; gateway tests |
-| Low priority needs a clear case | `recommend_low_priority` is a Cedar decision over HMAC-signed case facts: duties checked, no open duty or judgement item for the alert's parties, triage below the 90th percentile. A bad or missing facts file counts as unchecked. | Lean `low_priority_requires_clear_case`; tests |
+| Low priority needs nothing open | `recommend_low_priority` is a Cedar decision over case facts authenticated with an HMAC: duties checked, no open duty or judgement item for the alert's parties, triage below the 90th percentile. A bad or missing facts file counts as unchecked. | Lean `low_priority_requires_clear_case`; tests |
 | FINTRAC rules | 12 theorems over the rules the checker runs: it never misses a reportable set, every report is justified, the $10,000.00 boundary, order independence, monotonicity, deadlines, and a proved window-straddle counterexample (returned as `needs_human`). The checker rejects a "no duty" sentence unless the check ran and found none, and any stated duty must cite a `rule:<id>` the check returned. | Lean `AmlRules`; tests incl. a Lean-vs-Python differential |
 | Narrowing tokens | A delegation chain never grants a tool or account the root lacks, and read-only is sticky. Hops are signed by ephemeral per-run keys and revoked when the run ends. | Lean `Token.chain_*`; identity tests |
 | Tamper-evident audit | Every call, delegation and graph step is chained; edits, deletions, reordering and truncation are detected; if the audit write fails, the result is withheld. | audit tests |
@@ -230,7 +230,7 @@ check duties and draft a case a person can verify. Plan, report and write-up:
   code against the IBM pattern labels (typology accuracy, evidence recall, citation faithfulness,
   pass^k), then a model per role chosen from it.
 - **Next:** make claims-first the default if it scores at least as well; trace and cost panel,
-  claims and obligations views in the UI; signed analyst decisions when review is on.
+  claims and reporting-duty views in the UI; signed analyst decisions when review is on.
 
 Design and build order: [docs/architecture-v3.md](docs/architecture-v3.md).
 
@@ -258,6 +258,9 @@ scripts/       download, pipeline, serve, investigate, health_check, run_vendor,
 ui/            Vite + React + TypeScript workspace and replay UI
 docs/          design notes per component; research/ briefs; archive/ research material
 ```
+
+The domain's words (case file, reporting duty, judgement item, recommendation vs analyst
+decision, and the words the product never uses) are defined once in [GLOSSARY.md](GLOSSARY.md).
 
 ## Data licence and citations
 

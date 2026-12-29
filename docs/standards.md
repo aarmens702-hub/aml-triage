@@ -217,7 +217,7 @@ re-pin the manifest in the same commit.
    because headers end up in proxy logs.
 4. **Tasks extension for long delegations.** `delegate` runs a whole agent under
    `MCP_TOOL_TIMEOUT=1800000` (30 min). If it becomes an MCP tool, or for the A2A screening
-   call, use `io.modelcontextprotocol/tasks` (`tasks/get` polling, `tasks/update`). Keep the hop
+   call, use `io.modelcontextprotocol/tasks` (`tasks/get` polling, `tasks/update`). Keep the capability
    token's expiry longer than the task, or re-mint it per poll.
 5. **Server-minted handles.** K's workspace handles follow SEP-2567. Bind each handle to the
    case and the role, and have the gateway check it like an account.

@@ -43,12 +43,12 @@ alerts=outputs/alerts.parquet, case_id=None)`:
 - **Cutoff.** The alert's timestamp. Same rule as the tools: `timestamp <= cutoff`, so other
   transactions in the same minute count.
 - **Accounts.** The alert's two accounts, then a breadth-first expansion over past-only
-  transactions (`TxStore`'s cutoff view). Each hop expands only from the accounts kept at the
-  previous hop. New accounts are ranked by *volume*: the number of transactions linking them to
+  transactions (`TxStore`'s cutoff view). Each ring expands only from the accounts kept at the
+  previous ring. New accounts are ranked by *volume*: the number of transactions linking them to
   that frontier (a count, because amounts are in many currencies), then by account id. They are
-  kept until the set holds `cap` accounts. `hop_stats` records, per hop, how many new accounts
+  kept until the set holds `cap` accounts. `hop_stats` records, per ring, how many new accounts
   were found and how many were kept, and `truncated` is true if any were cut. If the cap is hit
-  before the last hop, later hops are recorded with `candidates: null`.
+  before the last ring, later rings are recorded with `candidates: null`.
 - **Case id.** Defaults to an opaque `case-<UTC stamp>-<12 hex>`, so each open gets fresh
   ledgers. It never contains the alert id: the alert id is the raw `edge_id`, whose row order
   leaks labels (`docs/agent-harness.md`), and the case id reaches prompts, tokens, memory
@@ -57,7 +57,7 @@ alerts=outputs/alerts.parquet, case_id=None)`:
   identifier). An existing `case.json` is never overwritten.
 
 On the real data an open takes about 0.5 s and 150 MB. Three test alerts gave 200, 103 and 200
-accounts. The two capped ones had about 14,800 two-hop candidates each, because they are hub
+accounts. The two capped ones had about 14,800 two-ring candidates each, because they are hub
 neighbourhoods.
 
 Case directory:
@@ -134,7 +134,7 @@ It skips start lines, failed calls and torn lines.
   fields the transaction tools return, plus `retrieved_by` (the tools that returned it). The
   result also has `accounts`, the in-case accounts seen in counterparty results. At most 500
   records per call, with a `truncated` flag; page on with `after_tx_id` = the largest `tx_id`
-  received. The alert's own transaction is always included (`retrieved_by` contains `"alert"`).
+  received. The alert is always included (`retrieved_by` contains `"alert"`).
 - `get_evidence(tx_id)`: the record if it is in the evidence. Otherwise it returns `found: false,
   transaction: null, error: "not in evidence"` and a `hint`, which also covers a real
   transaction that no tool has returned yet.
@@ -263,7 +263,7 @@ analyst_tok = auth.attenuate(root, "transaction_analyst-1", tools=TX_TOOLS,
                              role="transaction_analyst", signer=lead_key, read_only=True)
 ```
 
-The root token's `tools` must include every tool the lead will delegate, because a hop can only
+The root token's `tools` must include every tool the case lead will delegate, because a hop can only
 narrow it. `accounts=None` means "the case's accounts", which the gateway takes from
 `--case-accounts`. The gateways reject unsigned hops by default and know the agents' public keys
 from `data/keys/agents/`. Use a disk-backed `Authority`, not `Authority.ephemeral()`, for real
@@ -275,7 +275,7 @@ gateway processes.
 `docs/core-gateway.md`.
 
 `tests/test_gateway.py::test_one_gateway_per_agent_with_several_upstreams` runs these exact
-commands: an analyst gateway (transaction server writing the ledger), a case lead gateway
+commands: a transaction analyst gateway (transaction server writing the ledger), a case lead gateway
 (evidence and triage servers) and a verifier gateway (transaction and evidence servers), all as
 real processes over stdio and sharing one audit log.
 

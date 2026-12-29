@@ -16,7 +16,7 @@ Dependencies added (`uv add`): `biscuit-python>=0.4.0` (wheel for macOS arm64 + 
 
 ## identity.py
 
-**What it does.** A case token is a [Biscuit](https://www.biscuitsec.org) signed with the root
+**What it does.** A capability token is a [Biscuit](https://www.biscuitsec.org) signed with the root
 Ed25519 key in `data/keys/root.key` (gitignored, mode 0600; an existing `root.key` or agent key
 that is group- or world-readable is refused with `KeyFileError`). The first block (the authority block)
 holds the case id, the first holder, the allowed tools, the allowed accounts (or none, meaning any
@@ -33,7 +33,7 @@ narrower scope.
 **Per-agent identity.** Each agent can have its own Ed25519 key (`Authority.agent_key(agent_id)`,
 stored in `data/keys/agents/<url-encoded id>.key`). With `signer=`, a hop is written as a Biscuit
 third-party block signed by the delegating agent's key, and `verify` checks that block *i* was
-signed by the registered key of `chain[i-1]`. So the delegation chain is authenticated: the analyst
+signed by the registered key of `chain[i-1]`. So the delegation chain is authenticated: the transaction analyst
 cannot forge a block that claims the case lead delegated to it. With
 `Authority(require_signed_hops=True)`, unsigned hops are rejected.
 
@@ -140,7 +140,7 @@ can read it.
 ## Threat model (what this does and does not stop)
 
 - **Prompt-injected agent asks for more.** A token can only shrink at each hop, and the gateway
-  verifies it outside the model. An injected analyst cannot call `close_alert` or touch an account
+  verifies it outside the model. An injected transaction analyst cannot call `close_alert` or touch an account
   its token does not list, whatever it says.
 - **Forged or edited token.** Every block is signed. Changing a byte, minting with another key, or
   appending a block that claims more scope all fail verification.
@@ -156,7 +156,7 @@ can read it.
   agent keyring.
 - **Stolen or old root key.** `rotate_root_key()` replaces it; the old key verifies only for the
   grace period, and `retire_root_key(kid)` ends that at once, also in running gateways.
-- **Editing the audit trail.** Edits, deletions, reordering and insertions are detected; truncation
+- **Editing the audit log.** Edits, deletions, reordering and insertions are detected; truncation
   is detected against a stored head. Someone with write access can still rewrite the *whole* chain
   from the start. Anchoring the head elsewhere is the defence. The orchestrator appends each case's
   head to `<cases_root>/audit_heads.jsonl` (outside the case directory, 0600, each entry HMAC'd
@@ -403,13 +403,13 @@ which here means the A2A vendor demo. There, RFC 8693 exchange and RFC 10092 app
 - To check a digest from a new log, derive the case key first. Then
   `digest(value, key=case_digest_key(master, case_id))`.
 
-### Integration (for M, Q and the lead)
+### Integration (for M, Q and the integration lead)
 
 **Gateway (M, `core/gateway.py`): applied** (W4a, 2026-12-29). Items 1 to 3 are live:
 `--agent-keyring`, `--revocations`, `--txn`, and per-case digests on by default with
 `--case-id` (`--no-per-case-digest` turns them off; `gateway.gateway_digest_key`). Item 4 (txn
 facts in the Cedar context) is not done: no policy reads them yet. Item 5 holds as is
-(`identity:<reason>`, e.g. `identity:revoked`). The orchestrator and lead parts below are W4b's.
+(`identity:<reason>`, e.g. `identity:revoked`). The orchestrator and integration lead parts below are W4b's.
 
 1. Add `--agent-keyring PATH` and `--revocations PATH`, and pass them on:
    `identity.Authority(key_dir, require_signed_hops=..., agent_keyring=ns.agent_keyring,
@@ -451,7 +451,7 @@ facts in the Cedar context) is not done: no policy reads them yet. Item 5 holds 
 6. Keep `_digest_key()` (the master key) for anchor MACs.
 7. Once this is wired, the long-lived `data/keys/agents/*.key` files can be deleted.
 
-**Lead (`workflow/*`, `service/*`).** Do the same as the orchestrator wherever the graph mints or
+**Integration lead (`workflow/*`, `service/*`).** Do the same as the orchestrator wherever the graph mints or
 attenuates. The graph's node-end hook is the natural place for the per-node `revoke_token`.
 
 **Not done.** A `root_kid` fact inside the signed block (the kid hint is enough, see above),

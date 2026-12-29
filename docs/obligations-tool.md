@@ -1,9 +1,9 @@
-# `reporting_obligations`: FINTRAC duties tool
+# `reporting_obligations`: reporting duties tool
 
 Status: built 2026-12-28 (swarm 2, agent E). Architecture v3 piece #6, step 5. The rules
 themselves are agent D's Lean `AmlRules` checker (`docs/fintrac-rules.md`); this doc covers the
 Python side around it: field mapping, currency conversion, the MCP server, the tests, and the
-integration steps the lead applies.
+integration steps the integration lead applies.
 
 **Read this first.** These are Canadian reporting rules applied to *synthetic* data (IBM AML
 HI-Small) as a demonstration. The exchange rates are **illustrative**, implied by the synthetic
@@ -59,7 +59,7 @@ Assumptions to state wherever results are shown:
 - **The Iran directive is not evaluated** (no countries). It is listed under `not_evaluated`,
   not `needs_human`, because it applies to every transaction in the dataset, not to this case. As
   a `needs_human` item it would block `recommend_low_priority` on every case. **Decision for the
-  lead**: move it to `needs_human` if you prefer that.
+  integration lead**: move it to `needs_human` if you prefer that.
 - **STR** is always `not_evaluated` with reason `judgement`.
 
 ## Currency conversion
@@ -112,7 +112,7 @@ argument, so an agent can't point it at another case.
   counted, never listed, and raise a `scope_incomplete` `data_warnings` item. A duty on an
   in-case account could rest on them.
 - **The rules run in Lean.** Python maps, converts, calls the binary over JSON stdin/stdout and
-  then **re-checks the certificates**: each obligation's `total_cents` is the sum of its
+  then **re-checks the certificates**: each reporting duty's `total_cents` is the sum of its
   transactions, every id was in the input, the window is 1,440 minutes at the policy offset and
   holds every transaction, the total is at or above $10,000 and the duty matches the kind. Output
   that fails these checks is rejected. A missing "no" can't be certificate-checked, so completeness
@@ -123,7 +123,7 @@ argument, so an agent can't point it at another case.
 - **Idempotent.** The result is computed once per server and cached. Case, cutoff, data and
   checker are fixed.
 - **Size cap.** The checker is quadratic (D: about 1.7 s for 3,000 transactions). Rows of kind
-  `other` with no directive country can't produce an obligation or a `needs_human` item (Lean
+  `other` with no directive country can't produce a reporting duty or a `needs_human` item (Lean
   `other_never_reported`), so they are not sent. `scope.sent_to_checker` reports how many were.
   More than `--max-transactions` (default 5,000) rows refuses with `too_large` and "duties NOT
   checked". It never truncates. Real HI-Small cases send about 100–150 rows: the three cases in
@@ -146,7 +146,7 @@ Result (detailed). Text and `structuredContent` are the same JSON (tool contract
 | `data_warnings[]` | Missing-data items from the tool: `eftr_international_unknown`, `scope_incomplete`. Same fields, `source: tool`. Stated in the report, **never block** |
 | `not_evaluated[]` | `IRAN_DIRECTIVE` (`data_unavailable`), `STR` (`judgement`) |
 | `scope` | Accounts, transactions checked, counts by kind (`cash`, `virtual_currency`, `eft`, `other`) and by format, rows sent to the checker, excluded one-sided cash/Bitcoin count |
-| `transactions[]` | Cited transactions with both accounts, the raw amount, `kind` and CAD: at most 300 (the alert tx, then alert-party ids, then by amount); `transactions_omitted` counts the rest (`get_transaction` has them). The gateway's case filter checks these |
+| `transactions[]` | Cited transactions with both accounts, the raw amount, `kind` and CAD: at most 300 (the alert, then alert-party ids, then by amount); `transactions_omitted` counts the rest (`get_transaction` has them). The gateway's case filter checks these |
 | `provenance` | Checker path + SHA-256, `amlrules_version`, `theorems`, `input_sha256` (canonical input, order-free), `window_start_minute`, rate table and calendar ids + hashes |
 | `disclaimer` | The synthetic-data / illustrative-rates / human-files statement |
 
@@ -168,7 +168,7 @@ Ledger (`--log`): one JSONL line per call with `duties_checked`, `status`, `open
 
 A real investigation (`case-20261229T103951Z-5261cb4d24a0`, Cash alert) returned 534 open duties
 and 1,688 `window_straddle` items, and the old output listed the first 50 duties by window, so the
-alert's own duty (`LCTR:19245:conductor:<alert sender>`, which holds the alert tx) was cut off and
+alert's own duty (`LCTR:19245:conductor:<alert sender>`, which holds the alert) was cut off and
 the writer and verifier both reported its reportability as unresolved. A second case
 (`case-20261229T104410Z-e42dcf51e68e`, Cheque alert at the 34th triage percentile) had 329 / 1,323,
 so low priority was out of reach for any alert in a busy neighbourhood. The Lean rules, the
@@ -178,10 +178,10 @@ counts become case facts changed.
 **Relevance** (in `rules/obligations.py`, from `case.alert`'s `from_account` / `to_account`):
 
 - A duty is `alert_party` when its aggregation party (a `basis:party` key) is an alert party, or
-  when it holds the alert tx; otherwise `case`. A duty without usable aggregation keys falls back
+  when it holds the alert; otherwise `case`. A duty without usable aggregation keys falls back
   to "any of its transactions involves an alert party".
 - A judgement group is `alert_party` when any of its transactions involves an alert party (the
-  lead's rule for `window_straddle`), otherwise `case`.
+  integration lead's rule for `window_straddle`), otherwise `case`.
 - Unknown alert parties (an alert record without accounts) make everything `alert_party`; so does
   a missing or unknown `relevance` in `assistant/duties.py` (an older server). Both fail safe.
 
@@ -191,7 +191,7 @@ party" marks every duty `alert_party` (534 of 534, 329 of 329) and changes nothi
 aggregation party is the party the report is about: `LCTR:<window>:conductor:<alert sender>` is
 the alert sender's own 24-hour cash report, while `LCTR:<window>:beneficiary:<X>` is X's receipt
 report even when the alert sender paid part of it. With this rule the first case has 11
-alert-party duties (both duties holding the alert tx among them) and 523 case-set ones; the second
+alert-party duties (both duties holding the alert among them) and 523 case-set ones; the second
 has 9 and 320. **Both stay blocked, correctly:** the Cheque alert's own sender conducts tens of
 millions of CAD in cash per day (9 LCTR duties of its own) and has 50 straddle groups. Low
 priority is now reachable when the alert parties have no duty and no judgement group of their
@@ -214,7 +214,7 @@ the raw item count is kept as `needs_human_items`.
 case-set counts by duty type, the top 5 case-set duties, the case-set ids (for `unknown_rule`) and
 at most 50 groups with 10 example ids each (about 57 KB for the first case, down from 168 KB). The
 writer gets the alert-party duties (ids capped at 20, `n_transactions` kept), the case-set summary
-with a code-built `summary_sentence` it can copy, and the groups. The lead's view carries the
+with a code-built `summary_sentence` it can copy, and the groups. The case lead's view carries the
 alert-party counts, the case-set counts and the alert-party duty ids. The report's markdown lists
 alert-party duties, one line for the other case accounts, and the groups.
 
@@ -224,7 +224,7 @@ alert-party duties, one line for the other case accounts, and the groups.
   account or amount (the first case's `rule:LCTR:19237:beneficiary:<acct>` was flagged as account
   `19237:beneficiary`). Rule ids are still checked against the duty check, refs against the
   corpus, and accounts and amounts outside the tokens as before.
-- A sentence stating a positive number of duties states an obligation: it needs a `rule:<id>`
+- A sentence stating a positive number of duties states a reporting duty: it needs a `rule:<id>`
   (claims mode: a duty claim). Stated counts of duties ("523 LCTR duties") and of judgement groups
   ("74 window_straddle groups") must be the alert parties' count, the case-set count or their sum
   (groups: also the raw item count), else `duty_count_mismatch`. Amounts ("the CAD 10,000 duty
@@ -275,10 +275,10 @@ were re-run after it).
 The reference follows `lean/AmlRules/{Basic,Rules,Deadlines}.lean` as read on 2026-12-28: groups
 by (duty, window, basis, party), identical sets merged, receipt day = earliest transaction,
 LCTR +15 calendar days, LVCTR/EFTR +5 working days, and straddles from each counted transaction's
-1,440-minute interval. The comparison ignores obligation ids, wording and the order of duplicate
+1,440-minute interval. The comparison ignores reporting duty ids, wording and the order of duplicate
 straddle items.
 
-## Integration (for the lead to apply)
+## Integration (for the integration lead to apply)
 
 **1. Gateway catalog** (`core/policy.py`, `TOOL_CATALOG`):
 
@@ -311,7 +311,7 @@ when {
 
 The report writer doesn't need it, because it cites `rule:<id>` from the handoff. Add a policy
 test that the pattern specialist, report writer, screening and news agents are denied, and a
-link-theorem target: the only roles that can read obligations are those three, and none of them
+link-theorem target: the only roles that can read reporting duties are those three, and none of them
 can `file_report`.
 
 **3. Case facts for Cedar context** (component-upgrades.md §1). The gateway reads the result,
@@ -333,7 +333,7 @@ keys it reads are the same.
 
 **4. Orchestrator / workflow graph** (agent C). `reporting_obligations` is a mandatory node, not
 a model choice. Launch the server with `--case-dir <case dir>` and
-`--log <case dir>/ledger/obligations.jsonl`, and put the result in the lead's handoff and the
+`--log <case dir>/ledger/obligations.jsonl`, and put the result in the case lead's handoff and the
 verifier's input.
 
 **5. Verifier `duty` claim check** (component-upgrades.md §2):

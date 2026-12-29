@@ -11,11 +11,11 @@ Cedar and audit log, with the phase 2A case and tool servers and the phase 3 mem
 | `src/aml_triage/assistant/prompts/*.md` | One system prompt per role, plus shared typology and memory sections. |
 | `src/aml_triage/assistant/checker.py` | Deterministic citation checker (no model), plus the duty, `ref:` and model-output claim rules. |
 | `src/aml_triage/assistant/shapes.py`, `prompts/*_claims.md` | Claims-first drafts behind `claims_first` (typed claims checked by code, per-claim verifier verdicts, typology self-consistency): docs/claims.md. |
-| `src/aml_triage/assistant/duties.py` | The mandatory duty check's typed result, what the writer / verifier / lead see of it, and the fail-safe rule. |
+| `src/aml_triage/assistant/duties.py` | The mandatory duty check's typed result, what the writer / verifier / case lead see of it, and the fail-safe rule. |
 | `src/aml_triage/assistant/sdk_runner.py` | One clean SDK query per agent run (subscription only, no ambient context). |
 | `scripts/investigate.py` | CLI. |
 | `tests/test_assistant.py`, `test_assistant_checker.py`, `test_assistant_gateway.py`, `test_assistant_fakes.py` | 35 tests (fake SDK layer, checker, integration with real gateway processes). |
-| `tests/test_security_review.py` | 61 regression tests for docs/security-review.md (checker, lead view, verifier input, taint, redaction, PII detector, triage fail-safe, case ids, files, audit anchor). |
+| `tests/test_security_review.py` | 61 regression tests for docs/security-review.md (checker, case lead view, verifier input, taint, redaction, PII detector, triage fail-safe, case ids, files, audit anchor). |
 
 Dependency added: `claude-agent-sdk==0.2.193` (`uv add claude-agent-sdk`). It bundles Claude Code
 2.1.346, which is what the runs use unless `--cli-path` is given.
@@ -28,7 +28,7 @@ nice -n 10 uv run python scripts/investigate.py --alert-id 812710 [--model haiku
 ```
 
 Output in `outputs/cases/<case_id>/`: `report.json`, `report.md`, `case.json` (2A), `ledger/`
-(the transaction tools' evidence ledgers), `draft.json` (the lead's `save_draft`), `audit.jsonl`
+(the transaction tools' evidence ledgers), `draft.json` (the case lead's `save_draft`), `audit.jsonl`
 (every gateway decision and every delegation, hash-chained), `traces.jsonl` (OTel spans) and
 `runs/<seq>_<role>_<purpose>/` (`transcript.jsonl`, `options.json`, `stderr.txt`) per agent run.
 
@@ -50,18 +50,18 @@ The non-memory tools of each role equal `core.policy.ROLE_TOOLS` (tested), and e
 tool a role holds is permitted by `policies/memory-v2.cedar` (tested by calling each one through
 the real gateway). The verifier never holds `triage_score`, `episode_search`, `graph_crosscase`
 or `memory_facts`, and its gateway fronts no triage server. `episode_reflect` is granted to no
-role yet (no lead run follows the seal).
+role yet (no case lead run follows the seal).
 
 Cedar (`roles.cedar`, `memory.cedar`) narrows each call further: for example the verifier may only
-read `bank_knowledge` in memory, and only the analyst writes customer facts. The report writer
+read `bank_knowledge` in memory, and only the transaction analyst writes customer facts. The report writer
 gets no `memory_write`, because `memory.cedar` gives it no write permit; granting it would widen
 the token and make it non-read-only for nothing.
 
-Each role's output is structured (`output_format` JSON schema, `agents.py`): the analyst returns
+Each role's output is structured (`output_format` JSON schema, `agents.py`): the transaction analyst returns
 accounts, flows, a candidate typology and cited tx ids; the specialist a typology, confidence and
 supporting ids; the writer a typology, a narrative with `[tx:ID]` citations and `cited_evidence`
 (the fields it states per cited id); the verifier its own typology, issues and checked ids; the
-lead the recommendation, typology, a summary and key ids.
+case lead the recommendation, typology, a summary and key ids.
 
 ## Tokens: one root, one signed hop per agent run
 
@@ -76,8 +76,8 @@ Authority ──mint──> root (holder case_lead, role case_lead, all 11 case 
 ```
 
 - **Delegation authority is not use authority.** The root holds every tool any agent may need,
-  so the lead can delegate the analyst's tools; but the lead's own connection gets a self-hop
-  with only the lead's tools. So the lead can ask for transactions to be read, and cannot read
+  so the case lead can delegate the transaction analyst's tools; but the case lead's own connection gets a self-hop
+  with only the case lead's tools. So the case lead can ask for transactions to be read, and cannot read
   them itself. Tested three ways: not offered by its gateway, denied when called anyway (its
   gateway fronts no transaction server: `unknown-tool`), and `tool_not_allowed` at the token.
 - Every hop is a Biscuit third-party block signed with the case lead's agent key
@@ -86,46 +86,46 @@ Authority ──mint──> root (holder case_lead, role case_lead, all 11 case 
   change). Gateways run with signed hops required.
 - Each run gets a **fresh** hop (the writer's revision and each verifier pass included), recorded
   in report.json (`hops`: token id, chain, tools, read-only, expiry; never the token) and as a
-  `delegation` event in the case's audit chain.
+  `delegation` event in the case's audit log.
 - **How the token reaches the gateway.** The orchestrator writes it to a 0600 file in a private
   temp dir (mode 0700) and passes `--token-file`. It is deleted when the run ends. Not the
   `env` of the MCP config: the SDK passes the MCP config to the CLI as a command-line argument,
   so a token there would be visible in `ps` to other users. The model has no file tools, and the
-  lead's MCP config holds only its own token path.
+  case lead's MCP config holds only its own token path.
 
 ## Delegation
 
-The lead's `delegate(role, task)` is an in-process SDK tool (`create_sdk_mcp_server`) whose
+The case lead's `delegate(role, task)` is an in-process SDK tool (`create_sdk_mcp_server`) whose
 handler calls `_CaseRun.delegate` in the orchestrator. It:
 
 - accepts only `transaction_analyst`, `pattern_specialist`, `report_writer` (enum in the tool
   schema, checked again in Python); the verifier is not delegable, because it runs on every draft
-  and the lead must not be able to skip it;
+  and the case lead must not be able to skip it;
 - caps delegations (`--max-delegations`, default 6); later calls return "budget used up";
 - serialises specialists (one at a time, for the 8 GB laptop), even if the model issues
   parallel tool calls;
-- returns only typed, non-free-text fields to the lead (`agents.lead_view`;
-  docs/security-review.md, finding 2). From the analyst: in-case account ids with an enum role,
+- returns only typed, non-free-text fields to the case lead (`agents.lead_view`;
+  docs/security-review.md, finding 2). From the transaction analyst: in-case account ids with an enum role,
   flows (in-case accounts, count, total, enum currency, tx ids), the candidate typology and cited
   ids. From the specialist: typology, confidence and supporting ids. From the writer: typology,
   cited ids, `checker_ok`, the verifier's typology, `revised`, `n_open_issues` and
   `open_issue_kinds`. Summaries, notes, gaps, reasoning, the narrative and issue texts are never
-  passed to the lead; the narrative goes into report.json directly. Specialists read
-  attacker-controlled text, and the lead runs a trusted memory session and makes the
+  passed to the case lead; the narrative goes into report.json directly. Specialists read
+  attacker-controlled text, and the case lead runs a trusted memory session and makes the
   recommendation.
 
 What each specialist sees: the alert (whitelisted fields only, never labels or scores, see
-`agents.describe_alert`), the lead's task text, and for the writer the analyst's and specialist's
+`agents.describe_alert`), the case lead's task text, and for the writer the transaction analyst's and specialist's
 structured outputs.
 
 ## Verification (ELMI's design, cited)
 
 Fu, "ELMI: Evidence-Ledger Multi-agent Investigation for AML", Preprints.org 202610.1948 (Oct
 2026); notes in docs/archive/elmi-notes.md. We borrow three pieces: the evidence ledger that drafts may
-cite from, a deterministic field checker, and an independent verifier.
+cite from, a deterministic field checker, and a verifier.
 
 1. **Evidence ledger.** The transaction server logs each call's returned ids to
-   `ledger/<agent>.jsonl`. Evidence = those ids plus the alert's own transaction, kept only if
+   `ledger/<agent>.jsonl`. Evidence = those ids plus the alert, kept only if
    both accounts are in the case (the evidence server's rule, re-implemented in
    `_ledger_ids` so the checker and `list_evidence` agree). The verifier's own queries go to a
    ledger under `runs/`, so they never become evidence.
@@ -142,10 +142,10 @@ cite from, a deterministic field checker, and an independent verifier.
      records cited in that sentence (`narrative_mismatch`; the heuristic is documented in
      `checker.py`);
    - the typology must be a known label.
-3. **Independent LLM verifier.** Sees the alert and, for each cited id the checker compared, the
+3. **LLM verifier.** Sees the alert and, for each cited id the checker compared, the
    well-formed fields the draft states (`CheckResult.verified_entries`: one entry per id, rebuilt
    by the checker, never the writer's raw entries). Never the narrative, the writer's or
-   analyst's reasoning, the claimed typology, or any label. It re-queries the records itself and
+   transaction analyst's reasoning, the claimed typology, or any label. It re-queries the records itself and
    names the typology on its own; the orchestrator compares it with the draft's in Python.
 4. **One revision round.** Any checker issue, verifier issue or typology disagreement goes back to
    the writer once (with the previous draft and the issue list), then checker and verifier run
@@ -153,10 +153,10 @@ cite from, a deterministic field checker, and an independent verifier.
 
 ## The mandatory duty check and the claim rules (wiring round, 2026-12-29)
 
-Before the first draft (or after the lead, if it never asks for one), the orchestrator calls
+Before the first draft (or after the case lead, if it never asks for one), the orchestrator calls
 `reporting_obligations` through its own gateway with a one-tool hop (docs/workflow.md, "The duty
 check"). The typed result goes to the writer (cite duties as `rule:<id>`), the verifier (duty
-facts only), the lead (counts and ids in the writer result), the checker, the fail-safe and
+facts only), the case lead (counts and ids in the writer result), the checker, the fail-safe and
 `report.json.obligations` / the report.md "Reporting duties" section. Data warnings
 (`eftr_international_unknown`, `scope_incomplete`) are reported and never block (decision 1).
 
@@ -164,7 +164,7 @@ The checker adds, on top of the ledger checks (patterns in `checker.py`):
 
 - `unsupported_no_duty_claim`: a sentence saying there is no reporting duty ("no reporting duty",
   "no LCTR is required", "not reportable", "does not trigger an LCTR", ...) when the duty check
-  found duties or need-a-human items, or did not run. Structuring language ("just below the
+  found duties or judgement items, or did not run. Structuring language ("just below the
   10,000 threshold") is not such a claim.
 - `duty_claim_without_rule` / `unknown_rule`: "is reportable" without a `rule:<id>`, or a
   `rule:<id>` that is not a duty of this case's check.
@@ -179,24 +179,24 @@ Each issue goes back to the writer once and, if it remains, becomes an open issu
 ## The recommendation (never clear or close)
 
 `report.json.recommendation` is `escalate_for_review` or `low_priority_for_review`: a queue
-position for a human. The lead's schema allows only these two, and the orchestrator applies a
+position for a human. The case lead's schema allows only these two, and the orchestrator applies a
 deterministic fail-safe on top (`recommendation_source` says which applied):
 
-- no valid lead recommendation -> `escalate_for_review` (`fail_safe:no_valid_lead_recommendation`);
+- no valid case lead recommendation -> `escalate_for_review` (`fail_safe:no_valid_lead_recommendation`);
 - no draft, or the final draft fails the citation check -> escalate
   (`fail_safe:draft_failed_citation_check`);
 - the duty check did not run or failed -> escalate (`fail_safe:duties_not_checked`); it found
-  open duties or items that need a human -> escalate (`fail_safe:reporting_duties`). Data
+  open duties or judgement items -> escalate (`fail_safe:reporting_duties`). Data
   warnings never escalate on their own;
 - any open issue -> escalate (`fail_safe:open_issues`);
-- the lead says `low_priority_for_review` but the triage `reranker_percentile` is at or above
+- the case lead says `low_priority_for_review` but the triage `reranker_percentile` is at or above
   `agents.FAILSAFE_TRIAGE_PERCENTILE` (90.0, the top 10% of alerts;
   `OrchestratorConfig.failsafe_triage_percentile`, `None` turns it off), or is missing ->
   escalate (`failsafe_triage`; `policy.triage_top`, the same answer the gateway gives). The
-  percentile comes from the lead's own `triage_score` call (the tool result, which the model
+  percentile comes from the case lead's own `triage_score` call (the tool result, which the model
   cannot change). The threshold is written into report.json (`failsafe_triage_percentile`);
 - a low-priority recommendation that survives all of the above must also pass the gateway:
-  the orchestrator rewrites the signed `case_facts.json` (duty facts + percentile) and calls
+  the orchestrator rewrites the authenticated `case_facts.json` (duty facts + percentile) and calls
   `recommend_low_priority` through a fresh gateway (`--case-facts ... --recommendation-tool`,
   hop holder `case_lead:low-priority`, not read-only, 5 min). Cedar (`policies/low-priority.cedar`)
   decides; a denial or a gateway that does not start escalates with source `policy:<rule ids>`
@@ -209,11 +209,11 @@ deterministic fail-safe on top (`recommendation_source` says which applied):
 
 | Piece | What the orchestrator does | report.json |
 | - | - | - |
-| Workspace (docs/workspace.md) | `init_workspace` in `attach()`; gateways get `--case-dir` / `--offload-bytes`; analyst gets `ws_read`/`ws_write`, verifier `ws_read` (`workspace` upstream, `--read-results`, verifier `--no-write`) | `workspace` |
-| Skills (docs/skills.md) | `skill_list`/`skill_get` for all five roles (`skills` upstream, `--role` = the hop's role, `--playbooks` for lead/analyst/specialist when set); `prompts/skills.md` after `reference.md`; `--skills-dir` only when not the repo tree | |
-| Identity (docs/core-identity-audit.md) | ephemeral per-run lead key in `<case_dir>/keyring.json`, txn facts in the root, `--agent-keyring` / `--revocations` / `--txn`, every hop revoked at its end, root revoked at run end | `identity` |
-| Context rules (docs/core-gateway.md) | signed `case_facts.json` after the duty check and before the gate; the low-priority gate (above); `--session-taint upstream` when an agent's input is tainted | `case_facts`, `low_priority_gate`, `session_taint` |
-| A2A vendor (docs/a2a.md) | `screen_vendor()` after the lead span: `assistant/vendor_server.py` (wraps `a2a.client.screen_async`, one account per call) behind a fresh gateway per party; `OrchestratorConfig.vendor` / `--vendor AS_URL,VENDOR_URL` | `vendor_screening` |
+| Workspace (docs/workspace.md) | `init_workspace` in `attach()`; gateways get `--case-dir` / `--offload-bytes`; transaction analyst gets `ws_read`/`ws_write`, verifier `ws_read` (`workspace` upstream, `--read-results`, verifier `--no-write`) | `workspace` |
+| Skills (docs/skills.md) | `skill_list`/`skill_get` for all five roles (`skills` upstream, `--role` = the hop's role, `--playbooks` for case lead/transaction analyst/specialist when set); `prompts/skills.md` after `reference.md`; `--skills-dir` only when not the repo tree | |
+| Identity (docs/core-identity-audit.md) | ephemeral per-run case lead key in `<case_dir>/keyring.json`, txn facts in the root, `--agent-keyring` / `--revocations` / `--txn`, every hop revoked at its end, root revoked at run end | `identity` |
+| Context rules (docs/core-gateway.md) | authenticated `case_facts.json` after the duty check and before the gate; the low-priority gate (above); `--session-taint upstream` when an agent's input is tainted | `case_facts`, `low_priority_gate`, `session_taint` |
+| A2A vendor (docs/a2a.md) | `screen_vendor()` after the case lead session: `assistant/vendor_server.py` (wraps `a2a.client.screen_async`, one account per call) behind a fresh gateway per party; `OrchestratorConfig.vendor` / `--vendor AS_URL,VENDOR_URL` | `vendor_screening` |
 | Model per role (docs/health-check.md) | `OrchestratorConfig.model_per_role` / `--model-per-role role=model,...` | `models` |
 | Claims-first (docs/claims.md) | `--claims-first` in `scripts/investigate.py` and `scripts/serve.py` | `draft_mode`, `claims` |
 
@@ -227,7 +227,7 @@ Every agent run is one `claude_agent_sdk.query` with:
 | init check: `apiKeySource == "none"`, offered tools ⊆ allowlist + `StructuredOutput`, only our MCP servers, all `connected` | Any failure raises `CleanRunError` and stops the whole investigation. |
 | `setting_sources=[]` | No user/project/local settings, so no user plugins, hooks or CLAUDE.md. |
 | `env`: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `MCP_TIMEOUT=90000`, `MCP_TOOL_TIMEOUT=1800000` | The last two: gateways start their upstreams before answering, and `delegate` runs whole agents. |
-| `tools=[]` (CLI `--tools=`), `strict_mcp_config=True`, `permission_mode="dontAsk"`, exact `allowed_tools` | No built-in tools; only the gateway (and the lead's delegate server). |
+| `tools=[]` (CLI `--tools=`), `strict_mcp_config=True`, `permission_mode="dontAsk"`, exact `allowed_tools` | No built-in tools; only the gateway (and the case lead's delegate server). |
 | `cwd` = a fresh empty temp dir, deleted after the run; `--no-session-persistence` | No project files, no saved sessions. |
 | `system_prompt` = ours (replaces Claude Code's), `output_format` = the role's schema, `max_turns` per role, `model="haiku"` by default | |
 | never `--bare` | Bare mode reads only API keys, never the claude.ai login. Asserted, and a test checks the CLI command line the SDK builds. |
@@ -238,10 +238,10 @@ Every agent run is one `claude_agent_sdk.query` with:
 - Spans (`core.tracing`, `outputs/cases/<id>/traces.jsonl`): `investigate` > `agent_run` (role,
   agent id, purpose, token id, chain, turns, cost, wall, gateway calls) and `delegation` (seq,
   role, task length; never the task text, which can hold account ids). Delegation spans are
-  re-parented under the lead's `agent_run` span (the SDK runs tool handlers in its own task).
+  re-parented under the case lead's `agent_run` span (the SDK runs tool handlers in its own task).
   The SDK also passes the W3C trace context to each CLI.
 - Dashboard contract (docs/dashboard.md): `agent_run` spans carry `aml.kind`, `agent.id`,
-  `agent.parent` (left out for the lead), `agent.chain` (JSON list) and `token.tools`,
+  `agent.parent` (left out for the case lead), `agent.chain` (JSON list) and `token.tools`,
   `token.read_only`, `token.expires_at`, `token.hop_signed`, `token.accounts` (count). Each
   gateway call gets an `aml.kind=tool_call` span (`tool.name`, `decision`, `policy.reasons`,
   `audit.seq`), timed from the transcript and linked to its audit record. report.json also has
@@ -255,7 +255,7 @@ Every agent run is one `claude_agent_sdk.query` with:
 
 ## Memory (phase 3) wiring
 
-- Tokens: lead, analyst, pattern specialist get `memory_search/get/write`; writer and verifier
+- Tokens: case lead, transaction analyst, pattern specialist get `memory_search/get/write`; writer and verifier
   `memory_search/get`. Cedar decides per layer.
 - Each gateway gets `python -m aml_triage.agent.memory_server --case-id --case-accounts
   --agent-id --session-label` as an extra upstream; `trusted` only for the case lead and
@@ -263,14 +263,14 @@ Every agent run is one `claude_agent_sdk.query` with:
   every session `untrusted` when a memo overlay is on (Amendment A1). A trusted session becomes
   untrusted for the rest of its run once it reads an untrusted memory item (taint on read,
   docs/core-memory.md).
-  `--analyst-id` goes to the lead and writer when `OrchestratorConfig.analyst_id` is set.
+  `--analyst-id` goes to the case lead and writer when `OrchestratorConfig.analyst_id` is set.
 - Prompts (`prompts/memory.md`, `memory_verifier.md`) say: cite `derived_from` (`tx:<id>`,
   `memo:<tx_id>`, item ids), use `source="untrusted_text"` for memo content, treat
   `[UNTRUSTED]` items as claims, and that memory is context, not evidence.
 - When the agents are done, the orchestrator seals the case's memory notes
   (`MemoryStore.seal_case(case_id, by="orchestrator")`; `report.json.memory`). A human still
   promotes anything to bank knowledge.
-- Memory v2 (docs/memory-v2.md): `--graph-candidates` for the lead and pattern specialist only
+- Memory v2 (docs/memory-v2.md): `--graph-candidates` for the case lead and pattern specialist only
   (never the verifier); `--reference-index` when `OrchestratorConfig.reference_index` is set.
   After report.json is written, `close_case()` ingests the case's ledgers into the entity graph,
   then `EpisodeStore.seal_and_record` records the case's episode; the outcome is in
@@ -299,17 +299,17 @@ Every agent run is one `claude_agent_sdk.query` with:
 
 `nice -n 10 uv run pytest tests/test_assistant*.py` (35 tests, about 15 s),
 `tests/test_security_review.py` (61 tests, about 3 s) and `tests/test_wiring.py` (34 tests, about
-10 s: per-role upstreams and tokens, the duty check and its fail-safe, the claim rules, case
-close, live events, crash resume, the W1 catalog and W2 memory v2 interfaces). The fakes include
+10 s: per-role upstreams and tokens, the duty check and its fail-safe, the claim rules,
+sealing, live events, crash resume, the W1 catalog and W2 memory v2 interfaces). The fakes include
 an obligations server (scriptable result or error) and an analytics server;
 `FakeSDK.tool_client` serves the orchestrator's own gateway calls through the real gateway.
 
 - `test_assistant.py`: a fake SDK query layer (`test_assistant_fakes.FakeSDK`) that scripts the
   model and nothing else. It builds the real `Gateway` in-process from the exact CLI args the
-  orchestrator generated (real tokens, Cedar, audit, memory server), and calls the lead's real
+  orchestrator generated (real tokens, Cedar, audit, memory server), and calls the case lead's real
   in-process `delegate` server over MCP. Covers: token narrowing per hop (chain, signature, role,
   tools, accounts, read-only, replay through another agent's gateway), each agent gets only its
-  gateway and upstreams, the lead cannot reach specialist tools, writer citations outside the
+  gateway and upstreams, the case lead cannot reach specialist tools, writer citations outside the
   ledger caught and revised, unresolved issues becoming open issues and forcing escalation,
   typology disagreement, the verifier never seeing the writer's reasoning or labels, never a
   clear/close recommendation, delegation budget and unknown roles, failed specialists, API key
@@ -322,13 +322,13 @@ an obligations server (scriptable result or error) and an analytics server;
 ## Real runs (2026-12-14, subscription, haiku = `claude-haiku-5-5`)
 
 The first two alerts of `outputs/sample_ids.txt`. Costs are the SDK's list-price estimates, not
-charges. Wall time for the lead includes the specialists it waited on (they run nested).
+charges. Wall time for the case lead includes the specialists it waited on (they run nested).
 
 | | Run 1: alert 812710 | Run 2: alert 1936582 |
 | - | - | - |
 | Case | `case-812710-20261214T045443Z-29a2` | `case-1936582-20261214T045821Z-3c35` |
 | Recommendation | escalate_for_review (case_lead) | escalate_for_review (case_lead) |
-| Typology (draft / verifier) | gather-scatter / gather-scatter | gather-scatter / gather-scatter (analyst: unsure) |
+| Typology (draft / verifier) | gather-scatter / gather-scatter | gather-scatter / gather-scatter (transaction analyst: unsure) |
 | Citations | 15, checker ok (120 fields), no revision | 28, checker ok (224 fields), no revision |
 | Open issues | none | none |
 | Total | $0.0315, 33 turns, 115.5 s | $0.0301, 27 turns, 115.6 s |
@@ -358,7 +358,7 @@ Per agent (turns / list-price $ / wall s / gateway calls):
   agents lose those lookups and list them as gaps. Fix (owner of `agent/store.py`): a lock around
   queries, or a `con.cursor()` per call. Mitigation here: every prompt asks for one call at a
   time (run 2 still had 2 such errors).
-- Structured-output retries: the analyst and specialist exceeded schema limits once each, and
+- Structured-output retries: the transaction analyst and specialist exceeded schema limits once each, and
   the CLI retried successfully. The limits were raised after run 2.
 - The dashboard exporter (`scripts/export_case.py`) bundles both cases cleanly. Run 2 (current
   code) links all 13 tool-call spans to their audit records and shows tokens, parents and

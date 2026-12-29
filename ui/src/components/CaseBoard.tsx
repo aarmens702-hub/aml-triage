@@ -72,7 +72,7 @@ export function CaseFacts({ bundle, onSelectTx, onSelectAccount }: {
       </Row>
       <Row k="Reporting duties">
         {!o ? <span className="app-secondary">Not checked</span>
-          : o.open_duties ? `${o.open_duties} open for the alert's parties` : o.needs_human_count ? `${o.needs_human_count} to review` : "None"}
+          : o.open_duties ? `${o.open_duties} open for the alert's parties` : o.needs_human_count ? `${o.needs_human_count} judgement ${o.needs_human_count === 1 ? "item" : "items"}` : "None"}
       </Row>
     </SummaryList>
   );

@@ -159,7 +159,7 @@ nice -n 10 uv run python -m aml_triage.agent.workspace_server \
   `--read-results`, a write with `--no-write` and a hash mismatch are `refused`. A missing file or
   handle is not an error (`found: false`).
 - There is no `ws_list` and no delete. The research brief says scratch notes matter little for
-  3–10-turn runs, so this stays minimal until analyst runs get long.
+  3–10-turn runs, so this stays minimal until transaction analyst runs get long.
 
 ## Security notes
 
@@ -167,11 +167,11 @@ nice -n 10 uv run python -m aml_triage.agent.workspace_server \
   behind the gateway: identity, Cedar and audit run on every call.
 - **Reading another agent's scratch is never permitted.** Cedar (`ws-no-cross-agent-scratch`)
   and the server each refuse it. Hand-offs go only through `handoff/`, which only the
-  orchestrator writes from typed outputs, so "the lead never sees free text" still holds.
+  orchestrator writes from typed outputs, so "the case lead never sees free text" still holds.
 - Scratch notes are always `untrusted`, whatever the writer. A note can never become evidence:
   the evidence server reads only `ledger/`, and the checker reads only drafts.
 - `.git/` is unreachable through the tools (leading-dot segments are refused), so an agent can't
-  rewrite history. The commit hashes go into the audit chain (workflow hook below), so a rewrite
+  rewrite history. The commit hashes go into the audit log (workflow hook below), so a rewrite
   outside the tools would show.
 - Results are stored **after** the gateway's case filter, so a stored file holds only in-case
   records. `ws_read` pages are filtered again on the way out (`filter_results=True`).
@@ -181,8 +181,8 @@ nice -n 10 uv run python -m aml_triage.agent.workspace_server \
 **Policy and gateway side applied** (W4a, 2026-12-29): items 1 to 4 are live in
 `core/policy.py`, `policies/schema.cedarschema`, `policies/workspace.cedar` (identical to the
 block below) and `core/gateway.py` (`--case-dir`, `--offload-bytes`; docs/core-gateway.md,
-"Swarm-3 integration"). Items 5 and 6 are the orchestrator's and the workflow's (W4b / the lead).
-Owners: M (gateway, policy, `policies/*`), Q (`assistant/*`), the lead (`workflow/*`,
+"Swarm-3 integration"). Items 5 and 6 are the orchestrator's and the workflow's (W4b / the integration lead).
+Owners: M (gateway, policy, `policies/*`), Q (`assistant/*`), the integration lead (`workflow/*`,
 `service/*`).
 
 ### 1. Tool catalog (`core/policy.py`, M)
@@ -329,7 +329,7 @@ if tool in workspace.WORKSPACE_TOOLS:
 `PolicyEngine.evaluate_file` is `evaluate` with the resource swapped: entities = the Agent, the
 Case and its Accounts as today, plus `workspace.file_entity(f)` (no Tool, no ToolGroups), and
 request `resource = File::"<case_id>/<rel>"`. Any evaluation error denies, as today.
-`file_resource` names the owner from the path, so `scratch/verifier/x.md` asked for by the analyst
+`file_resource` names the owner from the path, so `scratch/verifier/x.md` asked for by the transaction analyst
 is a File owned by `Agent::"verifier"`, and `ws-no-cross-agent-scratch` denies it.
 
 **(b) Result handles**, after `filter_result` on an allowed, non-error call:
@@ -347,7 +347,7 @@ if self.case_dir and self.offload_bytes and tool in workspace.OFFLOAD_TOOLS:
 The audit `result_digest` is then the stub's digest. The stub holds the file's `sha256`, so the
 chain pins the full result. Adding `"result_handle": stub["handle"]` to the `tool_call` event is
 optional. `OFFLOAD_TOOLS` is `list_transactions` and `counterparties` only, because every reader
-of those tools holds `ws_read`. `list_evidence` stays inline: the lead, writer and pattern
+of those tools holds `ws_read`. `list_evidence` stays inline: the case lead, writer and pattern
 specialist read it and could not page a handle. The transaction server's ledger line is written
 upstream and does not change.
 
@@ -364,19 +364,19 @@ if tool == "ws_read" and allowed and (
 A `ws_read` result the gateway cannot parse should taint too (M's `unparsed` source), so taint
 fails closed.
 
-### 5. Orchestrator (`assistant/*`, Q / lead)
+### 5. Orchestrator (`assistant/*`, Q / integration lead)
 
 - `agents.py`: `transaction_analyst.tools += ("ws_read", "ws_write")`, and add `"workspace"` to
-  its servers. `verifier.tools += ("ws_read",)`. Add `ws_write` to `WRITE_TOOLS`. The analyst is
+  its servers. `verifier.tools += ("ws_read",)`. Add `ws_write` to `WRITE_TOOLS`. The transaction analyst is
   already not read-only (it holds `memory_write`). The verifier stays read-only.
 - Gateway launch: add the upstream `python -m aml_triage.agent.workspace_server --case-dir
   <case_dir> --agent-id <holder> [--read-results] [--no-write]`. Use `--read-results` for the
-  analyst and the verifier, and `--no-write` for the verifier. The `--agent-id` must be the same
+  transaction analyst and the verifier, and `--no-write` for the verifier. The `--agent-id` must be the same
   holder the gateway binds with `--agent-id`. Also pass `--case-dir <case_dir>` to the gateway.
 - `attach()` / `open_case` node: call `workspace.init_workspace(case_dir)` (dirs plus the git
   repo) once the case dir exists.
 
-### 6. Workflow (`workflow/graph.py`, lead)
+### 6. Workflow (`workflow/graph.py`, integration lead)
 
 In `GraphEngine.step`, keep the checkpoint id with the open step:
 
@@ -396,8 +396,8 @@ audit_mod.AuditLog(cr.audit_path).append({"type": "workspace_commit", "case_id":
 ```
 
 The audit line is appended after the commit, so it lands in the next step's commit. A git
-failure should be logged and should not fail the case, like the memory v2 case close. A failed
-attempt is not committed on its own. Its files land in the retry's commit, and the audit chain
+failure should be logged and should not fail the case, like the memory v2 seal. A failed
+attempt is not committed on its own. Its files land in the retry's commit, and the audit log
 still shows both attempts. `step_finished` can carry `commit` for the live view, and the
 dashboard's per-step diff is `workspace.step_diff(case_dir, commit)`.
 

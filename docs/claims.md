@@ -29,7 +29,7 @@ Every claim has `kind` and `id` (1-40, unique). Extra keys are refused (schema
 | - | - | - |
 | `flow` | from_account, to_account, n_tx, total, currency, window_start, window_end, tx_ids | every id in the evidence ledger and existing (`not_in_ledger`, `not_found`); every record from -> to (`flow_account_mismatch`); n_tx = ids (`flow_count_mismatch`, `flow_duplicate_tx`); total = sum of amount_paid in the records' payment currency, or in Canadian Dollar through the pinned `rules/rates_cad.json` (`flow_total_mismatch`, `flow_currency_mismatch`, `flow_total_unchecked`); window = earliest / latest record to the minute (`flow_window_mismatch`) |
 | `pattern` | typology, tx_ids, supports (flow claim ids), k, window_hours | needs flow claims that pass (`pattern_without_flows`, `pattern_bad_support`, `pattern_on_failed_flow`); its ids are theirs (`pattern_tx_not_in_flows`); the records form the typology's shape with measured size >= k (`pattern_shape_mismatch`, `pattern_size_mismatch`) within window_hours (`pattern_window_mismatch`). `none` / `unsure` need no shape. The draft's typology needs a pattern claim of it (`typology_without_pattern_claim`) |
-| `duty` | status `obligation` / `none` / `needs_human`, rule_ids, needs_human_kinds | vs the case's duty check (`duties.py`): obligation ids must be duties (`unknown_rule`, `duty_claim_without_rule`), and all obligation claims together are set-equal to the duties found (`duty_omitted`); a needs_human item needs a needs_human claim of its kind (`needs_human_omitted`, `unknown_needs_human`); `none` fails if the check found a duty or a needs_human item, or did not run (`unsupported_no_duty_claim`); any other duty claim without a check is `duty_unchecked`. Code attaches the check's `input_sha256` to the claim record |
+| `duty` | status `obligation` / `none` / `needs_human`, rule_ids, needs_human_kinds | vs the case's duty check (`duties.py`): obligation ids must be duties (`unknown_rule`, `duty_claim_without_rule`), and all obligation claims together are set-equal to the duties found (`duty_omitted`); a judgement item needs a `needs_human` claim of its kind (`needs_human_omitted`, `unknown_needs_human`); `none` fails if the check found a duty or a judgement item, or did not run (`unsupported_no_duty_claim`); any other duty claim without a check is `duty_unchecked`. Code attaches the check's `input_sha256` to the claim record |
 | `entity` | relation `paid` / `same_bank` / `same_owner` / `controls`, accounts (2) | both in the case (`entity_out_of_case`); `paid` from ledger records (or a trusted graph `paid` edge), `same_bank` from the account ids, `same_owner` from entity_owner's registry groups or a trusted `same_owner` edge, `controls` from a trusted edge only. Candidate / untrusted edges are dropped. No source = `entity_unchecked`; source says no = `entity_unsupported` |
 | `triage` | percentile, reason_features | equal to the triage_score result (`triage_mismatch`, `triage_unchecked`). Context only: never in supports, never in a sentence with an evidence claim (`triage_as_evidence`). Status `context`, flag `model_output`, taint `model_output` |
 | `reference` | ref (`ref:<doc>#<section>`) | `ReferenceStore.check_citations` (`unknown_reference`; `unchecked_reference` with no index; an unreadable index fails closed) |
@@ -88,26 +88,26 @@ re-runs it with the same task, up to `typology_samples` (3) runs in all, stoppin
 different typology. A disagreement or a failed re-run becomes the open issue `typology_unstable`
 (so the case escalates); the first run stays the specialist's result. Recorded in
 `report.json.typology_consistency` and stored in `_CaseRun.outputs` under
-`pattern_specialist:typology_consistency`, so the workflow snapshot carries it. The lead sees
+`pattern_specialist:typology_consistency`, so the workflow snapshot carries it. The case lead sees
 only `typology_stable: bool`.
 
 ## The orchestrator's triage read
 
-Triage claims and the trigger above need the triage result whether or not (or when) the lead read
+Triage claims and the trigger above need the triage result whether or not (or when) the case lead read
 it. In claims mode the orchestrator reads `triage_score` itself once, before the first draft,
 like the duty check: holder `case_lead:triage-read`, signed role `case_lead`, one tool,
 read-only, a gateway fronting the triage server only, audited (`every_call_audited` holds). The
-lead's own result, when seen first, is used instead. The writer gets the percentile and reason
+case lead's own result, when seen first, is used instead. The writer gets the percentile and reason
 features only, labelled model output.
 
 ## Report (claims mode only)
 
 New keys: `draft_mode: "claims"`, `claims` (each `CheckedClaim` with `verdict`, `verdict_reason`),
 `typology_consistency`. `verification` gains `claims`, and `citations[]` (per cited tx id) gains
-`claims`; a tx passes only when every flow/pattern claim on it passed. The lead's writer result
+`claims`; a tx passes only when every flow/pattern claim on it passed. The case lead's writer result
 gains `n_claims` and `n_claims_failed`. Legacy reports are unchanged.
 
-## Integration (for the lead; no workflow/* or service/* edits were made)
+## Integration (for the integration lead; no workflow/* or service/* edits were made)
 
 Status 2026-12-29 (W4b): items 1, 2, 3 and 5 are applied. The graph validates drafts against
 `ClaimsDraft` in claims mode (the pinned test now asserts `draft_schema_ok is True`); the `triage`

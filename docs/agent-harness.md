@@ -71,7 +71,7 @@ code is worse). Since 2026-12-29 no raw id reaches an agent:
     `owner_type`, for `entity_owner`. No raw registry field.
   - `agent_tx.json`: alias scheme `hmac-sha256-v1`, key fingerprint, counts.
 - **Cases.** `case.json` gets `account_scheme: "hmac-sha256-v1"`; `open_case` refuses a view
-  whose alert accounts are raw (a pre-aliasing view). Old case folders keep their raw ids; the
+  whose alert accounts are raw (a pre-aliasing view). Old case directories keep their raw ids; the
   bundle exporter refuses them unless `--legacy-raw-accounts`.
 - **Raw ids reach nothing.** A raw key passed to a tool is just an unknown account
   (`found: false`).

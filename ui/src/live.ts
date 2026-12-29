@@ -94,7 +94,7 @@ function emptyBundle(runId: string): Bundle {
       verifier: { checked_by: null, n_pass: 0, n_fail: 0, n_unchecked: 0 } },
     // a live run has no verified audit summary yet; the finished case file carries it
     audit: { present: false, verified: false, n_events: 0, head_seq: null, head_hash: null,
-      expected_head: null, anchor_seq: null, n_after_anchor: 0, first_bad_seq: null, reason: "the audit chain is checked when the case file is ready",
+      expected_head: null, anchor_seq: null, n_after_anchor: 0, first_bad_seq: null, reason: "the audit log is checked when the case file is ready",
       n_allow: 0, n_deny: 0 },
     policies: {},
   };
