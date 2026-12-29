@@ -19,8 +19,13 @@ and returns ``{"access_token", "issued_token_type", "token_type": "Bearer", "exp
 the RFC 8414 metadata.
 
 The AS checks the Biscuit with ``core.identity.Authority.verify`` (root signature, signed hops,
-expiry, tool ``vendor_screen``), so a hop that does not grant ``vendor_screen`` cannot be
-exchanged. It never forwards the Biscuit: the vendor only ever sees the JWT.
+expiry, revocation, tool ``vendor_screen``), so a hop that does not grant ``vendor_screen``
+cannot be exchanged. It never forwards the Biscuit: the vendor only ever sees the JWT.
+
+Agent keys are ephemeral per run and live in the case's keyring, so the running AS uses a
+``CaseKeyringVerifier``: it reads the token's case id, then verifies against that case's
+``keyring.json`` and ``revoked.jsonl`` (the files the orchestrator writes). A missing keyring,
+an ended run key or a revoked token is ``invalid_grant``.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import parse_qs, unquote_plus
 
 from starlette.applications import Starlette
@@ -41,10 +47,54 @@ from starlette.routing import Route
 
 from aml_triage.a2a import tokens as T
 from aml_triage.a2a.keys import SigningKey
-from aml_triage.core.identity import Authority, AuthzError
+from aml_triage.core.identity import Authority, AuthzError, Principal, peek_case_id
 
 VENDOR_TOOL = "vendor_screen"
 MAX_FORM_BYTES = 64 * 1024
+REPO_ROOT = Path(__file__).resolve().parents[3]
+# The orchestrator's defaults (assistant/orchestrator.py: DEFAULT_CASES_ROOT, KEYRING_FILE,
+# REVOCATIONS_FILE); repeated here so the AS does not import the agent stack.
+DEFAULT_CASES_ROOT = REPO_ROOT / "outputs" / "cases"
+KEYRING_FILE = "keyring.json"
+REVOCATIONS_FILE = "revoked.jsonl"
+
+
+@dataclass
+class CaseKeyringVerifier:
+    """Verify-only: the root public key plus, per case, the agent keyring and revocation list
+    under ``<cases_root>/<case_id>/``. The case id is read from the token unverified, only to
+    pick the directory; ``verify(..., case_id=)`` then checks it against the signed root block.
+    No on-disk agent key is ever used, so a case without a keyring fails closed."""
+
+    root_public_key: str
+    cases_root: Path = DEFAULT_CASES_ROOT
+    require_signed_hops: bool = True
+    _cases: dict[str, Authority] = field(default_factory=dict, repr=False)
+
+    def authority_for(self, case_id: str) -> Authority:
+        if not T.CASE_ID_RE.match(case_id or ""):
+            raise AuthzError("bad_token", "token names no valid case id")
+        case_dir = Path(self.cases_root) / case_id
+        keyring = case_dir / KEYRING_FILE
+        if not keyring.is_file():
+            raise AuthzError("no_agent_keyring", f"case {case_id!r} has no agent keyring")
+        auth = self._cases.get(case_id)
+        if auth is None:
+            auth = Authority.from_public_key(
+                self.root_public_key,
+                None,
+                require_signed_hops=self.require_signed_hops,
+                agent_keyring=keyring,
+                revocations=case_dir / REVOCATIONS_FILE,
+            )
+            self._cases[case_id] = auth
+        return auth
+
+    def verify(self, token: str, *, tool: str, account: str | None, **kw) -> Principal:
+        case_id = peek_case_id(token) or ""
+        return self.authority_for(case_id).verify(
+            token, tool=tool, account=account, case_id=case_id, **kw
+        )
 
 
 @dataclass(frozen=True)
@@ -62,7 +112,9 @@ class ClientRegistration:
 
 @dataclass
 class TokenExchangeServer:
-    authority: Authority  # verify-only is enough (root + agent public keys)
+    # verify-only is enough: an Authority with the agent public keys (tests, demo) or a
+    # CaseKeyringVerifier (the running AS: per-case ephemeral run keys + revocations)
+    authority: Authority | CaseKeyringVerifier
     signing_key: SigningKey
     clients: Mapping[str, ClientRegistration]
     audiences: Mapping[str, frozenset[str]] = field(

@@ -302,7 +302,9 @@ def hydrate_from_parquet(path: Path, tx_ids: set[int]) -> dict[int, dict]:
 # audit
 
 
-def audit_summary(path: Path, expected_head: str | None) -> tuple[dict, list[dict]]:
+def audit_summary(
+    path: Path, expected_head: str | None, head_seq: int | None = None
+) -> tuple[dict, list[dict]]:
     if not path.exists():
         return (
             {
@@ -312,6 +314,8 @@ def audit_summary(path: Path, expected_head: str | None) -> tuple[dict, list[dic
                 "head_seq": None,
                 "head_hash": None,
                 "expected_head": expected_head,
+                "anchor_seq": head_seq,
+                "n_after_anchor": 0,
                 "first_bad_seq": None,
                 "reason": "no audit.jsonl in the case folder",
                 "n_allow": 0,
@@ -325,9 +329,11 @@ def audit_summary(path: Path, expected_head: str | None) -> tuple[dict, list[dic
         sys.path.insert(0, str(REPO / "src"))
         from aml_triage.core.audit import verify
 
-    res = verify(path, expected_head=expected_head)
+    res = verify(path, expected_head=expected_head, head_seq=head_seq)
     records = _load_jsonl(path)
     last = records[-1] if records else {}
+    last_seq = _int(last.get("seq"))
+    n_after = max(0, last_seq - head_seq) if res.ok and head_seq and last_seq else 0
     calls = [r for r in records if r.get("type") == "tool_call"]
     return (
         {
@@ -337,6 +343,9 @@ def audit_summary(path: Path, expected_head: str | None) -> tuple[dict, list[dic
             "head_seq": _int(last.get("seq")),
             "head_hash": last.get("hash"),
             "expected_head": expected_head,
+            "anchor_seq": head_seq,
+            # records appended after the anchored head (e.g. the final workflow step record)
+            "n_after_anchor": n_after,
             "first_bad_seq": res.first_bad_seq,
             "reason": res.reason,
             "n_allow": sum(r.get("decision") == "allow" for r in calls),
@@ -883,13 +892,15 @@ def build_bundle(
         head_file = case_dir / "audit.head"
         expected_head = (head_file.read_text().strip() or None) if head_file.exists() else None
         expected_head = expected_head or case.get("audit_head")
+    head_seq: int | None = None
     if expected_head is None:  # the orchestrator records the head it wrote in report.json
         head = (report.get("audit") or {}).get("head")
         if isinstance(head, list | tuple) and len(head) == 2 and isinstance(head[1], str):
             expected_head = head[1]
+            head_seq = _int(head[0])
         elif isinstance(head, str):
             expected_head = head
-    audit, audit_records = audit_summary(case_dir / "audit.jsonl", expected_head)
+    audit, audit_records = audit_summary(case_dir / "audit.jsonl", expected_head, head_seq)
 
     # trace
     spans = [s for f in _find_span_files(case_dir) for s in _load_jsonl(f)]

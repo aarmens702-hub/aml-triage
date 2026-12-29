@@ -171,6 +171,22 @@ def test_detects_truncation_with_expected_head(log_path):
     assert not res.ok and res.n == 3 and "truncated" in res.reason
 
 
+def test_anchored_head_allows_later_records_but_not_truncation(log_path):
+    head_seq, head = AuditLog(log_path).head()
+    AuditLog(log_path).append({"type": "graph_step", "node": "finalize"})  # after the anchor
+    assert not verify(log_path, expected_head=head).ok  # old rule: head must be the last record
+    assert verify(log_path, expected_head=head, head_seq=head_seq).ok  # anchor at its seq
+    write(log_path, lines(log_path)[: head_seq - 1])  # cut the anchored record off
+    res = verify(log_path, expected_head=head, head_seq=head_seq)
+    assert not res.ok and "truncated" in res.reason
+
+
+def test_anchored_head_detects_a_changed_anchor_record(log_path):
+    head_seq, _ = AuditLog(log_path).head()
+    res = verify(log_path, expected_head="0" * 64, head_seq=head_seq)
+    assert not res.ok and "anchored head" in res.reason
+
+
 def test_detects_torn_and_garbage_lines(log_path):
     data = log_path.read_bytes()
     log_path.write_bytes(data[:-10])

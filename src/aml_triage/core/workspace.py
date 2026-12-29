@@ -130,7 +130,18 @@ LAYOUT: tuple[PathRule, ...] = (
         TRUSTED,  # per file: untrusted when the payload carries free text (memos)
         "workspace server by handle (analyst, verifier)",
     ),
-    PathRule(r"handoff/" + _SEG + r"\.json", HANDOFF, ORCHESTRATOR, TRUSTED, "next node"),
+    PathRule(
+        r"handoff/(?!screening\.json$)" + _SEG + r"\.json",
+        HANDOFF,
+        ORCHESTRATOR,
+        TRUSTED,
+        "next node",
+    ),
+    # The outside vendor's screening result (docs/a2a.md): external content, read by no agent.
+    PathRule(r"handoff/screening\.json", HANDOFF, ORCHESTRATOR, UNTRUSTED, "report, human"),
+    # The signed case facts the low-priority gate reads (gateway --case-facts). Orchestrator
+    # only: an agent that could write them could unblock its own low-priority call.
+    PathRule(r"case_facts\.json", CASE, ORCHESTRATOR, TRUSTED, "gateway (--case-facts), human"),
     PathRule(
         r"scratch/(?P<agent>" + _AGENT + r")/(?:" + _SEG + r"/)?" + _SEG,
         SCRATCH,

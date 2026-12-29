@@ -219,3 +219,16 @@ def test_cli_args(case_dir):
         wss.parse_args(["--case-dir", str(case_dir)])
     with pytest.raises(ws.WorkspaceError):
         wss.Workspace(case_dir, "a/b")
+
+
+def test_ws_write_cannot_reach_case_facts_or_screening(case_dir):
+    paths = ("case_facts.json", "handoff/screening.json", f"scratch/{ANALYST}/../case_facts.json")
+    results = calls(
+        server(case_dir, ANALYST), *[("ws_write", {"path": p, "text": "{}"}) for p in paths[1:]]
+    )
+    for res in results:
+        assert err(res) in ("refused", "invalid_argument")
+    ok = calls(server(case_dir, ANALYST), ("ws_write", {"path": paths[0], "text": "{}"}))[0]
+    assert ok.structured_content["path"] == f"scratch/{ANALYST}/case_facts.json"
+    assert not (case_dir / "case_facts.json").exists()
+    assert not (case_dir / "handoff" / "screening.json").exists()

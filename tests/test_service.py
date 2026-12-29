@@ -635,3 +635,18 @@ def test_real_queue_is_opaque():
         }
     scores = [i["reranker_score"] for i in q.items]
     assert scores == sorted(scores, reverse=True)
+
+
+def test_queue_caps_the_calibrated_probability_like_the_triage_tool():
+    from aml_triage.agent.triage_server import P_CAP
+    from aml_triage.service import alert_queue as aq
+
+    assert aq.P_CAP == P_CAP
+    q = aq.AlertQueue.from_rows(
+        [
+            {"alert_tx": 1, "reranker_score": 0.99, "calibrated_probability": 1.0},
+            {"alert_tx": 2, "reranker_score": 0.5, "calibrated_probability": 0.4},
+            {"alert_tx": 3, "reranker_score": 0.1},
+        ]
+    )
+    assert [i["calibrated_probability"] for i in q.items] == [P_CAP, 0.4, None]

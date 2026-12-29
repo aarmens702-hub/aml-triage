@@ -174,6 +174,10 @@ export interface Audit {
   head_seq: number | null;
   head_hash: string | null;
   expected_head: string | null;
+  /** seq of the anchored head when the head was anchored mid-chain (null: head = last record) */
+  anchor_seq: number | null;
+  /** records appended after the anchored head (e.g. the final workflow step record) */
+  n_after_anchor: number;
   first_bad_seq: number | null;
   reason: string | null;
   n_allow: number;
@@ -306,6 +310,8 @@ export function parseBundle(raw: unknown): { bundle: Bundle; warnings: string[] 
       head_seq: (audit.head_seq as number | null) ?? null,
       head_hash: (audit.head_hash as string | null) ?? null,
       expected_head: (audit.expected_head as string | null) ?? null,
+      anchor_seq: (audit.anchor_seq as number | null) ?? null,
+      n_after_anchor: Number(audit.n_after_anchor ?? 0),
       first_bad_seq: (audit.first_bad_seq as number | null) ?? null,
       reason: (audit.reason as string | null) ?? null,
       n_allow: Number(audit.n_allow ?? 0),

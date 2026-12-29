@@ -31,6 +31,15 @@ CALIBRATED_COLS = (
     "calibrated_score",
     "probability",
 )
+# Same cap as the agents see (agent/triage_server.P_CAP): the isotonic top plateau is ~0.97, so
+# never show 1.0 (a calibrated model output, not certainty).
+P_CAP = 0.97
+
+
+def _cap_p(v: float | None) -> float | None:
+    return None if v is None else round(min(max(v, 0.0), P_CAP), 3)
+
+
 REASON_COLS = ("reasons", "top_reasons", "shap_reasons", "reason_codes")
 TX_COLS = (
     "tx_id",
@@ -120,7 +129,7 @@ class AlertQueue:
             item = {k: v for k, v in r.items() if k.lower() not in FORBIDDEN_KEYS}
             item["rank"] = i
             item["of"] = len(rows)
-            item.setdefault("calibrated_probability", None)
+            item["calibrated_probability"] = _cap_p(_num(item.get("calibrated_probability")))
             item["reasons"] = norm_reasons(item.get("reasons"))
             items.append(item)
         return cls(
@@ -193,7 +202,7 @@ class AlertQueue:
                     "detector_score": _num(r.get("detector_score")),
                     "reranker_score": _num(r.get("reranker_score")),
                     "percentile": _num(r.get("reranker_percentile")),
-                    "calibrated_probability": _num(r.get(cal)) if cal else None,
+                    "calibrated_probability": _cap_p(_num(r.get(cal))) if cal else None,
                     "reasons": norm_reasons(r.get(rea)) if rea else [],
                 }
             )

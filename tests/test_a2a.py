@@ -692,3 +692,109 @@ def test_result_taints_the_gateway_session(world):
         structured_content=res,
     )
     assert taint_sources("vendor_screen", spec, result)
+
+
+# --------------------------------------------------------------------------- per-case run keys
+
+
+@pytest.fixture
+def case_world(tmp_path):
+    """The running AS's verifier: ephemeral run keys in ``<cases_root>/<case_id>/keyring.json``
+    and the case's ``revoked.jsonl``, as the orchestrator writes them."""
+    from aml_triage.a2a.auth_server import KEYRING_FILE, CaseKeyringVerifier
+    from aml_triage.core.identity import AgentKeyring
+
+    authority = Authority.ephemeral(require_signed_hops=True)
+    cases_root = tmp_path / "cases"
+    case_dir = cases_root / CASE_ID
+    case_dir.mkdir(parents=True)
+    run = authority.run_keys("run-0123456789abcdef", keyring=AgentKeyring(case_dir / KEYRING_FILE))
+    lead = run.agent_key("case_lead")
+    root = authority.mint_case_token(
+        CASE_ID, "case_lead", tools={"triage_score", "vendor_screen"}, role="case_lead"
+    )
+    hop = authority.attenuate(
+        root, "case_lead:vendor-screen", tools={"vendor_screen"}, read_only=True,
+        ttl=timedelta(minutes=5), signer=lead, role="case_lead",
+    )  # fmt: skip
+    keys = DemoKeys.ephemeral()
+    as_server = TokenExchangeServer(
+        authority=CaseKeyringVerifier(authority.public_key, cases_root=cases_root),
+        signing_key=keys.as_key,
+        clients={CLIENT: ClientRegistration.with_secret(CLIENT, keys.client_secret)},
+    )
+
+    class W:
+        pass
+
+    w = W()
+    w.__dict__.update(
+        authority=authority, run=run, lead=lead, root=root, hop=hop, as_server=as_server,
+        case_dir=case_dir, cases_root=cases_root,
+    )  # fmt: skip
+    return w
+
+
+def test_case_keyring_exchange_with_run_key_hop(case_world):
+    w = case_world
+    status, body = w.as_server.exchange(client_reg(w), form(w))
+    assert status == 200, body
+    claims = jwt.decode(body["access_token"], options={"verify_signature": False})
+    assert claims["case_id"] == CASE_ID and claims["role"] == "case_lead"
+
+
+def test_case_keyring_refuses_ended_run_key(case_world):
+    w = case_world
+    w.run.close()  # the orchestrator's end_run: keyring entries ended
+    status, body = w.as_server.exchange(client_reg(w), form(w))
+    assert (status, body["error"]) == (400, "invalid_grant")
+    assert "bad_hop_signature" in body["error_description"]
+
+
+def test_case_keyring_refuses_revoked_token_and_case(case_world):
+    from aml_triage.core.identity import RevocationList
+
+    w = case_world
+    rl = RevocationList(w.case_dir / "revoked.jsonl")
+    rl.revoke_token(CASE_ID, w.authority.inspect(w.root).token_id, reason="run ended")
+    status, body = w.as_server.exchange(client_reg(w), form(w))
+    assert body["error"] == "invalid_grant" and "revoked" in body["error_description"]
+    (w.case_dir / "revoked.jsonl").unlink()
+    assert w.as_server.exchange(client_reg(w), form(w))[0] == 200
+    rl.revoke_case(CASE_ID, reason="taint stop")
+    status, body = w.as_server.exchange(client_reg(w), form(w))
+    assert body["error"] == "invalid_grant" and "revoked" in body["error_description"]
+
+
+def test_case_keyring_missing_fails_closed(case_world):
+    w = case_world
+    (w.case_dir / "keyring.json").unlink()
+    status, body = w.as_server.exchange(client_reg(w), form(w))
+    assert body["error"] == "invalid_grant" and "no_agent_keyring" in body["error_description"]
+    # a case dir that does not exist at all, and a case id that is not a safe directory name
+    other = w.authority.mint_case_token("case-other", "case_lead", tools={"vendor_screen"})
+    status, body = w.as_server.exchange(client_reg(w), form(w, subject_token=other))
+    assert body["error"] == "invalid_grant" and "no_agent_keyring" in body["error_description"]
+    evil = w.authority.mint_case_token("../" + CASE_ID, "case_lead", tools={"vendor_screen"})
+    status, body = w.as_server.exchange(client_reg(w), form(w, subject_token=evil))
+    assert body["error"] == "invalid_grant" and "bad_token" in body["error_description"]
+
+
+def test_case_keyring_ignores_long_lived_agent_keys(case_world):
+    """A hop signed by an agent key that is not the case's current run key is refused, even if
+    that agent's key would be on disk: the keyring names case_lead, so only its entry counts."""
+    w = case_world
+    stale = Authority.ephemeral().agent_key("case_lead")  # stands in for data/keys/agents/
+    hop = w.authority.attenuate(
+        w.root, "case_lead:vendor-screen", tools={"vendor_screen"}, signer=stale, role="case_lead"
+    )
+    status, body = w.as_server.exchange(client_reg(w), form(w, subject_token=hop))
+    assert body["error"] == "invalid_grant" and "bad_hop_signature" in body["error_description"]
+
+
+def test_case_keyring_files_match_the_orchestrator():
+    from aml_triage.a2a import auth_server as AS
+    from aml_triage.assistant import orchestrator as O
+
+    assert AS.DEFAULT_CASES_ROOT == O.DEFAULT_CASES_ROOT
+    assert (AS.KEYRING_FILE, AS.REVOCATIONS_FILE) == (O.KEYRING_FILE, O.REVOCATIONS_FILE)

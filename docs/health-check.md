@@ -8,12 +8,12 @@ labels, K repeats reported as pass^k, and an LLM judge only for narrative qualit
 | File | What it is |
 | - | - |
 | `src/aml_triage/evals/quality/sample.py` | Sample builder: `sample.json` (alert ids only) and `grading.json` (labels, offline) |
-| `src/aml_triage/evals/quality/runner.py` | Serial, resumable runner through `GraphEngine`; `RoleModelQuery` (model per role) |
+| `src/aml_triage/evals/quality/runner.py` | Serial, resumable runner through `GraphEngine`; model per role via `OrchestratorConfig.model_per_role` |
 | `src/aml_triage/evals/quality/metrics.py` | Per-run grades, pass^k, per-typology breakdown, cost per agent, paired differences |
 | `src/aml_triage/evals/quality/report.py` | Grading, `report.json` + `report.md`, comparison of two runs, judge hook |
 | `scripts/health_check.py` | CLI: `sample`, `run`, `grade`, `compare` |
 | `tests/test_health_check.py` | 13 tests: sample builder, metric math, report, comparison, judge hook |
-| `tests/test_health_check_runner.py` | 11 tests with the fake SDK through the real graph engine |
+| `tests/test_health_check_runner.py` | 10 tests with the fake SDK through the real graph engine |
 
 No new dependencies.
 
@@ -118,11 +118,11 @@ Same subscription rules as `agent/runner.py` and `assistant/sdk_runner.py`:
 | Independence | `memory_per_case=True`: no memory note or episode from one run (or an earlier repeat of the same alert) reaches another |
 | Review | `review="none"`: the graph never interrupts |
 
-**Model per role.** `RoleModelQuery` wraps the SDK `query` function. It reads the role from the
-agent's gateway (`--agent-id <role>:<n>` in `options.mcp_servers["aml"]`) and replaces
-`options.model` for roles in the override. The rest of the run is the orchestrator's. The
-manifest and each record carry `models_by_role`; per-agent `model` in the report is the model
-the CLI's init message reported.
+**Model per role.** `--model-per-role` goes to `OrchestratorConfig.model_per_role`, which the
+orchestrator reads where each agent run's model is chosen (`Orchestrator.model_for`), the same
+setting `scripts/investigate.py --model-per-role` uses. Unknown roles are refused. The rest of
+the run is the orchestrator's. The manifest and each record carry `models_by_role`; per-agent
+`model` in the report is the model the CLI's init message reported.
 
 **Prompt hashes.** The manifest records, per role, the sha256 of the system prompt plus the
 output schema, and the comparison lists the roles whose hash changed, so a prompt change is
@@ -191,7 +191,7 @@ is there for when one is calibrated.
 
 ## Tests
 
-`nice -n 10 uv run pytest tests/test_health_check.py tests/test_health_check_runner.py` (24 tests,
+`nice -n 10 uv run pytest tests/test_health_check.py tests/test_health_check_runner.py` (23 tests,
 about 6 s). The runner tests use `test_assistant_fakes.FakeSDK` through the runner's own
 `build_engine` (the real `GraphEngine`, gateway, tokens, Cedar, audit and memory server; only the
 model is scripted):
@@ -212,11 +212,8 @@ No real model runs were made.
 
 - **Nothing to wire in the workflow or service.** The runner uses `GraphEngine.start` and the
   public `Orchestrator` constructor only. No catalog entries or Cedar permits: no new tool.
-- **Model per role, longer term.** `RoleModelQuery` sits outside `assistant/`. A cleaner home is an
-  `OrchestratorConfig.model_per_role: dict[str, str]` read where `AgentRunSpec(model=...)` is built
-  (`orchestrator.py`, `_CaseRun._run`), plus per-role models in `report.json` (it now shows only
-  `cfg.model` at the top level). That is Q's file; once it exists, `build_engine` can pass the dict
-  through and drop the wrapper.
+- **Model per role.** Done: `build_engine` passes the dict through as
+  `OrchestratorConfig.model_per_role`; the old `RoleModelQuery` SDK wrapper is gone.
 - **A crashed run is redone from a fresh case.** Resuming its checkpoint instead
   (`GraphEngine.resume`) would save about 3 minutes per crash; not done, to keep one case per
   record.

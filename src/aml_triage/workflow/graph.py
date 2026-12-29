@@ -65,6 +65,7 @@ from aml_triage.assistant import handoffs as H
 from aml_triage.assistant.orchestrator import (
     DUTY_CHECK_AGENT,
     LOW_PRIORITY_AGENT,
+    TRIAGE_READ_AGENT,
     VENDOR_AGENT,
     CaseResult,
     Hop,
@@ -116,6 +117,7 @@ class CaseState(TypedDict, total=False):
     visits: dict[str, int]  # completed visits per node
     case_ref: dict[str, str]
     triage_source: str
+    triage_ref: dict[str, str]  # claims-first: the orchestrator's own triage read
     writer_n: int  # report_writer delegations seen in this epoch
     revisions: int
     task_ref: dict[str, str]
@@ -213,6 +215,8 @@ def snapshot(cr: _CaseRun, lead: AgentRunResult) -> dict[str, Any]:
         "obligations": cr.obligations,
         "direct_calls": dict(cr.direct_calls),
         "taint": cr.taint,
+        "triage_seen": cr.triage_seen,
+        "triage_read": cr._triage_read,
     }
 
 
@@ -228,7 +232,29 @@ def restore(cr: _CaseRun, snap: Mapping[str, Any]) -> AgentRunResult:
     cr.obligations = snap.get("obligations")
     cr.direct_calls = Counter(snap.get("direct_calls") or {})
     cr.taint = [dict(t) for t in snap.get("taint") or []]
+    if cr.triage_seen is None:  # a resumed process: the triage result is not read again
+        cr.triage_seen = snap.get("triage_seen")
+    cr._triage_read = cr._triage_read or bool(snap.get("triage_read"))
     return _run_from(snap["lead"])
+
+
+def apply_triage(cr: _CaseRun, data: Mapping[str, Any], *, epoch: int) -> None:
+    """Put the triage node's own read (claims-first) on a (re)started lead span: the result (so
+    ``read_triage`` never reads twice, also in a resumed process) and its hop. In epoch 1 the
+    span's audit window reaches back to just before the read, so the hop's delegation and its
+    gateway call are this run's; a later epoch keeps the hop in the list but not the call,
+    which is in an earlier epoch's window."""
+    if cr.triage_seen is None:
+        cr.triage_seen = data.get("result")
+    cr._triage_read = cr._triage_read or bool(data.get("read"))
+    start = data.get("audit_start")
+    if not isinstance(start, int):
+        start = None
+    if epoch == 1 and start is not None:
+        cr._audit_start = min(cr._audit_start, start)
+    in_window = start is not None and start >= cr._audit_start
+    calls = data.get("calls") if in_window else 0
+    _apply_hops(cr, list(data.get("hops") or []), TRIAGE_READ_AGENT, calls)
 
 
 def apply_obligations(cr: _CaseRun, data: Mapping[str, Any]) -> None:
@@ -600,8 +626,11 @@ class GraphEngine:
 
     # -- the lead session ------------------------------------------------------------------------
 
-    async def start_lead(self, cr: _CaseRun, epoch: int) -> _Live:
-        """Start (or restart) the lead span: fresh lists, audit window, token dir, root token."""
+    async def start_lead(
+        self, cr: _CaseRun, epoch: int, triage: Mapping[str, Any] | None = None
+    ) -> _Live:
+        """Start (or restart) the lead span: fresh lists, audit window, token dir, root token.
+        ``triage`` is the triage node's stored read (claims-first), kept on the span."""
         await self._drop_live(cr.case.case_id)
         cr.runs, cr.hops, cr.delegations, cr.checks, cr.verifications = [], [], [], [], []
         cr.outputs, cr.final_draft, cr._abort, cr._linked_seqs = {}, None, None, set()
@@ -611,6 +640,8 @@ class GraphEngine:
         cr._lead_ctx = None
         cr.epoch = epoch
         cr._audit_start = cr._audit_head_seq()
+        if triage is not None:
+            apply_triage(cr, triage, epoch=epoch)
         cr._tok_dir = Path(tempfile.mkdtemp(prefix="aml-tokens-"))
         os.chmod(cr._tok_dir, 0o700)
         cr._mint_root()
@@ -696,8 +727,22 @@ def build_graph(engine: GraphEngine) -> Any:
         visits = engine.step("triage", state, runtime)
         cr = engine.cr(state)
         if cr.cfg.claims_first:
+            # the window attach() opened (before this read, also on a retry of this node)
+            audit_start = cr._audit_start
             await cr.read_triage()
-            return {"visits": visits, "triage_source": "orchestrator_read"}
+            ref = engine.handoff(
+                state,
+                "triage_read",
+                "triage_read",
+                {
+                    "result": cr.triage_seen,
+                    "read": cr._triage_read,
+                    "audit_start": audit_start,
+                    "hops": _direct_hops(cr, TRIAGE_READ_AGENT, 0),
+                    "calls": cr.direct_calls.get(TRIAGE_READ_AGENT, 0),
+                },
+            )
+            return {"visits": visits, "triage_source": "orchestrator_read", "triage_ref": ref}
         return {"visits": visits, "triage_source": "case_lead_tool_call"}
 
     async def investigate(state: CaseState, runtime: Any) -> dict:
@@ -708,7 +753,9 @@ def build_graph(engine: GraphEngine) -> Any:
         if live is None or phase in ("start", "restart"):
             epoch += 1
             visits = engine.step("investigate", state, runtime, epoch=epoch, action="start_lead")
-            live = await engine.start_lead(cr, epoch)
+            tri = state.get("triage_ref")
+            tri_data = engine.read(state, tri, "triage_read") if tri else None
+            live = await engine.start_lead(cr, epoch, tri_data)
             writer_n = 0
         else:
             visits = engine.step("investigate", state, runtime, action="return_writer_result")

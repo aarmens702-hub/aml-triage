@@ -1140,6 +1140,77 @@ def test_the_workflow_graph_runs_claims_mode_with_its_draft_schema_flag(tmp_path
     assert H.ClaimsDraft.model_validate(claims_draft())
 
 
+def _claims_engine(tmp_path, authority, keys, scripts=None, **kw):
+    from aml_triage.workflow import GraphEngine
+
+    sdk = FakeSDK(authority, scripts or claims_scripts())
+    case = FakeCase()
+    cfg = OrchestratorConfig(
+        cases_root=tmp_path / "cases",
+        key_dir=keys,
+        tracing_global=False,
+        memory_dir=tmp_path / "memory",
+        claims_first=True,
+    )
+    orch = Orchestrator(
+        cfg,
+        open_case=lambda a: case,
+        query_fn=sdk,
+        authority=authority,
+        lookup_factory=lambda c: lookup,
+        entity_facts=lambda c, m: EntityFacts(None, None),
+    )
+    return GraphEngine(orch, load_case=lambda cid: case, **kw), sdk
+
+
+TRIAGE_READER = "case_lead:triage-read"
+
+
+def _triage_reads(sdk) -> int:
+    return sum(1 for a in sdk.direct if a.agent_id == TRIAGE_READER)
+
+
+def test_graph_claims_report_lists_the_triage_node_hop(tmp_path, authority, keys):
+    eng, sdk = _claims_engine(tmp_path, authority, keys)
+    r = anyio.run(eng.start, 4242).result.report
+    (hop,) = [h for h in r["hops"] if h["agent_id"] == TRIAGE_READER]
+    assert hop["tools"] == ["triage_score"] and hop["read_only"] is True
+    assert len({h["seq"] for h in r["hops"]}) == len(r["hops"])  # numbered once, in order
+    assert r["audit"]["every_call_audited"], r["audit"]
+    assert r["audit"]["by_agent"][TRIAGE_READER] == {"audited": 1, "calls": 1}
+    assert r["audit"]["n_delegation_events"] == len(r["hops"])
+    assert _triage_reads(sdk) == 1
+
+
+@pytest.mark.parametrize("at", ["investigate", "failsafe"])
+def test_graph_claims_resume_does_not_read_triage_again(tmp_path, authority, keys, at):
+    from aml_triage.workflow.graph import SimulatedCrash
+
+    fired: list[str] = []
+
+    def fault(point: str) -> None:
+        if point == at and not fired:
+            fired.append(point)
+            raise SimulatedCrash(point)
+
+    eng, sdk = _claims_engine(tmp_path, authority, keys, fault=fault)
+    with pytest.raises(SimulatedCrash):
+        anyio.run(eng.start, 4242)
+    assert _triage_reads(sdk) == 1
+    # a new process: the triage result comes back from the checkpointed handoff / lead snapshot
+    eng2, sdk2 = _claims_engine(tmp_path, authority, keys)
+    out = anyio.run(eng2.resume, "case-test-1")
+    assert out.status == "finished"
+    assert _triage_reads(sdk2) == 0
+    r = out.result.report
+    validate_report(r)
+    assert len([h for h in r["hops"] if h["agent_id"] == TRIAGE_READER]) == 1
+    assert r["audit"]["every_call_audited"], r["audit"]
+    if at == "investigate":  # the lead span re-ran here: its writer still saw the triage read
+        (w,) = sdk2.by_role("report_writer")
+        assert '"read": true' in w.prompt
+
+
 # ---- 19. the case bundle carries the typed claims (docs/claims.md, Integration 5) ---------------
 
 

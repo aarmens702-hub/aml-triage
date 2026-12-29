@@ -134,6 +134,8 @@ SAMPLES = {
     "ledger/transaction_analyst.jsonl": (ws.LEDGER, ws.TX_SERVER),
     "evidence/results/list_transactions-ab12.json": (ws.RESULTS, ws.GATEWAY),
     "handoff/e1_investigate.json": (ws.HANDOFF, ws.ORCHESTRATOR),
+    "handoff/screening.json": (ws.HANDOFF, ws.ORCHESTRATOR),
+    "case_facts.json": (ws.CASE, ws.ORCHESTRATOR),
     "scratch/transaction_analyst/notes.md": (ws.SCRATCH, "agent:transaction_analyst"),
     "scratch/verifier/sub/notes.txt": (ws.SCRATCH, "agent:verifier"),
     "draft.json": (ws.DRAFTS, ws.EVIDENCE_SERVER),
@@ -187,6 +189,30 @@ def test_agent_cannot_write_other_areas(case_dir):
     ws.write_text(case_dir, "handoff/x.json", "{}", ws.ORCHESTRATOR)
     with pytest.raises(ws.WorkspaceError):
         ws.write_text(case_dir, f"scratch/{AGENT}/n.md", "x", ws.ORCHESTRATOR)
+
+
+def test_case_facts_and_screening_are_orchestrator_only(case_dir):
+    """case_facts.json (the low-priority gate's input) and handoff/screening.json (the outside
+    vendor's result, untrusted) are written by the orchestrator alone: ws_write cannot reach
+    them, by shorthand, explicit path or traversal."""
+    assert ws.classify("handoff/screening.json").label == ws.UNTRUSTED
+    assert ws.classify("handoff/e1_investigate.json").label == ws.TRUSTED
+    me = ws.agent_writer(AGENT)
+    for rel in ("case_facts.json", "handoff/screening.json"):
+        with pytest.raises(ws.WorkspaceError) as e:
+            ws.write_text(case_dir, rel, "{}", me)
+        assert e.value.code == "refused"
+        for path in (rel, f"scratch/{AGENT}/../../{rel}", f"/{rel}"):
+            if "/" not in path:
+                continue  # the bare name is the scratch shorthand, checked below
+            with pytest.raises(ws.WorkspaceError):
+                ws.scratch_write(case_dir, AGENT, path, "{}")
+        assert not (case_dir / rel).exists()
+    # a bare "case_facts.json" is the agent's own scratch file, never the case's
+    out = ws.scratch_write(case_dir, AGENT, "case_facts.json", "{}")
+    assert out["path"] == f"scratch/{AGENT}/case_facts.json"
+    assert not (case_dir / "case_facts.json").exists()
+    ws.write_text(case_dir, "case_facts.json", "{}", ws.ORCHESTRATOR)
 
 
 def test_scratch_rel_shorthand_and_refusals():

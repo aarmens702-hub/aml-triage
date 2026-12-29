@@ -18,7 +18,7 @@ everything runs on `127.0.0.1`. It is not in any metric.
 | `src/aml_triage/a2a/auth_server.py` | Mailo's mini authorization server: RFC 8693 token exchange, Biscuit hop to JWT |
 | `src/aml_triage/a2a/vendor.py` | The vendor: a2a-sdk server, signed Agent Card, skill `screen_parties`, bearer-token middleware, synthetic list |
 | `src/aml_triage/a2a/client.py` | `screen(case_dir, aliases, ...)` / `screen_async`: minimise, verify card, exchange, call, label, audit |
-| `scripts/run_vendor.py` | `demo` (start both servers on free ports, screen a synthetic case, show two refusals) and `serve` |
+| `scripts/run_vendor.py` | `demo` (start both servers on free ports, screen a synthetic case, show three refusals) and `serve` (per-case run keys + revocations) |
 | `tests/test_a2a.py` | 38 tests (in process, over httpx ASGI transports) |
 
 **Dependencies added** (`uv add`): `a2a-sdk[http-server,signing]>=1.4.1` (1.4.1 is the newest
@@ -90,8 +90,15 @@ What the AS checks, in order:
 4. Audience is registered and `resource` is not used (`invalid_target`).
 5. The scope is a subset of `{screen}` (`invalid_scope`).
 6. The Biscuit, checked with `core.identity.Authority.verify(tool="vendor_screen")`: root
-   signature, signed hops, expiry, and the tool (`invalid_grant`, with the identity reason code
-   in the description).
+   signature, signed hops, expiry, revocation and the tool (`invalid_grant`, with the identity
+   reason code in the description). Agent keys are ephemeral per run, so the running AS uses
+   `CaseKeyringVerifier`: it reads the token's case id (unverified, only to pick the directory;
+   `verify(case_id=)` then checks it against the signed root block) and verifies the hops
+   against `<cases_root>/<case_id>/keyring.json` and the revocations in `revoked.jsonl`, the
+   files the orchestrator writes. It never falls back to long-lived agent keys on disk. A
+   missing keyring (`no_agent_keyring`), a case id that is not a safe directory name
+   (`bad_token`), an ended run key (`bad_hop_signature`) or a revoked token or case
+   (`revoked`) is `invalid_grant`.
 7. **may_act policy.** The client may act only for the roles it is registered for (`case_lead`)
    (`invalid_grant`).
 
@@ -236,7 +243,7 @@ Two events are appended to `<case_dir>/audit.jsonl`, the case's hash-chained log
 ```bash
 cd aml-triage
 nice -n 10 uv run python scripts/run_vendor.py demo      # ~2 s; prints the labelled result,
-                                                          # what the vendor received, two
+                                                          # what the vendor received, three
                                                           # refusals and the audit lines
 nice -n 10 uv run python scripts/run_vendor.py serve --plant-case outputs/cases/<id>
                                                           # AS :8781, vendor :8782
@@ -245,9 +252,13 @@ nice -n 10 uv run pytest tests/test_a2a.py
 
 - **`demo`** binds only `127.0.0.1`. It mints its Biscuit with an in-memory root key, so
   `data/keys/root.key` is untouched, and it writes the synthetic case to a temporary directory.
-- **`serve`** verifies Biscuits against `data/keys/` (the same keys as the gateway). It keeps
-  the synthetic list in `outputs/a2a/vendor_watchlist.json`, and `--plant-case` lists that
-  case's first account.
+  The case lead signs with a run key registered in that case's `keyring.json`; the third
+  refusal ends the run and shows the same hop is then refused (`invalid_grant`).
+- **`serve`** verifies the root signature against `data/keys/` (the same root as the gateway)
+  and, per exchange, the hops against the case's run keys and revocation list under
+  `--cases-root` (default `outputs/cases`, the orchestrator's default; pass the same root the
+  orchestrator uses). It keeps the synthetic list in `outputs/a2a/vendor_watchlist.json`, and
+  `--plant-case` lists that case's first account.
 
 From Python:
 
@@ -260,7 +271,7 @@ cfg = VendorConfig.from_keys(DemoKeys.load(), as_url="http://127.0.0.1:8781",
 result = screen(case_dir, ["10293847:acct0123456789ab"], subject_token=hop, config=cfg)
 ```
 
-## Tests (`tests/test_a2a.py`, 38)
+## Tests (`tests/test_a2a.py`, 44)
 
 - **Happy path, end to end.**
   - Result: a planted alias hits and a clean one does not, and the result is labelled
@@ -282,6 +293,11 @@ result = screen(case_dir, ["10293847:acct0123456789ab"], subject_token=hop, conf
   - a wrong or missing client secret (401 with `WWW-Authenticate: Basic`);
   - a client-side refusal surfaced as `TokenExchangeError`, with no vendor call and the error
     audited.
+- **Per-case run keys (`CaseKeyringVerifier`).** A hop signed by the case lead's run key
+  exchanges; after the run ends (keyring entry ended), after its root token or the whole case
+  is revoked, with the keyring missing, for a case with no directory, or for an unsafe case id
+  the exchange is `invalid_grant`. A hop signed by a key other than the case's current run key
+  is refused. The AS's default cases root and file names match the orchestrator's.
 - **Vendor rejections.** Each is a separate test:
   - audience;
   - expiry (also `nbf` and over-long lifetime);
@@ -420,9 +436,6 @@ credential into a JWT the other domain accepts. That is the job of `auth_server.
 
 - `screen()` uses the shared audit digest key (`load_or_create_digest_key()`). When P's
   per-case digest keys land (`core/audit.py`), pass the case's key as `digest_key=`.
-- Revocation: the AS checks the Biscuit's expiry and signatures but no revocation list. When
-  P's `revoked.jsonl` exists, the AS should check `Principal.token_id` against it, because a
-  revoked hop must not be exchangeable.
 - The vendor's `jti` cache makes each token single-use, so a transport retry needs a new
   exchange. `screen()` exchanges once per call and does not retry.
 - The a2a-sdk logs a deprecation warning for its legacy tracing. Set

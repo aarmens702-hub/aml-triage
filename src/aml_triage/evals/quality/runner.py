@@ -20,14 +20,13 @@ Serial and resumable, with the same subscription rules as ``agent/runner.py`` an
 - **Memory.** ``memory_per_case`` is on, so no memory note or episode from one run (including an
   earlier repeat of the same alert) reaches another; repeats stay independent for pass^k.
 
-``model_per_role`` swaps the model of chosen roles (``RoleModelQuery`` wraps the SDK query
-function and rewrites ``options.model`` for agents of that role; the gateway's ``--agent-id``
-names the role). Everything else stays the orchestrator's.
+``model_per_role`` swaps the model of chosen roles: it is passed through as
+``OrchestratorConfig.model_per_role``, which the orchestrator reads where each agent run's model
+is chosen (``model_for``). Everything else stays the orchestrator's.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
 import sys
@@ -79,59 +78,16 @@ class HealthRunConfig:
 # ---- model per role --------------------------------------------------------------------------
 
 
-def role_of(options: Any) -> str | None:
-    """The role of an agent run, from its gateway's ``--agent-id <role>:<n>``."""
-    try:
-        args = list(options.mcp_servers[A.GATEWAY_SERVER]["args"])
-        return str(args[args.index("--agent-id") + 1]).split(":")[0]
-    except (AttributeError, KeyError, ValueError, IndexError, TypeError):
-        return None
-
-
-class RoleModelQuery:
-    """Wraps an SDK ``query`` function; agents of a role in ``models`` get that model."""
-
-    def __init__(self, inner: Callable[..., Any] | None, models: dict[str, str]):
-        unknown = sorted(set(models) - set(A.ROLES))
-        if unknown:
-            raise ValueError(f"unknown roles in model_per_role: {unknown}; know {sorted(A.ROLES)}")
-        if inner is None:
-            from claude_agent_sdk import query as inner  # type: ignore[assignment]
-        self.inner = inner
-        self.models = dict(models)
-        self.seen: list[tuple[str | None, str | None]] = []  # (role, model) per run, for tests
-        tc = getattr(inner, "tool_client", None)
-        if tc is not None:
-            self.tool_client = tc  # the orchestrator's own gateway calls (the duty check)
-
-    def __call__(self, *, prompt: str, options: Any):
-        role = role_of(options)
-        if role in self.models:
-            options = dataclasses.replace(options, model=self.models[role])
-        self.seen.append((role, getattr(options, "model", None)))
-        return self.inner(prompt=prompt, options=options)
-
-
 def models_by_role(cfg: HealthRunConfig) -> dict[str, str]:
     return {r: cfg.model_per_role.get(r, cfg.model) for r in A.ROLES}
 
 
 def parse_model_per_role(items: list[str] | None) -> dict[str, str]:
-    """``["verifier=sonnet", "report_writer=sonnet"]`` -> dict."""
-    out: dict[str, str] = {}
-    for it in items or []:
-        for part in it.split(","):
-            part = part.strip()
-            if not part:
-                continue
-            role, sep, model = part.partition("=")
-            if not sep or not role.strip() or not model.strip():
-                raise ValueError(f"--model-per-role wants role=model, got {part!r}")
-            out[role.strip()] = model.strip()
-    unknown = sorted(set(out) - set(A.ROLES))
-    if unknown:
-        raise ValueError(f"unknown roles {unknown}; know {sorted(A.ROLES)}")
-    return out
+    """``["verifier=sonnet", "report_writer=sonnet"]`` -> dict (the orchestrator's parser, the
+    same one ``scripts/investigate.py --model-per-role`` uses)."""
+    from aml_triage.assistant.orchestrator import parse_model_per_role as parse
+
+    return parse(items)
 
 
 def prompt_hashes() -> dict[str, str]:
@@ -165,10 +121,9 @@ def build_engine(
         max_turns=dict(cfg.max_turns),
         memory_per_case=True,
         benchmark={"health_check": cfg.label or Path(cfg.run_dir).name},
-        **(config_overrides or {}),
+        **{"model_per_role": dict(cfg.model_per_role), **(config_overrides or {})},
     )
-    query = RoleModelQuery(query_fn, cfg.model_per_role) if cfg.model_per_role else query_fn
-    return GraphEngine(Orchestrator(ocfg, query_fn=query, **orchestrator_kwargs), review="none")
+    return GraphEngine(Orchestrator(ocfg, query_fn=query_fn, **orchestrator_kwargs), review="none")
 
 
 default_engine_factory = build_engine

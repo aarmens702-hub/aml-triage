@@ -3,7 +3,10 @@ import type { Audit } from "../bundle";
 
 export function AuditPanel({ audit, live = false }: { audit: Audit; live?: boolean }) {
   const [copied, setCopied] = useState(false);
-  const headMatches = audit.expected_head != null && audit.expected_head === audit.head_hash;
+  // An anchored head mid-chain is checked by the exporter at its seq (verified = it matched).
+  const anchoredMidChain = audit.anchor_seq != null && audit.verified && audit.n_after_anchor > 0;
+  const headMatches =
+    audit.expected_head != null && (audit.expected_head === audit.head_hash || anchoredMidChain);
   const copy = async () => {
     if (!audit.head_hash) return;
     try {
@@ -74,7 +77,15 @@ export function AuditPanel({ audit, live = false }: { audit: Audit; live?: boole
           {audit.expected_head == null ? (
             <span className="muted">none given (truncation not checked)</span>
           ) : headMatches ? (
-            <span className="ok">✓ matches</span>
+            <span className="ok">
+              ✓ matches
+              {anchoredMidChain ? (
+                <span className="muted">
+                  {" "}(anchored at #{audit.anchor_seq}; {audit.n_after_anchor} later workflow record
+                  {audit.n_after_anchor === 1 ? "" : "s"} not covered by the anchor)
+                </span>
+              ) : null}
+            </span>
           ) : (
             <span className="bad">✗ differs</span>
           )}

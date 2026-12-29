@@ -313,16 +313,6 @@ def test_resume_with_other_settings_is_refused(tmp_path):
     assert "different settings" in st["stopped"] and "model" in st["stopped"]
 
 
-def test_role_of_reads_the_gateway_agent_id():
-    class Opts:
-        mcp_servers = {
-            "aml": {"args": ["-m", "aml_triage.core.gateway", "--agent-id", "verifier:3", "--x"]}
-        }
-
-    assert R.role_of(Opts()) == "verifier"
-    assert R.role_of(object()) is None
-
-
 def test_script_parses():
     import importlib.util
 

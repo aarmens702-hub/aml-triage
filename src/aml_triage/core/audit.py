@@ -401,13 +401,18 @@ class AuditLog:
         return seq, h
 
 
-def verify(path: Path | str, *, expected_head: str | None = None) -> VerifyResult:
+def verify(
+    path: Path | str, *, expected_head: str | None = None, head_seq: int | None = None
+) -> VerifyResult:
     """Check every record's hash, sequence number and link to the previous record.
 
     Detects edited, deleted, reordered and inserted lines (and a torn last line). With
-    `expected_head`, also detects lines cut off the end."""
+    `expected_head`, also detects lines cut off the end. With `head_seq` as well, the expected
+    head is an anchor: record `head_seq` must carry it, and records appended after the anchor
+    are allowed (they are verified as chain links but not covered by the anchor)."""
     prev = GENESIS_HASH
     n = 0
+    anchor_hash: str | None = None
     with open(path, "rb") as f:
         for lineno, raw in enumerate(f, start=1):
             if not raw.endswith(b"\n"):
@@ -428,6 +433,14 @@ def verify(path: Path | str, *, expected_head: str | None = None) -> VerifyResul
                 return VerifyResult(False, n, lineno, "prev_hash does not link to previous record")
             prev = rec["hash"]
             n += 1
+            if head_seq is not None and rec["seq"] == head_seq:
+                anchor_hash = rec["hash"]
+    if expected_head is not None and head_seq is not None:
+        if anchor_hash != expected_head:
+            return VerifyResult(
+                False, n, min(head_seq, n + 1), "anchored head missing or changed (truncated?)"
+            )
+        return VerifyResult(True, n, None, None)
     if expected_head is not None and prev != expected_head:
         return VerifyResult(False, n, n + 1, "head hash differs from expected (truncated?)")
     return VerifyResult(True, n, None, None)

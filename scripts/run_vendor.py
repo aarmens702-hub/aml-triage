@@ -1,17 +1,21 @@
 """Run the A2A outside-vendor demo on localhost (docs/a2a.md).
 
     # one command: start Mailo's AS and the vendor on free 127.0.0.1 ports, screen a synthetic
-    # case, show two refusals, stop
+    # case, show three refusals, stop
     nice -n 10 uv run python scripts/run_vendor.py demo
 
     # or keep both servers running (AS on :8781, vendor on :8782) for a real orchestrator
     nice -n 10 uv run python scripts/run_vendor.py serve [--plant-case outputs/cases/<id>]
+        [--cases-root outputs/cases]
 
 Keys come from ``data/keys/a2a/`` (created 0600 on first use). ``demo`` mints its Biscuit with an
-in-memory root key, so it never touches ``data/keys/root.key``; ``serve`` verifies Biscuits
-against ``data/keys/root.pub`` and the registered agent keys, like the gateway. The vendor's list
-is synthetic (``outputs/a2a/vendor_watchlist.json``); ``--plant-case`` adds that case's first
-account to it so the demo has a known hit.
+in-memory root key, so it never touches ``data/keys/root.key``; its case lead signs with a run
+key registered in the synthetic case's keyring. ``serve`` verifies Biscuits against
+``data/keys/root.pub`` and, per case, the run keys in ``<cases-root>/<case_id>/keyring.json``
+and the revocations in ``revoked.jsonl`` (the files the orchestrator writes; the default
+cases root is the orchestrator's). The vendor's list is synthetic
+(``outputs/a2a/vendor_watchlist.json``); ``--plant-case`` adds that case's first account to it
+so the demo has a known hit.
 """
 
 from __future__ import annotations
@@ -31,7 +35,13 @@ import httpx
 import uvicorn
 
 from aml_triage.a2a import tokens as T
-from aml_triage.a2a.auth_server import ClientRegistration, TokenExchangeServer
+from aml_triage.a2a.auth_server import (
+    DEFAULT_CASES_ROOT,
+    KEYRING_FILE,
+    CaseKeyringVerifier,
+    ClientRegistration,
+    TokenExchangeServer,
+)
 from aml_triage.a2a.client import (
     DEFAULT_CLIENT_ID,
     VendorConfig,
@@ -41,7 +51,7 @@ from aml_triage.a2a.client import (
 )
 from aml_triage.a2a.keys import DEFAULT_KEY_DIR, DemoKeys
 from aml_triage.a2a.vendor import RPC_PATH, build_vendor_app, generate_watchlist, load_watchlist
-from aml_triage.core.identity import Authority
+from aml_triage.core.identity import AgentKeyring, Authority
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_WATCHLIST = REPO / "outputs" / "a2a" / "vendor_watchlist.json"
@@ -65,7 +75,7 @@ def start(app, port: int) -> uvicorn.Server:
     return server
 
 
-def build(keys: DemoKeys, authority: Authority, watchlist: dict, as_port: int, v_port: int):
+def build(keys: DemoKeys, authority, watchlist: dict, as_port: int, v_port: int):
     as_url, vendor_url = f"http://{HOST}:{as_port}", f"http://{HOST}:{v_port}"
     as_server = TokenExchangeServer(
         authority=authority,
@@ -107,10 +117,11 @@ def synthetic_case(root: Path) -> tuple[Path, list[str]]:
 def demo(args) -> int:
     keys = DemoKeys.load(args.key_dir)
     authority = Authority.ephemeral(require_signed_hops=True)
-    lead = authority.agent_key("case_lead")
     tmp = Path(tempfile.mkdtemp(prefix="aml-a2a-demo-"))
     case_dir, aliases = synthetic_case(tmp)
     case_id = json.loads((case_dir / "case.json").read_text())["case_id"]
+    run = authority.run_keys("run-demo", keyring=AgentKeyring(case_dir / KEYRING_FILE))
+    lead = run.agent_key("case_lead")
     root = authority.mint_case_token(
         case_id, "case_lead", tools={"vendor_screen"}, role="case_lead"
     )
@@ -121,9 +132,7 @@ def demo(args) -> int:
     planted = party_alias(keys.party_alias_key, T.VENDOR_AUDIENCE, aliases[0])
     watchlist = generate_watchlist(200, planted=[planted])
     as_port, v_port = free_port(), free_port()
-    verifier = Authority.from_public_key(
-        authority.public_key, authority.agent_public_keys, require_signed_hops=True
-    )
+    verifier = CaseKeyringVerifier(authority.public_key, cases_root=tmp)
     as_server, vendor, as_url, vendor_url = build(keys, verifier, watchlist, as_port, v_port)
     servers = [start(as_server.app(), as_port), start(vendor.app, v_port)]
     cfg = VendorConfig.from_keys(keys, as_url=as_url, vendor_url=vendor_url)
@@ -149,6 +158,19 @@ def demo(args) -> int:
         # Refusal 2: the vendor will not run the skill without a token.
         r = httpx.post(vendor_url + RPC_PATH, json={"jsonrpc": "2.0", "id": 1, "method": "x"})
         print("vendor, no token:", r.status_code, r.json()["reason"])
+        # Refusal 3: once the run ends, its key is ended in the case keyring; the hop is dead.
+        run.close()
+        r = httpx.post(
+            as_url + "/token",
+            data={
+                "grant_type": T.TOKEN_EXCHANGE_GRANT,
+                "subject_token": hop,
+                "subject_token_type": T.BISCUIT_TOKEN_TYPE,
+                "audience": T.VENDOR_AUDIENCE,
+            },
+            auth=(DEFAULT_CLIENT_ID, keys.client_secret),
+        )
+        print("AS, after the run ended:", r.status_code, r.json()["error"])
         print("audit:", case_dir / "audit.jsonl")
         for line in (case_dir / "audit.jsonl").read_text().splitlines():
             e = json.loads(line)
@@ -157,6 +179,7 @@ def demo(args) -> int:
         print(f"screen failed: {e.reason}: {e}", file=sys.stderr)
         return 1
     finally:
+        run.close()
         for s in servers:
             s.should_exit = True
     return 0
@@ -165,9 +188,9 @@ def demo(args) -> int:
 def serve(args) -> int:
     keys = DemoKeys.load(args.key_dir)
     authority = Authority(args.identity_key_dir, require_signed_hops=True)
-    verifier = Authority.from_public_key(
-        authority.public_key, authority.agent_public_keys, require_signed_hops=True
-    )
+    # Agent keys are ephemeral per run: each exchange is checked against the case's keyring
+    # and revocation list, never against long-lived agent keys on disk.
+    verifier = CaseKeyringVerifier(authority.public_key, cases_root=Path(args.cases_root))
     path = Path(args.watchlist)
     if path.exists() and not args.plant_case:
         watchlist = load_watchlist(path)
@@ -184,7 +207,7 @@ def serve(args) -> int:
         keys, verifier, watchlist, args.as_port, args.vendor_port
     )
     servers = [start(as_server.app(), args.as_port), start(vendor.app, args.vendor_port)]
-    print(f"AS {as_url}  vendor {vendor_url}  (Ctrl-C to stop)")
+    print(f"AS {as_url}  vendor {vendor_url}  cases {args.cases_root}  (Ctrl-C to stop)")
     try:
         while True:
             time.sleep(1)
@@ -205,6 +228,12 @@ def main() -> int:
     s.add_argument("--as-port", type=int, default=8781)
     s.add_argument("--vendor-port", type=int, default=8782)
     s.add_argument("--identity-key-dir", default=None, help="Biscuit keys (default data/keys)")
+    s.add_argument(
+        "--cases-root",
+        default=str(DEFAULT_CASES_ROOT),
+        help="the orchestrator's cases root; each case's keyring.json + revoked.jsonl are read "
+        "per exchange (default outputs/cases)",
+    )
     s.add_argument("--watchlist", default=str(DEFAULT_WATCHLIST))
     s.add_argument("--plant-case", default=None, help="case dir whose first account is listed")
     args = ap.parse_args()

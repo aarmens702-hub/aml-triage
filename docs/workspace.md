@@ -29,6 +29,8 @@ outputs/cases/<case_id>/                      (0700, umask 077)
   ledger/<agent>.jsonl             transaction server (--log)
   evidence/results/<call_id>.json  gateway, store_result (case-filtered payload)
   handoff/<name>.json              orchestrator (typed, hashed handoffs)
+  handoff/screening.json           orchestrator (outside vendor result)   label untrusted
+  case_facts.json                  orchestrator only (signed facts the low-priority gate reads)
   scratch/<agent_id>/<file>        that agent only, through ws_write    label untrusted
   draft.json, drafts/draft-NNNN.json   evidence server (save_draft)
   review/request.json              orchestrator (human_review)
@@ -54,6 +56,8 @@ exactly one row.
 | scratch | `scratch/<agent>/[<dir>/]<file>` | `agent:<agent>` | untrusted | that agent only (`ws_read`) |
 | results | `evidence/results/<call_id>.json` | `gateway` | per file (untrusted when it holds memos) | transaction analyst, verifier (`ws_read(handle)`) |
 | handoff | `handoff/*.json` | `orchestrator` | trusted | nobody (the next node's prompt builder) |
+| handoff | `handoff/screening.json` | `orchestrator` | untrusted (outside vendor result) | nobody (report, human) |
+| case | `case_facts.json` | `orchestrator` only | trusted | nobody through `ws_*` (gateway `--case-facts`) |
 | drafts | `draft.json`, `drafts/draft-NNNN.json` | `evidence_server` | untrusted | nobody through `ws_*` |
 | ledger | `ledger/*.jsonl` | `transaction_server` | trusted | evidence server |
 | review | `request.json` / `decision.json` | `orchestrator` / `human` | trusted | human UI, finalize |

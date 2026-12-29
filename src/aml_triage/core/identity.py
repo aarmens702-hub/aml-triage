@@ -76,6 +76,7 @@ __all__ = [
     "RunKeys",
     "attenuate",
     "default_authority",
+    "peek_case_id",
     "verify",
 ]
 
@@ -1395,6 +1396,17 @@ class Authority:
 
 
 # --------------------------------------------------------------------------- module-level API
+
+
+def peek_case_id(token: str) -> str | None:
+    """The case id a token's root block names, read WITHOUT checking any signature (None if
+    the token cannot be parsed). Use it only to pick which per-case files (agent keyring,
+    revocation list) to verify against, then pass it to `verify(..., case_id=)`, which checks
+    it against the signed root block."""
+    try:
+        return _parse_block(ba.UnverifiedBiscuit.from_base64(token).block_source(0), 0).case_id
+    except Exception:  # noqa: BLE001 - an unparseable token simply has no case id
+        return None
 
 
 @lru_cache(maxsize=1)
