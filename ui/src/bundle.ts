@@ -20,6 +20,71 @@ export interface OpenIssue {
   severity: "high" | "medium" | "low";
   raised_by: string | null;
   text: string;
+  /** checker / verifier rounds that raised this text (identical issues are merged) */
+  rounds?: number[];
+}
+
+/** One reporting duty from the duty check (assistant/duties.py via scripts/export_case.py). */
+export interface Duty {
+  duty: string | null;
+  cite: string | null;
+  party: string | null;
+  party_role: string | null;
+  alert_party: boolean;
+  covers_alert: boolean;
+  n_tx: number;
+  transaction_ids: number[];
+  total_cad: number | null;
+  deadline: string | null;
+}
+
+/** The orchestrator's duty check: rules-as-code, no model. Lists are capped; counts are not. */
+export interface Obligations {
+  ran: boolean;
+  duties_checked: boolean;
+  status: string | null;
+  decision?: "allow" | "deny" | null;
+  open_duties: number | null;
+  needs_human_count: number | null;
+  n_data_warnings: number | null;
+  n_alert_party_duties?: number;
+  n_duties?: number;
+  duties?: Duty[];
+  needs_human?: { kind: string | null; reason: string | null; n_items: number; n_tx: number; covers_alert: boolean }[];
+  data_warnings?: { kind: string | null; reason: string | null; n_tx: number }[];
+  not_evaluated?: string[];
+  error?: string | null;
+  rules_version?: string | null;
+}
+
+export interface VendorScreening {
+  status: string | null;
+  trust: "untrusted" | "trusted" | null;
+  origin: string | null;
+  n_parties: number | null;
+  n_screened: number | null;
+  n_hits: number | null;
+  n_errors: number;
+  results: { account: string | null; hit: boolean; matches: { list: string | null; category: string | null }[] }[];
+  data_warnings: { kind: string | null; reason: string | null }[];
+}
+
+export interface LowPriorityGate {
+  ran: boolean;
+  allowed: boolean;
+  decision: "allow" | "deny" | null;
+  rule: string | null;
+  policy_reasons: string[];
+  source: string | null;
+}
+
+export interface SessionTaint {
+  agent_id: string;
+  role: string | null;
+  purpose: string | null;
+  tainted: boolean;
+  launch: string[];
+  sources: string[];
 }
 
 export interface CaseInfo {
@@ -50,6 +115,14 @@ export interface CaseInfo {
   open_issues: OpenIssue[];
   /** how the recorded run was made; all null for the fixture */
   run: { model: string | null; n_agent_runs: number | null; wall_s: number | null; revised: boolean | null };
+  /** the workflow's own checks (cases from 2026-12-29 on); null / empty for older bundles */
+  obligations: Obligations | null;
+  vendor_screening: VendorScreening | null;
+  /** asked only when the draft recommendation was low priority */
+  low_priority_gate: LowPriorityGate | null;
+  session_taint: SessionTaint[];
+  /** model per agent role */
+  models: Record<string, string>;
 }
 
 export interface Account {
@@ -227,6 +300,26 @@ export function safeRecommendation(raw: unknown): { rec: Recommendation; coerced
   return { rec: "escalate_for_review", coerced: raw !== "escalate_for_review" };
 }
 
+/** One issue per distinct text: identical texts (one per verify round, or the same issue
+ *  copied into the verification block) are merged, keeping the latest and the rounds. */
+export function dedupeIssues(issues: OpenIssue[]): OpenIssue[] {
+  const merged = new Map<string, OpenIssue>();
+  for (const i of issues) {
+    const key = String(i.text ?? "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+    const old = merged.get(key);
+    const rounds = new Set<number>([...(old?.rounds ?? []), ...(i.rounds ?? [])]);
+    merged.delete(key);
+    merged.set(key, rounds.size ? { ...i, rounds: [...rounds].sort((a, b) => a - b) } : { ...i });
+  }
+  return [...merged.values()];
+}
+
+/** "raised in round 2" / "raised in rounds 1, 2" (empty when unknown). */
+export function roundsText(rounds: number[] | undefined): string {
+  if (!rounds?.length) return "";
+  return `raised in round${rounds.length > 1 ? "s" : ""} ${rounds.join(", ")}`;
+}
+
 /** Check a parsed JSON value and return a Bundle the components can rely on. */
 export function parseBundle(raw: unknown): { bundle: Bundle; warnings: string[] } {
   if (!isObj(raw)) throw new Error("Not a case bundle: expected a JSON object.");
@@ -242,7 +335,7 @@ export function parseBundle(raw: unknown): { bundle: Bundle; warnings: string[] 
 
   const c = raw.case as unknown as CaseInfo;
   const { rec, coerced } = safeRecommendation(c.recommendation);
-  const issues = arr<OpenIssue>(c.open_issues);
+  const issues = dedupeIssues(arr<OpenIssue>(c.open_issues));
   if (coerced) {
     warnings.push("Unknown recommendation in the bundle; shown as Escalate for review.");
     issues.push({
@@ -284,6 +377,11 @@ export function parseBundle(raw: unknown): { bundle: Bundle; warnings: string[] 
         model: null, n_agent_runs: null, wall_s: null, revised: null,
         ...(isObj(c.run) ? c.run : {}),
       },
+      obligations: isObj(c.obligations) ? (c.obligations as Obligations) : null,
+      vendor_screening: isObj(c.vendor_screening) ? (c.vendor_screening as VendorScreening) : null,
+      low_priority_gate: isObj(c.low_priority_gate) ? (c.low_priority_gate as LowPriorityGate) : null,
+      session_taint: arr<SessionTaint>(c.session_taint),
+      models: isObj(c.models) ? (c.models as Record<string, string>) : {},
     },
     graph: {
       accounts: arr<Account>(graph.accounts),

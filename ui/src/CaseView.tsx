@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bundle } from "./bundle";
 import { AuditPanel } from "./components/AuditPanel";
 import { CaseBoard } from "./components/CaseBoard";
+import { ChecksPanel } from "./components/ChecksPanel";
 import { MoneyGraph, type Selection } from "./components/MoneyGraph";
+import { ObligationsPanel } from "./components/ObligationsPanel";
 import { ReportView } from "./components/ReportView";
 import { Trace } from "./components/Trace";
 
@@ -130,6 +132,8 @@ export function CaseView({ bundle, themeKey, startAt, live = false }: Props) {
         <ReportView bundle={bundle} onCite={focusTx}
           selectedTx={selection?.type === "tx" ? selection.id : null} />
       </div>
+      <div className="area-obl"><ObligationsPanel bundle={bundle} onSelectAccount={focusAccount} /></div>
+      <div className="area-checks"><ChecksPanel bundle={bundle} /></div>
     </main>
   );
 }

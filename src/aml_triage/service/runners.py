@@ -29,11 +29,37 @@ from aml_triage.service.runs import OnEvent, RunContext, RunOutcome, new_id
 REPO = Path(__file__).resolve().parents[3]
 DEFAULT_CASES = REPO / "ui" / "public" / "cases"
 
-WRITER_ROLES = {"report_writer": "draft", "verifier": "verify"}
+WRITER_ROLES = {
+    "report_writer": "draft",
+    "verifier": "verify",
+    "case_lead:duty-check": "obligations",
+    "case_lead:vendor-screen": "vendor_screen",
+}
+DUTY_CHECK_AGENT = "case_lead:duty-check"
 
 
 def _role_step(agent_id: str | None) -> str:
     return WRITER_ROLES.get(str(agent_id or ""), "investigate")
+
+
+def obligations_from_facts(facts: Mapping[str, Any]) -> dict[str, Any]:
+    """The live duty-check counts from a case's signed ``case_facts.json`` (written right after
+    the duty check): enough for the live view until the case file carries the full block."""
+    checked = facts.get("duties_checked") is True
+    n_open = facts.get("open_duties")
+    n_human = facts.get("needs_human")
+    out: dict[str, Any] = {"ran": checked, "duties_checked": checked}
+    if isinstance(n_open, int):
+        out["open_duties"] = n_open
+    if isinstance(n_human, int):
+        out["needs_human_count"] = n_human
+    if isinstance(facts.get("n_data_warnings"), int):
+        out["n_data_warnings"] = facts["n_data_warnings"]
+    if not checked:
+        out["status"] = "not_checked"
+    elif isinstance(n_open, int) and n_open > 0:
+        out["status"] = "obligations_found"
+    return out
 
 
 class ReplayRunner:
@@ -144,15 +170,19 @@ class ReplayRunner:
         current = "investigate"
         step(current)
         last_t = 0.0
+        n_drafts = 0
         for e in sorted(trace.get("events") or [], key=lambda x: (x.get("t_ms") or 0, x["idx"])):
             await self._gap((e.get("t_ms") or 0.0) - last_t)
             last_t = e.get("t_ms") or last_t
             kind = e.get("kind")
             agent = e.get("target") if kind in ("agent_start", "delegation") else e.get("agent_id")
             want = _role_step(agent) if kind in ("agent_start", "delegation") else current
+            if kind in ("agent_start", "delegation") and want == "draft":
+                want = "revise" if n_drafts else "draft"  # the writer's second run revises
+                n_drafts += 1
             if want != current:
                 step(current, "ok")
-                if current == "draft":
+                if current in ("draft", "revise"):
                     step("check")
                     step("check", "ok")
                 current = want
@@ -202,7 +232,9 @@ class ReplayRunner:
                         "status": e.get("status") or "OK",
                     }
                 )
-                if e.get("agent_id") == "report_writer":
+                if e.get("agent_id") == DUTY_CHECK_AGENT and c.get("obligations"):
+                    on_event({"type": "report_updated", "obligations": c["obligations"]})
+                elif e.get("agent_id") == "report_writer":
                     on_event(
                         {
                             "type": "report_updated",
@@ -323,6 +355,7 @@ class GraphRunner:
     async def __call__(self, alert_id: int, on_event: OnEvent, ctx: RunContext) -> RunOutcome:
         direct = self._accepts_on_event(self.engine.start)
         before = {p.name for p in self.cases_root.glob("case-*")} if not direct else set()
+        on_event = self._with_obligations(on_event)
         kw = {"on_event": on_event} if direct else {}
         pending = await self.unfinished_case(alert_id)
         if pending is not None:  # crash resume: continue the case from its last checkpoint
@@ -355,6 +388,29 @@ class GraphRunner:
                 case_id=res.case_id,
                 case_dir=Path(case_dir) if case_dir else self.cases_root / res.case_id,
             )
+
+    def _with_obligations(self, on_event: OnEvent) -> OnEvent:
+        """Pass events through; after the duty check's ``agent_finished``, add a
+        ``report_updated`` with its counts from the case's ``case_facts.json`` (the engine's own
+        ``report_updated`` comes only at the end)."""
+        state: dict[str, Any] = {"case_id": None}
+
+        def emit(e: dict[str, Any]) -> None:
+            on_event(e)
+            if e.get("type") == "case_opened":
+                state["case_id"] = e.get("case_id")
+            elif e.get("type") == "agent_finished" and e.get("agent_id") == DUTY_CHECK_AGENT:
+                cid = state["case_id"]
+                f = self.cases_root / str(cid) / "case_facts.json" if cid else None
+                try:
+                    facts = json.loads(f.read_text()) if f is not None else None
+                except (OSError, json.JSONDecodeError):
+                    facts = None
+                if isinstance(facts, Mapping):
+                    obl = obligations_from_facts(facts)
+                    on_event({"type": "report_updated", "obligations": obl})
+
+        return emit
 
 
 def case_opened_event(case: Mapping[str, Any], case_id: str) -> dict[str, Any]:

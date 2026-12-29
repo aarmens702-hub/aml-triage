@@ -30,8 +30,8 @@ export function AuditPanel({ audit, live = false }: { audit: Audit; live?: boole
           <div>
             <strong>Run in progress</strong>
             <div className="small muted">
-              {audit.n_allow} allowed · {audit.n_deny} denied so far. The hash chain is verified
-              when the case file is ready.
+              {audit.n_allow} allowed · {audit.n_deny} denied so far. The hash chain and its
+              anchored head are checked when the case file is ready.
             </div>
           </div>
         </div>

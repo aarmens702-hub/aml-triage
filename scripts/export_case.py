@@ -420,7 +420,12 @@ def build_agents(
     audit_calls: list[dict],
     hops: list[dict] | None = None,
     n_case_accounts: int | None = None,
+    audit_delegations: list[dict] | None = None,
 ) -> dict[str, dict]:
+    """Agents from the spans, plus agents seen only in the audit log (the orchestrator's
+    one-call hops such as ``case_lead:duty-check``, and every agent of a run without spans).
+    An audit-only agent starts at its delegation record (else its first call) and ends at its
+    last call, so a finished case never shows it as still running."""
     agents: dict[str, dict] = {}
     by_sid: dict[Any, dict] = {s.get("span_id"): s for s in spans if s.get("span_id")}
     agent_sids: dict[Any, str] = {}
@@ -433,7 +438,19 @@ def build_agents(
         status = (s.get("status") or {}).get("code") or "UNSET"
         if isinstance(ok, bool) and status in ("UNSET", "OK"):
             status = "OK" if ok else "ERROR"
+        run = (_ms(s.get("start_time_unix_nano")), _ms(s.get("end_time_unix_nano")), status)
+        if aid in agents:  # another run of the same agent (writer revision, verify round 2)
+            a = agents[aid]
+            a["_runs"].append(run)
+            starts = [r[0] for r in a["_runs"] if r[0] is not None]
+            ends = [r[1] for r in a["_runs"] if r[1] is not None]
+            a["start_ms"] = min(starts) if starts else None
+            a["end_ms"] = max(ends) if ends else None
+            if status == "ERROR":
+                a["status"] = "ERROR"
+            continue
         agents[aid] = {
+            "_runs": [run],
             "agent_id": aid,
             "role": _attr(s, "agent.role", "role") or role_of(aid),
             "parent": _attr(s, "agent.parent", "delegated_by") or None,
@@ -453,6 +470,7 @@ def build_agents(
             sid = (by_sid.get(sid) or {}).get("parent_span_id")
         if not a["parent"] and len(a["chain"]) > 1 and a["chain"][-1] == a["agent_id"]:
             a["parent"] = a["chain"][-2]  # else the token chain says who delegated
+    from_spans = set(agents)
     for r in audit_calls:  # agents seen only in the audit log
         chain = _chain(r.get("chain"))
         aid = r.get("agent_id")
@@ -468,6 +486,24 @@ def build_agents(
                 "status": "UNSET",
                 "_parent_sid": None,
             }
+    for aid, a in agents.items():
+        if aid in from_spans:
+            continue
+        calls = [_ms(r.get("ts")) for r in audit_calls if r.get("agent_id") == aid]
+        calls = [t for t in calls if t is not None]
+        starts = [
+            _ms(d.get("ts"))
+            for d in audit_delegations or []
+            if d.get("to") == aid and _ms(d.get("ts")) is not None
+        ]
+        start = min(starts) if starts else (min(calls) if calls else None)
+        if start is None:
+            continue
+        a["start_ms"] = start
+        a["end_ms"] = max([start, *calls])
+        allowed = any(r.get("decision") == "allow" for r in audit_calls if r.get("agent_id") == aid)
+        # a one-call hop (`case_lead:<purpose>`) whose only call was denied did not do its job
+        a["status"] = "ERROR" if ":" in aid and not allowed else "OK"
     for hop in hops or []:  # token details the spans did not carry (older runs)
         a = agents.get(str(hop.get("agent_id") or hop.get("role") or ""))
         if a is None or not isinstance(hop, dict):
@@ -639,29 +675,30 @@ def build_events(
             target["truncated"] = line.get("truncated")
             target["_records"] = _records_of(line)
 
-    # Delegation and agent end markers from the agent runs.
+    # Delegation and agent end markers, one pair per run of each agent.
     for a in agents.values():
-        if a["start_ms"] is not None:
-            events.append(
-                {
-                    "kind": "delegation" if a["parent"] else "agent_start",
-                    "t": a["start_ms"],
-                    "agent_id": a["parent"] or a["agent_id"],
-                    "target": a["agent_id"],
-                    "chain": a["chain"],
-                    "token": a["token"],
-                }
-            )
-        if a["end_ms"] is not None:
-            events.append(
-                {
-                    "kind": "agent_end",
-                    "t": a["end_ms"],
-                    "agent_id": a["agent_id"],
-                    "chain": a["chain"],
-                    "status": a["status"],
-                }
-            )
+        for start, end, status in a.get("_runs") or [(a["start_ms"], a["end_ms"], a["status"])]:
+            if start is not None:
+                events.append(
+                    {
+                        "kind": "delegation" if a["parent"] else "agent_start",
+                        "t": start,
+                        "agent_id": a["parent"] or a["agent_id"],
+                        "target": a["agent_id"],
+                        "chain": a["chain"],
+                        "token": a["token"],
+                    }
+                )
+            if end is not None:
+                events.append(
+                    {
+                        "kind": "agent_end",
+                        "t": end,
+                        "agent_id": a["agent_id"],
+                        "chain": a["chain"],
+                        "status": status,
+                    }
+                )
 
     order = {"agent_start": 0, "delegation": 1, "tool_call": 2, "agent_end": 3}
     events.sort(
@@ -701,6 +738,278 @@ def _norm_issue(i: int, raw: Any) -> dict:
         "raised_by": _first(raw, "raised_by", "agent", "agent_id"),
         "text": str(_first(raw, "text", "issue", "description", default="")),
     }
+
+
+def _issue_key(text: str) -> str:
+    return " ".join(str(text).split()).lower()
+
+
+def _round_issue_texts(rnd: dict) -> set[str]:
+    out = set()
+    for i in _list(rnd.get("issues")):
+        t = i if isinstance(i, str) else (i.get("text") if isinstance(i, dict) else None)
+        if t:
+            out.add(_issue_key(t))
+    return out
+
+
+TYPOLOGY_ISSUE_RE = re.compile(r"judged the typology as '([^']*)'")
+
+
+def _issue_rounds(text: str, raw: Any, report: dict) -> set[int]:
+    """The checker / verifier rounds an open issue was raised in: an explicit ``round`` on the
+    issue, the rounds whose issue list has the same text (after the ``citation check: `` /
+    ``verifier: `` prefix), or for a blind typology disagreement the verifier rounds that
+    named that typology."""
+    rounds: set[int] = set()
+    if isinstance(raw, dict):
+        for r in _list(_first(raw, "rounds", "round")):
+            if _int(r) is not None:
+                rounds.add(_int(r))
+    m = TYPOLOGY_ISSUE_RE.search(text)
+    if text.startswith("verifier:") and m:
+        for v in _list(report.get("verifications")):
+            if isinstance(v, dict) and v.get("typology") == m.group(1) and _int(v.get("round")):
+                rounds.add(_int(v.get("round")))
+        return rounds
+    body = text.split(": ", 1)[1] if text.startswith(("citation check: ", "verifier: ")) else text
+    body = _issue_key(body)
+    for key in ("checks", "verifications"):
+        for rnd in _list(report.get(key)):
+            if isinstance(rnd, dict) and _int(rnd.get("round")) and body in _round_issue_texts(rnd):
+                rounds.add(_int(rnd.get("round")))
+    return rounds
+
+
+def dedupe_issues(raw_issues: list, report: dict) -> list[dict]:
+    """One open issue per distinct text. The orchestrator copies its open issues into the
+    verification block (and a re-run round can raise the same one again), so identical texts
+    are merged: the latest copy is kept, with the rounds it was raised in (``rounds``). Ids the
+    source did not set are numbered after the merge."""
+    merged: dict[str, tuple[dict, bool]] = {}
+    for raw in raw_issues:
+        issue = _norm_issue(0, raw)
+        key = _issue_key(issue["text"])
+        rounds = _issue_rounds(issue["text"], raw, report)
+        old = merged.pop(key, None)
+        if old is not None:
+            rounds |= set(old[0].get("rounds") or [])
+        issue["rounds"] = sorted(rounds)
+        merged[key] = (issue, isinstance(raw, dict) and raw.get("id") is not None)
+    out = []
+    for n, (issue, explicit_id) in enumerate(merged.values(), 1):
+        if not explicit_id:
+            issue["id"] = f"OI-{n}"
+        if not issue["rounds"]:
+            issue.pop("rounds")
+        out.append(issue)
+    return out
+
+
+# ------------------------------------------------------------------------------------------
+# duty check, vendor screening, low-priority gate, session taint (report.json, 2026-12-29)
+
+# An account alias as the agents see it (agent/store.py): 8-digit bank, `acct` + 12 hex.
+ALIAS_RE = re.compile(r"(?<![0-9A-Za-z])[0-9]{8}:acct[0-9a-f]{12}(?![0-9A-Za-z])")
+PATH_RE = re.compile(r"(/[\w.@~-]+){2,}")
+WORD_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
+MAX_DUTIES = 40  # duties shown per case (alert-party duties first); the counts cover them all
+MAX_DUTY_TX = 20
+
+
+def _word(v: Any) -> str | None:
+    """A short identifier-like string (status, kind, rule id), else None."""
+    s = None if v is None else str(v)
+    return s if s and WORD_RE.match(s) else None
+
+
+def _text(v: Any, n: int = 300) -> str | None:
+    """Free text written by code (reasons, errors), with server paths masked."""
+    if v is None or isinstance(v, dict | list):
+        return None
+    s = PATH_RE.sub("<path>", str(v)).strip()
+    return (s if len(s) <= n else s[: n - 1] + "…") or None
+
+
+def _ids(v: Any) -> list[int]:
+    return [i for i in (_int(x) for x in _list(v)) if i is not None]
+
+
+def _norm_obligations(raw: Any, alert_parties: set, alert_tx: int | None) -> dict | None:
+    """The orchestrator's duty check (assistant/duties.py summary): status and counts, the
+    duties with the alert's own parties first (capped), the need-a-human items grouped by kind
+    and reason, and the data warnings. No input/checker digests (they are not for the UI)."""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    duties = []
+    for d in _list(raw.get("duties")):
+        if not isinstance(d, dict):
+            continue
+        did = str(d.get("id") or "")
+        m = ALIAS_RE.search(did)
+        party = m.group(0) if m else None
+        head = did[: m.start()].rstrip(":").split(":") if m else []
+        txs = _ids(d.get("transaction_ids"))
+        duties.append(
+            {
+                "duty": _word(d.get("duty")),
+                "cite": _word(d.get("cite")),
+                "party": party,
+                "party_role": _word(head[-1]) if len(head) >= 3 else None,
+                "alert_party": party is not None and party in alert_parties,
+                "covers_alert": alert_tx is not None and alert_tx in txs,
+                "n_tx": len(txs),
+                "transaction_ids": txs[:MAX_DUTY_TX],
+                "total_cad": _float(d.get("total_cad")),
+                "deadline": _word(d.get("deadline")),
+            }
+        )
+    duties.sort(key=lambda d: (not d["alert_party"], not d["covers_alert"]))
+    groups: dict[tuple, dict] = {}
+    for n in _list(raw.get("needs_human")):
+        if not isinstance(n, dict):
+            continue
+        key = (_word(n.get("kind")), _text(n.get("reason")))
+        g = groups.setdefault(
+            key,
+            {"kind": key[0], "reason": key[1], "n_items": 0, "_tx": set(), "covers_alert": False},
+        )
+        txs = _ids(n.get("transaction_ids"))
+        g["n_items"] += 1
+        g["_tx"].update(txs)
+        g["covers_alert"] = g["covers_alert"] or (alert_tx is not None and alert_tx in txs)
+    needs_human = []
+    for g in groups.values():
+        g["n_tx"] = len(g.pop("_tx"))
+        needs_human.append(g)
+    warnings = [
+        {
+            "kind": _word(w.get("kind")),
+            "reason": _text(w.get("reason")),
+            "n_tx": len(_ids(w.get("transaction_ids"))),
+        }
+        for w in _list(raw.get("data_warnings"))
+        if isinstance(w, dict)
+    ]
+    not_eval = sorted(
+        {
+            r
+            for r in (
+                _word(x.get("reason")) if isinstance(x, dict) else _word(x)
+                for x in _list(raw.get("not_evaluated"))
+            )
+            if r
+        }
+    )
+    decision = raw.get("decision")
+    return {
+        "ran": raw.get("ran") is True,
+        "duties_checked": raw.get("duties_checked") is True,
+        "status": _word(raw.get("status")),
+        "decision": decision if decision in ("allow", "deny") else None,
+        "open_duties": _int(raw.get("open_duties"))
+        if _int(raw.get("open_duties")) is not None
+        else len(duties),
+        "needs_human_count": _int(_first(raw, "needs_human_count"))
+        if _int(_first(raw, "needs_human_count")) is not None
+        else len(_list(raw.get("needs_human"))),
+        "n_data_warnings": _int(raw.get("n_data_warnings"))
+        if _int(raw.get("n_data_warnings")) is not None
+        else len(warnings),
+        "n_alert_party_duties": sum(d["alert_party"] for d in duties),
+        "n_duties": len(duties),
+        "duties": duties[:MAX_DUTIES],
+        "needs_human": needs_human,
+        "data_warnings": warnings,
+        "not_evaluated": not_eval,
+        "error": _text(raw.get("error"), 200),
+        "rules_version": _word(raw.get("amlrules_version")),
+    }
+
+
+def _norm_vendor(raw: Any) -> dict | None:
+    """Outside vendor screening (docs/a2a.md): status, counts and per-party hit flags. The
+    vendor's trust tag is copied as `trust` (the bundle never carries a `label` key)."""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    results = []
+    for r in _list(raw.get("results")):
+        if not isinstance(r, dict) or not isinstance(r.get("hit"), bool):
+            continue
+        acct = r.get("account")
+        results.append(
+            {
+                "account": acct if isinstance(acct, str) and ALIAS_RE.fullmatch(acct) else None,
+                "hit": r["hit"],
+                "matches": [
+                    {k: _word(m.get(k)) for k in ("list", "category")}
+                    for m in _list(r.get("matches"))[:10]
+                    if isinstance(m, dict)
+                ],
+            }
+        )
+    trust = raw.get("label")
+    return {
+        "status": _word(raw.get("status")),
+        "trust": trust if trust in ("untrusted", "trusted") else None,
+        "origin": _word(raw.get("origin")),
+        "n_parties": _int(raw.get("n_parties")),
+        "n_screened": _int(raw.get("n_screened")),
+        "n_hits": _int(raw.get("n_hits")),
+        "n_errors": len(_list(raw.get("errors"))),
+        "results": results,
+        "data_warnings": [
+            {"kind": _word(w.get("kind")), "reason": _text(w.get("reason"), 200)}
+            for w in _list(raw.get("data_warnings"))
+            if isinstance(w, dict)
+        ],
+    }
+
+
+def _norm_gate(raw: Any) -> dict | None:
+    """The gateway's low-priority gate (policies/low-priority.cedar): asked only when the draft
+    recommendation was low priority. Allowed or denied, and the first deciding rule."""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    reasons = [r for r in (_word(x) for x in _list(raw.get("policy_reasons"))) if r]
+    allowed = raw.get("allowed") is True
+    decision = raw.get("decision")
+    return {
+        "ran": raw.get("ran") is True,
+        "allowed": allowed,
+        "decision": decision if decision in ("allow", "deny") else None,
+        "rule": reasons[0] if reasons else None,
+        "policy_reasons": reasons,
+        "source": _text(raw.get("source"), 120),
+    }
+
+
+def _norm_taint(raw: Any) -> list[dict]:
+    """Per agent session: tainted or clean, why it started tainted (`launch`) and what tainted
+    it during the run (`sources`)."""
+    out = []
+    for t in _list(raw):
+        if not isinstance(t, dict) or not _word(t.get("agent_id")):
+            continue
+        out.append(
+            {
+                "agent_id": _word(t.get("agent_id")),
+                "role": _word(t.get("role")),
+                "purpose": _word(t.get("purpose")),
+                "tainted": t.get("tainted") is True,
+                "launch": [
+                    w for w in (_word(x) or _text(x, 80) for x in _list(t.get("launch"))) if w
+                ],
+                "sources": [w for w in (_word(x) for x in _list(t.get("sources"))) if w],
+            }
+        )
+    return out
+
+
+def _norm_models(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items() if _word(k) and _word(v)}
 
 
 def _norm_check(raw: dict) -> dict | None:
@@ -931,6 +1240,7 @@ def build_bundle(
         audit_calls,
         hops=[h for h in _list(report.get("hops")) if isinstance(h, dict)],
         n_case_accounts=len(case_accounts) or None,
+        audit_delegations=[r for r in audit_records if r.get("type") == "delegation"],
     )
     events, t0 = build_events(spans, audit_records, ledgers, agents, policies)
 
@@ -1090,7 +1400,7 @@ def build_bundle(
         *_list(case.get("open_issues")),
         *_list((verification or {}).get("open_issues")),
     ]
-    open_issues = [_norm_issue(i, r) for i, r in enumerate(raw_issues, 1)]
+    open_issues = dedupe_issues(raw_issues, report)
     for text in issues_extra:
         open_issues.append(
             {
@@ -1161,6 +1471,12 @@ def build_bundle(
             "typology": typology,
             "open_issues": open_issues,
             "run": run,
+            # the workflow's own checks (report.json, 2026-12-29); null/empty for older runs
+            "obligations": _norm_obligations(report.get("obligations"), alert_parties, alert_tx),
+            "vendor_screening": _norm_vendor(report.get("vendor_screening")),
+            "low_priority_gate": _norm_gate(report.get("low_priority_gate")),
+            "session_taint": _norm_taint(report.get("session_taint")),
+            "models": _norm_models(report.get("models")),
         },
         "graph": {
             "accounts": accounts,
@@ -1177,7 +1493,11 @@ def build_bundle(
             "narrative_md": narrative,
             "citations": cited,
             "checks": checks,
-            **({"claims": _norm_claims(report)} if report.get("draft_mode") == "claims" else {}),
+            **(
+                {"claims": _norm_claims(report)}
+                if report.get("draft_mode") == "claims" or _list(report.get("claims"))
+                else {}
+            ),
             "verifier": {
                 "checked_by": (verification or {}).get("checked_by"),
                 "n_pass": sum(c["status"] == "pass" for c in checks),
@@ -1189,6 +1509,7 @@ def build_bundle(
         "policies": {**policies, **{r: _reason_text(r, policies) for r in denied_rules}},
     }
     for a in bundle["trace"]["agents"]:  # times relative to the first trace event, like t_ms
+        a.pop("_runs", None)
         for k in ("start_ms", "end_ms"):
             a[k] = None if a[k] is None else round(a[k] - t0, 1)
     _check_clean(bundle)

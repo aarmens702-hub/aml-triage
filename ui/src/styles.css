@@ -127,7 +127,10 @@ code, .mono { font-family: var(--mono); font-size: 0.92em; }
 .loading { padding: 40px 0; text-align: center; }
 
 /* layout */
-.grid { display: grid; gap: 14px; grid-template-columns: 1fr; grid-template-areas: "board" "graph" "trace" "report" "audit"; }
+.grid { display: grid; gap: 14px; grid-template-columns: 1fr; grid-template-areas: "board" "graph" "trace" "report" "obl" "checks" "audit"; }
+.area-obl { grid-area: obl; min-width: 0; }
+.area-checks { grid-area: checks; min-width: 0; }
+.area-checks:empty { display: none; }
 .area-board { grid-area: board; min-width: 0; }
 .area-graph { grid-area: graph; min-width: 0; scroll-margin-top: 8px; }
 .area-audit { grid-area: audit; min-width: 0; }
@@ -136,14 +139,14 @@ code, .mono { font-family: var(--mono); font-size: 0.92em; }
 @media (min-width: 760px) {
   .grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas: "board audit" "graph graph" "trace trace" "report report";
+    grid-template-areas: "board audit" "graph graph" "trace trace" "report report" "obl obl" "checks checks";
   }
 }
 @media (min-width: 1140px) {
   .grid {
     grid-template-columns: minmax(300px, 360px) minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas: "board graph graph" "audit graph graph" "trace trace report";
-    grid-template-rows: auto 1fr auto;
+    grid-template-areas: "board graph graph" "audit graph graph" "trace trace report" "obl obl checks";
+    grid-template-rows: auto 1fr auto auto;
   }
   .area-board { grid-row: 1 / span 1; }
 }
@@ -341,3 +344,9 @@ kbd { font: 600 11px var(--mono); border: 1px solid var(--border); border-radius
 .input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .review-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .audit-status.is-pending { background: var(--panel-2); color: var(--fg); }
+
+/* obligations + workflow checks */
+.obligations .tiles { margin-bottom: 4px; }
+.table.duties td, .table.sessions td { font-size: 12px; }
+.chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.checks-panel .kv { margin-bottom: 8px; }

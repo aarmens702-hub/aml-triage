@@ -1,4 +1,4 @@
-import type { Bundle } from "../bundle";
+import { roundsText, type Bundle } from "../bundle";
 import { REC_LABEL, money, pretty, score, shortAcct } from "../format";
 
 // From outputs/headroom_report.md (frozen plan docs/archive/analysis-plan.md; 100 true and 100
@@ -142,6 +142,7 @@ export function CaseBoard({ bundle, onSelectTx, onSelectAccount }: Props) {
                 <div className="muted small">
                   {i.id}
                   {i.raised_by ? ` · ${pretty(i.raised_by)}` : ""}
+                  {i.rounds?.length ? ` · ${roundsText(i.rounds)}` : ""}
                 </div>
               </div>
             </li>

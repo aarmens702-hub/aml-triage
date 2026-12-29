@@ -111,7 +111,49 @@ TRIAGE_KEYS = (
     "reasons",
 )
 TYPOLOGY_KEYS = ("name", "confidence", "named_by", "verifier_name", "verifier_agrees", "views")
-ISSUE_KEYS = ("id", "severity", "raised_by", "text")
+ISSUE_KEYS = ("id", "severity", "raised_by", "text", "rounds")
+# report_updated.obligations: the duty check's status and counts (the bundle's case.obligations
+# shape, scripts/export_case.py); lists are capped, ids are rule cites and account aliases only.
+OBLIGATION_KEYS = (
+    "ran",
+    "duties_checked",
+    "status",
+    "decision",
+    "open_duties",
+    "needs_human_count",
+    "n_data_warnings",
+    "n_alert_party_duties",
+    "n_duties",
+    "duties",
+    "needs_human",
+    "data_warnings",
+    "not_evaluated",
+)
+DUTY_KEYS = (
+    "duty",
+    "cite",
+    "party",
+    "party_role",
+    "alert_party",
+    "covers_alert",
+    "n_tx",
+    "transaction_ids",
+    "total_cad",
+    "deadline",
+)
+NEEDS_HUMAN_KEYS = ("kind", "reason", "n_items", "n_tx", "covers_alert")
+DATA_WARNING_KEYS = ("kind", "reason", "n_tx")
+MAX_DUTIES = 40
+# The orchestrator's one-call gateway hops (assistant/orchestrator.py): each makes one tool
+# call and is done, so the audit-tail mapping closes it after that call.
+ONE_CALL_HOPS = frozenset(
+    {
+        "case_lead:duty-check",
+        "case_lead:low-priority",
+        "case_lead:vendor-screen",
+        "case_lead:triage-read",
+    }
+)
 CHECK_KEYS = ("tx_id", "status", "fields_checked", "mismatches")
 VERIFIER_KEYS = ("checked_by", "n_pass", "n_fail", "n_unchecked")
 
@@ -149,6 +191,7 @@ FIELDS: dict[str, tuple[str, ...]] = {
         "open_issues",
         "checks",
         "verifier",
+        "obligations",
     ),
     "review_requested": (
         "recommendation",
@@ -267,6 +310,10 @@ def _clean_fields(etype: str, p: dict[str, Any]) -> dict[str, Any]:
             _pick(i, ISSUE_KEYS) if isinstance(i, Mapping) else {"text": str(i)}
             for i in _list(p["open_issues"])
         ]
+    if "open_issues" in p:
+        p["open_issues"] = dedupe_issues(p["open_issues"])
+    if "obligations" in p:
+        p["obligations"] = clean_obligations(p["obligations"])
     if "checks" in p:
         p["checks"] = [_pick(c, CHECK_KEYS) for c in _list(p["checks"])]
     if "verifier" in p:
@@ -292,6 +339,47 @@ def _clean_fields(etype: str, p: dict[str, Any]) -> dict[str, Any]:
     if etype == "run_error":
         p["message"] = _short(p.get("message"), MAX_MESSAGE)
     return p
+
+
+def dedupe_issues(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Identical open-issue texts merged (the latest kept, rounds unioned), as in the bundle."""
+    merged: dict[str, dict[str, Any]] = {}
+    for i in issues:
+        key = " ".join(str(i.get("text") or "").split()).lower()
+        old = merged.pop(key, None)
+        rounds = {r for r in _list(i.get("rounds")) if isinstance(r, int)}
+        if old is not None:
+            rounds |= set(old.get("rounds") or [])
+        out = {**i}
+        if rounds:
+            out["rounds"] = sorted(rounds)
+        merged[key] = out
+    return list(merged.values())
+
+
+def clean_obligations(o: Any) -> dict[str, Any] | None:
+    """The allow-listed duty-check block of ``report_updated`` (None when not a dict)."""
+    if not isinstance(o, Mapping):
+        return None
+    out = _pick(o, OBLIGATION_KEYS)
+    if "duties" in out:
+        out["duties"] = [_pick(d, DUTY_KEYS) for d in _list(out["duties"])[:MAX_DUTIES]]
+        for d in out["duties"]:
+            if "transaction_ids" in d:
+                d["transaction_ids"] = [
+                    t for t in _list(d["transaction_ids"])[:20] if isinstance(t, int)
+                ]
+    if "needs_human" in out:
+        out["needs_human"] = [_pick(n, NEEDS_HUMAN_KEYS) for n in _list(out["needs_human"])]
+    if "data_warnings" in out:
+        out["data_warnings"] = [_pick(w, DATA_WARNING_KEYS) for w in _list(out["data_warnings"])]
+    if "not_evaluated" in out:
+        out["not_evaluated"] = [str(x)[:64] for x in _list(out["not_evaluated"])]
+    for k in ("needs_human", "data_warnings"):
+        for row in out.get(k) or []:
+            if "reason" in row:
+                row["reason"] = _short(row["reason"], 300)
+    return out
 
 
 def clean_payload(
@@ -337,7 +425,9 @@ def from_audit_record(
     """Map one hash-chained audit record (core/audit.py, workflow graph_step) to runner events.
 
     ``graph_step`` -> ``step_started``; ``delegation`` -> ``agent_started``; ``tool_call`` ->
-    ``tool_call`` (no args: the audit log stores digests only). Unknown kinds give nothing.
+    ``tool_call`` (no args: the audit log stores digests only), followed by ``agent_finished``
+    for the orchestrator's one-call hops (``ONE_CALL_HOPS``: no later record would close them).
+    Unknown kinds give nothing.
     """
     kind = rec.get("type")
     if kind == "graph_step":
@@ -359,7 +449,7 @@ def from_audit_record(
             {
                 "type": "agent_started",
                 "agent_id": to,
-                "role": to,
+                "role": rec.get("role") or (re.split(r"[:/@#]", str(to), maxsplit=1)[0]),
                 "parent": rec.get("from") if rec.get("from") != to else None,
                 "chain": chain,
                 "purpose": rec.get("purpose"),
@@ -377,10 +467,11 @@ def from_audit_record(
         decision = "deny" if rec.get("decision") == "deny" else "allow"
         reasons = [str(r) for r in _list(rec.get("policy_reasons"))]
         pol = policies or {}
-        return [
+        agent_id = rec.get("agent_id") or (chain[-1] if chain else "unknown")
+        out = [
             {
                 "type": "tool_call",
-                "agent_id": rec.get("agent_id") or (chain[-1] if chain else "unknown"),
+                "agent_id": agent_id,
                 "tool": rec.get("tool") or "unknown",
                 "decision": decision,
                 "policy_reasons": reasons,
@@ -391,4 +482,15 @@ def from_audit_record(
                 "audit_seq": rec.get("seq"),
             }
         ]
+        if agent_id in ONE_CALL_HOPS:  # its one call is its whole run: close it
+            ok = decision == "allow"
+            out.append(
+                {
+                    "type": "agent_finished",
+                    "agent_id": agent_id,
+                    "chain": chain,
+                    "status": "OK" if ok else "ERROR",
+                }
+            )
+        return out
     return []

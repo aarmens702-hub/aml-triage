@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from "react";
-import type { Bundle, CitationCheck } from "../bundle";
+import type { Bundle, CitationCheck, Claim } from "../bundle";
+import { pretty } from "../format";
 
 interface Props {
   bundle: Bundle;
@@ -90,6 +91,68 @@ function checkedBy(v: string | string[] | null): string {
   return names.length ? `${names.join(" + ")} · ` : "";
 }
 
+function ClaimNotes({ c }: { c: Claim }) {
+  const notes = [];
+  if (c.taint.includes("memo_text")) {
+    notes.push(<span key="memo" className="chip chip-warn" title="at least one record this claim rests on carries memo text">rests on memo-derived evidence</span>);
+  }
+  if (c.kind === "judgement" || c.flag === "analyst_opinion" || c.taint.includes("writer_judgement")) {
+    notes.push(<span key="op" className="chip" title="the writer's judgement, not a checked fact">opinion</span>);
+  }
+  if (c.flag === "model_output" || c.taint.includes("model_output")) {
+    notes.push(<span key="mo" className="chip" title="a model's score, not evidence">model output</span>);
+  }
+  return notes.length ? <span className="chips">{notes}</span> : <span className="muted">–</span>;
+}
+
+/** Claims-first drafts (docs/claims.md): each typed claim's code check and the verifier's
+ *  verdict, with code-computed taint. The claim text itself is in the narrative. */
+function Claims({ claims, onCite }: { claims: Claim[]; onCite: (id: number) => void }) {
+  const nPass = claims.filter((c) => c.status === "pass").length;
+  return (
+    <>
+      <div className="subhead">
+        <h3>Claims</h3>
+        <span className="muted small">{nPass} of {claims.length} pass the code check</span>
+      </div>
+      <div className="table-wrap">
+        <table className="checks claims">
+          <thead>
+            <tr><th>#</th><th>Kind</th><th>Code check</th><th>Verifier</th><th>Notes</th><th>Records</th></tr>
+          </thead>
+          <tbody>
+            {claims.map((c) => (
+              <tr key={c.id} className={c.status === "pass" ? "" : "row-bad"}>
+                <td className="mono">{c.id}</td>
+                <td>{pretty(c.kind) || "–"}</td>
+                <td>
+                  <span className={c.status === "pass" ? "ok" : "bad"} title={c.issues.map(pretty).join(", ")}>
+                    {c.status === "pass" ? "✓ pass" : `✗ ${pretty(c.status)}`}
+                  </span>
+                </td>
+                <td className="small" title={c.verdict_reason ?? ""}>
+                  {c.verdict ? (
+                    <span className={c.verdict === "supported" ? "ok" : c.verdict === "unsupported" ? "bad" : "warn"}>
+                      {pretty(c.verdict)}
+                    </span>
+                  ) : <span className="muted">no verdict</span>}
+                  {c.verdict_reason ? <span className="muted"> · {pretty(c.verdict_reason)}</span> : null}
+                </td>
+                <td><ClaimNotes c={c} /></td>
+                <td className="small">
+                  {c.tx_ids.length ? c.tx_ids.map((t, i) => (
+                    <span key={t}>{i ? " " : ""}<button className="linkish mono" onClick={() => onCite(t)}>tx:{t}</button></span>
+                  )) : <span className="muted">–</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
 export function ReportView({ bundle, onCite, selectedTx }: Props) {
   const checks = new Map(bundle.report.checks.map((c) => [c.tx_id, c]));
   const v = bundle.report.verifier;
@@ -104,6 +167,8 @@ export function ReportView({ bundle, onCite, selectedTx }: Props) {
       ) : (
         <p className="muted">No narrative in this bundle.</p>
       )}
+
+      {bundle.report.claims?.length ? <Claims claims={bundle.report.claims} onCite={onCite} /> : null}
 
       <div className="subhead">
         <h3>Verifier</h3>

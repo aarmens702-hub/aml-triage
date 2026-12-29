@@ -52,8 +52,9 @@ system theme. Keyboard: space plays or pauses, and the left and right arrow keys
 
 | File in `ui/public/cases/` | What it is |
 | - | - |
-| `case-tx4344122-20261214T045821Z-3c35.json` | **Default.** Recorded run (haiku, 5 agent runs, 116 s) on HI-Small alert tx 4344122: gather-scatter, 79 transactions, 28 citations all pass, 0 denials, audit verified. Source `outputs/cases/case-1936582-20261214T045821Z-3c35/`. |
-| `case-tx4455549-20261214T045443Z-29a2.json` | Recorded run on alert tx 4455549: gather-scatter, 89 transactions, 15 citations, 1 denial (`default-deny` on the lead's `memory_search`). It predates per-call spans and the per-citation verification table, so its calls are `audit_only` and its citation results come from report.json's last checker and verifier rounds (no per-field list). Source `outputs/cases/case-812710-20261214T045443Z-29a2/`. |
+| `case-20261229T103506Z-e8cd16d9f983.json` | **Default.** Real run through the app (graph runner, 2026-12-29) on alert tx 4890467 (ACH, rank 1): 15 workflow steps, 34 tool calls, 0 denials, 24 citations pass, escalate (verifier contested gather-scatter vs fan-out). Audit verified at the anchored head. |
+| `case-20261229T103951Z-5261cb4d24a0.json` | Real run on alert tx 4549180 (Cash, 34th percentile): large case set (1,743 transactions), many LCTR duties on case accounts; shows the Obligations panel at scale. |
+| `case-20261229T104410Z-e42dcf51e68e.json` | Real run on alert tx 4548718 (Cheque, 34th percentile): small case (31 transactions), typology unsure. |
 | `case-fixture-001.json` | The synthetic fixture (below). |
 
 To re-export the recorded runs:

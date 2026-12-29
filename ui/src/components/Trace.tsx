@@ -127,22 +127,26 @@ function EventRow({ e, current, onClick, onSelectTx }: {
   );
 }
 
-function AgentTree({ agents, shown }: { agents: Agent[]; shown: TraceEvent[] }) {
-  const started = new Set<string>();
-  const ended = new Set<string>();
+/** `complete`: the whole recorded case is shown (not live), so every agent that started is done
+ *  even if its bundle has no end marker (older exports of the orchestrator's one-call hops). */
+function AgentTree({ agents, shown, complete }: { agents: Agent[]; shown: TraceEvent[]; complete: boolean }) {
+  // in event order, so an agent that runs again (writer revision, second verify round) is
+  // active again until that run ends
+  const states = new Map<string, "active" | "done">();
   const denials = new Map<string, number>();
   for (const e of shown) {
-    if (e.kind === "delegation" || e.kind === "agent_start") started.add(e.target);
-    if (e.kind === "agent_end") ended.add(e.agent_id);
+    if (e.kind === "delegation" || e.kind === "agent_start") states.set(e.target, "active");
+    if (e.kind === "agent_end") states.set(e.agent_id, "done");
     if (e.kind === "tool_call") {
-      started.add(e.agent_id);
+      if (!states.has(e.agent_id)) states.set(e.agent_id, "active");
       if (e.decision === "deny") denials.set(e.agent_id, (denials.get(e.agent_id) ?? 0) + 1);
     }
   }
   return (
     <ul className="agents">
       {agents.map((a) => {
-        const state = ended.has(a.agent_id) ? "done" : started.has(a.agent_id) ? "active" : "waiting";
+        const seen = states.get(a.agent_id);
+        const state = seen === "done" || (complete && seen) ? "done" : seen ?? "waiting";
         const n = denials.get(a.agent_id) ?? 0;
         return (
           <li key={a.agent_id} className={`agent st-${state}`}
@@ -221,7 +225,7 @@ export function Trace({
       <div className="trace-grid">
         <div>
           <h3 className="mini">Agents and token hops</h3>
-          <AgentTree agents={bundle.trace.agents} shown={shown} />
+          <AgentTree agents={bundle.trace.agents} shown={shown} complete={!live && cursor >= n} />
           <label className="small toggle">
             <input type="checkbox" checked={deniedOnly} onChange={(e) => setDeniedOnly(e.target.checked)} />
             Denials only

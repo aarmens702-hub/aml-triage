@@ -1,0 +1,4439 @@
+{
+ "schema": "mailo-case-bundle/1",
+ "generated_at": "2026-12-29T10:59:08.914321Z",
+ "fixture": false,
+ "case": {
+  "case_id": "case-20261229T104410Z-e42dcf51e68e",
+  "created_at": "2026-12-29T10:44:10+00:00",
+  "note": null,
+  "alert": {
+   "tx_id": 4548718,
+   "timestamp": "2022-09-09 11:58",
+   "from_account": "29449287:acct5febbb9592fc",
+   "to_account": "12046099:acct2eeacb799e21",
+   "amount": 113055.66,
+   "currency": "Rupee",
+   "payment_format": "Cheque"
+  },
+  "accounts": [
+   "01563790:acct5f84f3966e55",
+   "01563790:acctc7723a861ab7",
+   "01563790:acctda53f4290129",
+   "01563790:acctdd01240ab962",
+   "01791129:acct102427a67dc5",
+   "03311474:acct25af1e93fed0",
+   "03311474:acct2c4631b0e851",
+   "03311474:acct6236f00281ab",
+   "03311474:acct99577e44f0e6",
+   "03311474:acctd07ce1ad3863",
+   "03893339:acctf396a6cdfc05",
+   "04804663:acct5a31df5de31c",
+   "04804663:acct7179b651fc44",
+   "04804663:acctabf2074f6214",
+   "04804663:acctd00187f251e4",
+   "04804663:acctd270914e5bf2",
+   "08262229:acct0a74f84b069f",
+   "08262229:acct12da638df2b0",
+   "08262229:acct2a306d05d5c3",
+   "08262229:acct3e7175be02b5",
+   "08262229:acct4db355adf0d0",
+   "08262229:accta166e5e12c55",
+   "08262229:acctdcd2662a8eb2",
+   "08262229:acctedce80bfba64",
+   "08262229:acctfdf245983e33",
+   "12046099:acct0b4c6737b7d1",
+   "12046099:acct2eeacb799e21",
+   "12046099:acct37a5e68b1468",
+   "12046099:acct4066f7d99b96",
+   "12046099:acct48998b726d93",
+   "12046099:acct4c0e339fbcb1",
+   "12046099:acct65350315bdc5",
+   "12046099:acct7485c7c31c8d",
+   "12046099:acct76691a4c4e77",
+   "12046099:acct808e8abcd25f",
+   "12046099:acct98f94eef5fb8",
+   "12046099:accta92eb2d1a01c",
+   "12046099:acctbf6117870b05",
+   "12046099:acctcb4a82c222c7",
+   "12046099:acctcbf977621819",
+   "12046099:acctcddba4f38033",
+   "12046099:acctea163ac8b5d1",
+   "12046099:accteab49f063fc4",
+   "12046099:acctef07854ecfca",
+   "12046099:acctf233e4c27467",
+   "12046099:acctf9c0b1697462",
+   "12240112:acct08d661c9c554",
+   "12240112:acct1f7d5acd6bee",
+   "12240112:acct2bb1f137ac66",
+   "12240112:acct3caf913051d5",
+   "12240112:acct576dd2062bef",
+   "12240112:acct64086e791fd6",
+   "12240112:acct73e928c98497",
+   "12240112:acct9087774c4740",
+   "12240112:acctaf0ccb21c7d5",
+   "12240112:acctbf62838197da",
+   "12240112:acctd90d005d1528",
+   "12240112:acctdd27557cdd52",
+   "12240112:acctdefa33ffb056",
+   "12240112:acctec95da34e417",
+   "12240112:acctf825eeba9376",
+   "12240112:acctf9fde2d089b8",
+   "13046556:acct0ad25da69edd",
+   "13046556:acct0e1fa1c0c35d",
+   "13046556:acct390bfe83a86b",
+   "13046556:acct39402275ba5a",
+   "13046556:acct495556e7ee07",
+   "13046556:acct59de9d6a4090",
+   "13046556:acct6680e4acec11",
+   "13046556:acctb135e79d73c1",
+   "13046556:acctcf4035406b7e",
+   "13046556:acctd30cfde8d647",
+   "13046556:acctff807329a372",
+   "13264922:acct61c74130ea7c",
+   "14878933:acct35c56a87ecbe",
+   "14878933:acctc951f0a73d51",
+   "16955796:acct4ea738e5ac22",
+   "16955796:acct97ada495dae6",
+   "17698591:acct652c212bd907",
+   "17698591:acct9a52f0e0c01f",
+   "18137586:acct26c4045f0dda",
+   "18137586:acct7a5362abf332",
+   "18478913:acct073ee11a18c6",
+   "18478913:acct6cd280883d66",
+   "18478913:acct814730bda8b2",
+   "18478913:accta6006ec4bf6d",
+   "18478913:accte00c439dc489",
+   "19591903:acct360ffd8ae0fe",
+   "29060293:acct0d185c393e71",
+   "29060293:acct220c718ac82f",
+   "29060293:acct3250cccf367d",
+   "29060293:acctea086cdf2aaa",
+   "29449287:acct5febbb9592fc",
+   "30865747:acct001c897db400",
+   "30865747:acct15f687f6980e",
+   "30865747:acct1ae38f4bb990",
+   "30865747:acctcfd7b29a625f",
+   "31821877:acct43792133af67",
+   "31821877:acct547386b99d85",
+   "31821877:acct8b60976d2720",
+   "31821877:accta78cd6281fd5",
+   "31821877:accta8f1fc8c7c98",
+   "31821877:acctabd27d463db4",
+   "31821877:acctf89105292881",
+   "34600592:acct4a05aa1f10d7",
+   "34600592:acct4d7e28a6b9b3",
+   "34600592:acct73d9579e51dd",
+   "34600592:accta91befbc42ef",
+   "34600592:acctdffdedbe817b",
+   "37333575:acct6188e92902fe",
+   "37333575:acctbcca66c3eff8",
+   "37333575:acctd8bb3c4150b5",
+   "38003199:acct5c48f3eb8b00",
+   "38003199:acctbf8f3b422c97",
+   "38003199:acctc2a1a44564f3",
+   "38003199:accte5e744b3d1c2",
+   "38003199:acctfad49b085fa0",
+   "43004600:acct1d408fff2640",
+   "43337331:acct8bd82af74612",
+   "45104409:acct16b91b358d53",
+   "45104409:acct3423c8d655f2",
+   "45104409:acct57b3a77c8ebe",
+   "45104409:acct592aa8778d7b",
+   "45104409:acct5f9743b2dcd4",
+   "45104409:acct7e33ae267ba9",
+   "45104409:acct92235aca2402",
+   "45104409:accta4a3924ae74e",
+   "45104409:accta7c1e18174e6",
+   "45104409:acctb7a8402c6cfe",
+   "45104409:acctba57dd6f4be5",
+   "45104409:acctcc1605702fd0",
+   "45104409:acctf4609069fb04",
+   "50655462:acct6a9787168130",
+   "50655462:acct9d61103ca21c",
+   "50655462:accte29d0b1686f4",
+   "50655462:acctfebb53fab10f",
+   "50672201:accta0ccf185636a",
+   "50672201:acctf6193a963868",
+   "52991261:acctc3a7e7f41f3f",
+   "53887705:acct26d03884b852",
+   "53887705:acct5937cd72c607",
+   "53887705:acctea59c781a453",
+   "53887705:acctf28b1b022071",
+   "56228737:acct15cd7f12e3d5",
+   "56228737:acct9cb77a178ffc",
+   "57551679:acct03a940d3fb7e",
+   "57551679:acct096f93cb85b4",
+   "57551679:acct2cff1637b658",
+   "57551679:acct527fd4aff596",
+   "57551679:acct6d1f941e7ef2",
+   "57551679:accta4fe8c2977e0",
+   "60562242:acct96bf070d9edc",
+   "60562242:acctcef096767af1",
+   "61473693:acct5b3790995998",
+   "61473693:acct62688acd8e08",
+   "61709695:acct3a9cb6274c11",
+   "61709695:acct8ec0aac02626",
+   "62008166:acct017f962ab7ec",
+   "62008166:acct46d062fa303e",
+   "62008166:acct842a638f732a",
+   "65564719:acct5dcaf7463868",
+   "65571136:acct2cfaafad8039",
+   "65571136:acct3658c73b797d",
+   "65571136:acct9005e76898a9",
+   "65571136:acctda90b824dbad",
+   "65571136:acctecbfeaf66870",
+   "65571136:acctfa650cbb81e2",
+   "66291986:acct3c015daaa458",
+   "66291986:acct813a0ad3394a",
+   "66291986:acctd7c8cd19af41",
+   "67439533:acct0b95eda997bb",
+   "67439533:acctce7da993413e",
+   "69970402:acct3e9d84f38a51",
+   "69970402:acct63455a3b33d8",
+   "74709360:acct1c9d8b85236c",
+   "74709360:acct231a36ba6f1e",
+   "75075685:acct97e3840f9b1b",
+   "75075685:acctee7de9ae3adb",
+   "75075685:acctf9f75d6bb8b8",
+   "86892080:acct1ff73bd64340",
+   "90856638:acct21819a50f538",
+   "90856638:acct30d18c0fddc1",
+   "90856638:acct37ae86bd5090",
+   "90856638:accta3bc2f47ac8f",
+   "90856638:accta567f23d75d3",
+   "90856638:acctd2e4f32cf2b7",
+   "90856638:acctd3227ba50dbc",
+   "90856638:acctfb8390748d94",
+   "90954575:acct4ea2d36af700",
+   "90954575:acct7a98d6a5a078",
+   "90954575:acct81eecd7cc9c7",
+   "90954575:acct9c786b7c9457",
+   "90954575:acct9d05898f9ff1",
+   "90954575:acctc090845b9476",
+   "90954575:acctda367dedd568",
+   "90954575:acctfedfd01a36cf",
+   "97937845:acct430242d57034",
+   "97937845:acct5c8f9e5664d9",
+   "97937845:acct60453e148ad3",
+   "97937845:acctf8597a2cd694"
+  ],
+  "triage": {
+   "detector_score": 0.0426,
+   "reranker_score": 0.1871,
+   "percentile": 34.0,
+   "rank": null,
+   "of": null,
+   "detector_model": "XGBoost detector",
+   "reranker_model": "XGBoost re-ranker"
+  },
+  "recommendation": "escalate_for_review",
+  "typology": {
+   "name": "unsure",
+   "confidence": null,
+   "named_by": null,
+   "verifier_name": "fan-out",
+   "verifier_agrees": false,
+   "views": {
+    "case_lead": "fan-out",
+    "pattern_specialist": "fan-out",
+    "transaction_analyst": "fan-out",
+    "verifier": "fan-out"
+   }
+  },
+  "open_issues": [
+   {
+    "id": "OI-1",
+    "severity": "medium",
+    "raised_by": null,
+    "text": "verifier: an independent re-check judged the typology as 'fan-out', not 'unsure'",
+    "rounds": [
+     2
+    ]
+   }
+  ],
+  "run": {
+   "model": "haiku",
+   "n_agent_runs": 7,
+   "wall_s": 177.2,
+   "revised": true
+  },
+  "obligations": {
+   "ran": true,
+   "duties_checked": true,
+   "status": "obligations_found",
+   "decision": "allow",
+   "open_duties": 329,
+   "needs_human_count": 1323,
+   "n_data_warnings": 2,
+   "n_alert_party_duties": 1,
+   "n_duties": 50,
+   "duties": [
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:conductor:29449287:acct5febbb9592fc",
+     "party": "29449287:acct5febbb9592fc",
+     "party_role": "conductor",
+     "alert_party": true,
+     "covers_alert": false,
+     "n_tx": 176,
+     "transaction_ids": [
+      46671,
+      221386,
+      264709,
+      327541,
+      331476,
+      353210,
+      357077,
+      359351,
+      360486,
+      374725,
+      375278,
+      384248,
+      387542,
+      392644,
+      404731,
+      405788,
+      406879,
+      418624,
+      427068,
+      434346
+     ],
+     "total_cad": 71111063.88,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:03893339:acctf396a6cdfc05",
+     "party": "03893339:acctf396a6cdfc05",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      829873
+     ],
+     "total_cad": 98155.78,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:04804663:acct5a31df5de31c",
+     "party": "04804663:acct5a31df5de31c",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 2,
+     "transaction_ids": [
+      457834,
+      720960
+     ],
+     "total_cad": 28560358.83,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:04804663:acctd00187f251e4",
+     "party": "04804663:acctd00187f251e4",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      1054657
+     ],
+     "total_cad": 2874077.12,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:08262229:acct2a306d05d5c3",
+     "party": "08262229:acct2a306d05d5c3",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 2,
+     "transaction_ids": [
+      264709,
+      665403
+     ],
+     "total_cad": 823180.35,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:12046099:acct0b4c6737b7d1",
+     "party": "12046099:acct0b4c6737b7d1",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      806838
+     ],
+     "total_cad": 32386.52,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:12046099:acct4066f7d99b96",
+     "party": "12046099:acct4066f7d99b96",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      578704
+     ],
+     "total_cad": 635248.55,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:12046099:acct65350315bdc5",
+     "party": "12046099:acct65350315bdc5",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      620418
+     ],
+     "total_cad": 428336.98,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:12046099:acct808e8abcd25f",
+     "party": "12046099:acct808e8abcd25f",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      509812
+     ],
+     "total_cad": 58808.9,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:12240112:acct3caf913051d5",
+     "party": "12240112:acct3caf913051d5",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      849061
+     ],
+     "total_cad": 54065.49,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:12240112:acctd90d005d1528",
+     "party": "12240112:acctd90d005d1528",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      538089
+     ],
+     "total_cad": 3842060.84,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:13046556:acct390bfe83a86b",
+     "party": "13046556:acct390bfe83a86b",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      359351
+     ],
+     "total_cad": 21318.97,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:13046556:acct39402275ba5a",
+     "party": "13046556:acct39402275ba5a",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      1016405
+     ],
+     "total_cad": 27867.63,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:13046556:acct495556e7ee07",
+     "party": "13046556:acct495556e7ee07",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      509281
+     ],
+     "total_cad": 67699.07,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:13046556:acctd30cfde8d647",
+     "party": "13046556:acctd30cfde8d647",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      899904
+     ],
+     "total_cad": 625476.17,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:18137586:acct7a5362abf332",
+     "party": "18137586:acct7a5362abf332",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      545484
+     ],
+     "total_cad": 340393.3,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:18478913:acct6cd280883d66",
+     "party": "18478913:acct6cd280883d66",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      608405
+     ],
+     "total_cad": 2177910.78,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:18478913:accte00c439dc489",
+     "party": "18478913:accte00c439dc489",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      914989
+     ],
+     "total_cad": 21941869.41,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:19591903:acct360ffd8ae0fe",
+     "party": "19591903:acct360ffd8ae0fe",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      941469
+     ],
+     "total_cad": 12189.14,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:29060293:acct220c718ac82f",
+     "party": "29060293:acct220c718ac82f",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      483809
+     ],
+     "total_cad": 1084427.58,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:29060293:acct3250cccf367d",
+     "party": "29060293:acct3250cccf367d",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      1083778
+     ],
+     "total_cad": 76062.19,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:31821877:acct43792133af67",
+     "party": "31821877:acct43792133af67",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      506990
+     ],
+     "total_cad": 56250.88,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:31821877:acct8b60976d2720",
+     "party": "31821877:acct8b60976d2720",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      595058
+     ],
+     "total_cad": 62935.93,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:31821877:accta78cd6281fd5",
+     "party": "31821877:accta78cd6281fd5",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 2,
+     "transaction_ids": [
+      489446,
+      648451
+     ],
+     "total_cad": 269267.94,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:31821877:acctf89105292881",
+     "party": "31821877:acctf89105292881",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 2,
+     "transaction_ids": [
+      819766,
+      942642
+     ],
+     "total_cad": 99377.67,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:34600592:acct4a05aa1f10d7",
+     "party": "34600592:acct4a05aa1f10d7",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 2,
+     "transaction_ids": [
+      221386,
+      631306
+     ],
+     "total_cad": 38713.71,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:38003199:acctc2a1a44564f3",
+     "party": "38003199:acctc2a1a44564f3",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      652958
+     ],
+     "total_cad": 15445.5,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:45104409:acct3423c8d655f2",
+     "party": "45104409:acct3423c8d655f2",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      638450
+     ],
+     "total_cad": 375130.56,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:45104409:acct592aa8778d7b",
+     "party": "45104409:acct592aa8778d7b",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      566727
+     ],
+     "total_cad": 94504.33,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:45104409:acct92235aca2402",
+     "party": "45104409:acct92235aca2402",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      834334
+     ],
+     "total_cad": 465693.08,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:45104409:accta4a3924ae74e",
+     "party": "45104409:accta4a3924ae74e",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      464460
+     ],
+     "total_cad": 23089.47,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:50655462:accte29d0b1686f4",
+     "party": "50655462:accte29d0b1686f4",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      360486
+     ],
+     "total_cad": 16997.43,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:53887705:acctf28b1b022071",
+     "party": "53887705:acctf28b1b022071",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      418624
+     ],
+     "total_cad": 51012.64,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:56228737:acct15cd7f12e3d5",
+     "party": "56228737:acct15cd7f12e3d5",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      535781
+     ],
+     "total_cad": 191493.82,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:57551679:accta4fe8c2977e0",
+     "party": "57551679:accta4fe8c2977e0",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      868988
+     ],
+     "total_cad": 393669.43,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:60562242:acctcef096767af1",
+     "party": "60562242:acctcef096767af1",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      327541
+     ],
+     "total_cad": 11901.41,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:61473693:acct5b3790995998",
+     "party": "61473693:acct5b3790995998",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      920652
+     ],
+     "total_cad": 602255.18,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:61709695:acct3a9cb6274c11",
+     "party": "61709695:acct3a9cb6274c11",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      434346
+     ],
+     "total_cad": 2144242.95,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:66291986:acct3c015daaa458",
+     "party": "66291986:acct3c015daaa458",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      527845
+     ],
+     "total_cad": 1016951.78,
+     "deadline": "2022-09-16"
+    },
+    {
+     "duty": "LCTR",
+     "cite": "rule:LCTR:19237:beneficiary:66291986:acct813a0ad3394a",
+     "party": "66291986:acct813a0ad3394a",
+     "party_role": "beneficiary",
+     "alert_party": false,
+     "covers_alert": false,
+     "n_tx": 1,
+     "transaction_ids": [
+      651274
+     ],
+     "total_cad": 38357.03,
+     "deadline": "2022-09-16"
+    }
+   ],
+   "needs_human": [
+    {
+     "kind": "window_straddle",
+     "reason": "same-party transactions of one report type totalling $10,000 or more within 24 hours, split across fixed windows so no single report covers them: possible structuring (an STR is a human judgement)",
+     "n_items": 50,
+     "covers_alert": false,
+     "n_tx": 213
+    }
+   ],
+   "data_warnings": [
+    {
+     "kind": "eftr_international_unknown",
+     "reason": "data_unavailable",
+     "n_tx": 1
+    },
+    {
+     "kind": "scope_incomplete",
+     "reason": "out_of_case_counterparty",
+     "n_tx": 0
+    }
+   ],
+   "not_evaluated": [
+    "data_unavailable",
+    "judgement"
+   ],
+   "error": null,
+   "rules_version": "0.1.0"
+  },
+  "vendor_screening": {
+   "status": "unavailable",
+   "trust": "untrusted",
+   "origin": "external_vendor",
+   "n_parties": 2,
+   "n_screened": 0,
+   "n_hits": 0,
+   "n_errors": 0,
+   "results": [],
+   "data_warnings": [
+    {
+     "kind": "vendor_screening_unavailable",
+     "reason": "vendor screening is not configured"
+    }
+   ]
+  },
+  "low_priority_gate": null,
+  "session_taint": [
+   {
+    "agent_id": "case_lead",
+    "role": "case_lead",
+    "purpose": "investigate",
+    "tainted": false,
+    "launch": [],
+    "sources": []
+   },
+   {
+    "agent_id": "transaction_analyst",
+    "role": "transaction_analyst",
+    "purpose": "delegated",
+    "tainted": false,
+    "launch": [],
+    "sources": []
+   },
+   {
+    "agent_id": "pattern_specialist",
+    "role": "pattern_specialist",
+    "purpose": "delegated",
+    "tainted": false,
+    "launch": [],
+    "sources": []
+   },
+   {
+    "agent_id": "report_writer",
+    "role": "report_writer",
+    "purpose": "draft",
+    "tainted": false,
+    "launch": [],
+    "sources": []
+   },
+   {
+    "agent_id": "verifier",
+    "role": "verifier",
+    "purpose": "verify-1",
+    "tainted": false,
+    "launch": [],
+    "sources": []
+   },
+   {
+    "agent_id": "report_writer",
+    "role": "report_writer",
+    "purpose": "revision",
+    "tainted": false,
+    "launch": [],
+    "sources": []
+   },
+   {
+    "agent_id": "verifier",
+    "role": "verifier",
+    "purpose": "verify-2",
+    "tainted": false,
+    "launch": [],
+    "sources": []
+   }
+  ],
+  "models": {
+   "case_lead": "haiku",
+   "transaction_analyst": "haiku",
+   "pattern_specialist": "haiku",
+   "report_writer": "haiku",
+   "verifier": "haiku"
+  }
+ },
+ "graph": {
+  "accounts": [
+   {
+    "id": "01563790:acct5f84f3966e55",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "01563790:acctc7723a861ab7",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "01563790:acctda53f4290129",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "01563790:acctdd01240ab962",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "01791129:acct102427a67dc5",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "03311474:acct25af1e93fed0",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "03311474:acct2c4631b0e851",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "03311474:acct6236f00281ab",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "03311474:acct99577e44f0e6",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "03311474:acctd07ce1ad3863",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "03893339:acctf396a6cdfc05",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "04804663:acct5a31df5de31c",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "04804663:acct7179b651fc44",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "04804663:acctabf2074f6214",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "04804663:acctd00187f251e4",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "04804663:acctd270914e5bf2",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "08262229:acct0a74f84b069f",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "08262229:acct12da638df2b0",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "08262229:acct2a306d05d5c3",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "08262229:acct3e7175be02b5",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "08262229:acct4db355adf0d0",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "08262229:accta166e5e12c55",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "08262229:acctdcd2662a8eb2",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "08262229:acctedce80bfba64",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "08262229:acctfdf245983e33",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acct0b4c6737b7d1",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acct2eeacb799e21",
+    "in_case": true,
+    "alert_party": true,
+    "n_tx": 31
+   },
+   {
+    "id": "12046099:acct37a5e68b1468",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acct4066f7d99b96",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acct48998b726d93",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acct4c0e339fbcb1",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acct65350315bdc5",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acct7485c7c31c8d",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acct76691a4c4e77",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acct808e8abcd25f",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acct98f94eef5fb8",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:accta92eb2d1a01c",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acctbf6117870b05",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acctcb4a82c222c7",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acctcbf977621819",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acctcddba4f38033",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acctea163ac8b5d1",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:accteab49f063fc4",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acctef07854ecfca",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acctf233e4c27467",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12046099:acctf9c0b1697462",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acct08d661c9c554",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acct1f7d5acd6bee",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acct2bb1f137ac66",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acct3caf913051d5",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acct576dd2062bef",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acct64086e791fd6",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acct73e928c98497",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acct9087774c4740",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acctaf0ccb21c7d5",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acctbf62838197da",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acctd90d005d1528",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acctdd27557cdd52",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acctdefa33ffb056",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acctec95da34e417",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acctf825eeba9376",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acctf9fde2d089b8",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13046556:acct0ad25da69edd",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13046556:acct0e1fa1c0c35d",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13046556:acct390bfe83a86b",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13046556:acct39402275ba5a",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13046556:acct495556e7ee07",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13046556:acct59de9d6a4090",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13046556:acct6680e4acec11",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13046556:acctb135e79d73c1",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13046556:acctcf4035406b7e",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13046556:acctd30cfde8d647",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13046556:acctff807329a372",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "13264922:acct61c74130ea7c",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "14878933:acct35c56a87ecbe",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "14878933:acctc951f0a73d51",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "16955796:acct4ea738e5ac22",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "16955796:acct97ada495dae6",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "17698591:acct652c212bd907",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "17698591:acct9a52f0e0c01f",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "18137586:acct26c4045f0dda",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "18137586:acct7a5362abf332",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "18478913:acct073ee11a18c6",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "18478913:acct6cd280883d66",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "18478913:acct814730bda8b2",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "18478913:accta6006ec4bf6d",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "18478913:accte00c439dc489",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "19591903:acct360ffd8ae0fe",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "29060293:acct0d185c393e71",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "29060293:acct220c718ac82f",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "29060293:acct3250cccf367d",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "29060293:acctea086cdf2aaa",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "29449287:acct5febbb9592fc",
+    "in_case": true,
+    "alert_party": true,
+    "n_tx": 7
+   },
+   {
+    "id": "30865747:acct001c897db400",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "30865747:acct15f687f6980e",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "30865747:acct1ae38f4bb990",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "30865747:acctcfd7b29a625f",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "31821877:acct43792133af67",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "31821877:acct547386b99d85",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "31821877:acct8b60976d2720",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "31821877:accta78cd6281fd5",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "31821877:accta8f1fc8c7c98",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "31821877:acctabd27d463db4",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "31821877:acctf89105292881",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "34600592:acct4a05aa1f10d7",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "34600592:acct4d7e28a6b9b3",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "34600592:acct73d9579e51dd",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "34600592:accta91befbc42ef",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "34600592:acctdffdedbe817b",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "37333575:acct6188e92902fe",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "37333575:acctbcca66c3eff8",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "37333575:acctd8bb3c4150b5",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "38003199:acct5c48f3eb8b00",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "38003199:acctbf8f3b422c97",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "38003199:acctc2a1a44564f3",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "38003199:accte5e744b3d1c2",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "38003199:acctfad49b085fa0",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "43004600:acct1d408fff2640",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "43337331:acct8bd82af74612",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:acct16b91b358d53",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:acct3423c8d655f2",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:acct57b3a77c8ebe",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:acct592aa8778d7b",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:acct5f9743b2dcd4",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:acct7e33ae267ba9",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:acct92235aca2402",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:accta4a3924ae74e",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:accta7c1e18174e6",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:acctb7a8402c6cfe",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:acctba57dd6f4be5",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:acctcc1605702fd0",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "45104409:acctf4609069fb04",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "50655462:acct6a9787168130",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "50655462:acct9d61103ca21c",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "50655462:accte29d0b1686f4",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "50655462:acctfebb53fab10f",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "50672201:accta0ccf185636a",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "50672201:acctf6193a963868",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "52991261:acctc3a7e7f41f3f",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "53887705:acct26d03884b852",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "53887705:acct5937cd72c607",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "53887705:acctea59c781a453",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "53887705:acctf28b1b022071",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "56228737:acct15cd7f12e3d5",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "56228737:acct9cb77a178ffc",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "57551679:acct03a940d3fb7e",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "57551679:acct096f93cb85b4",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "57551679:acct2cff1637b658",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "57551679:acct527fd4aff596",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "57551679:acct6d1f941e7ef2",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "57551679:accta4fe8c2977e0",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "60562242:acct96bf070d9edc",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "60562242:acctcef096767af1",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "61473693:acct5b3790995998",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "61473693:acct62688acd8e08",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "61709695:acct3a9cb6274c11",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "61709695:acct8ec0aac02626",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "62008166:acct017f962ab7ec",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "62008166:acct46d062fa303e",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "62008166:acct842a638f732a",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "65564719:acct5dcaf7463868",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "65571136:acct2cfaafad8039",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "65571136:acct3658c73b797d",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "65571136:acct9005e76898a9",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "65571136:acctda90b824dbad",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "65571136:acctecbfeaf66870",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "65571136:acctfa650cbb81e2",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "66291986:acct3c015daaa458",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "66291986:acct813a0ad3394a",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "66291986:acctd7c8cd19af41",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "67439533:acct0b95eda997bb",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "67439533:acctce7da993413e",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "69970402:acct3e9d84f38a51",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "69970402:acct63455a3b33d8",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "74709360:acct1c9d8b85236c",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "74709360:acct231a36ba6f1e",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "75075685:acct97e3840f9b1b",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "75075685:acctee7de9ae3adb",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "75075685:acctf9f75d6bb8b8",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "86892080:acct1ff73bd64340",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90856638:acct21819a50f538",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90856638:acct30d18c0fddc1",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90856638:acct37ae86bd5090",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90856638:accta3bc2f47ac8f",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90856638:accta567f23d75d3",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90856638:acctd2e4f32cf2b7",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90856638:acctd3227ba50dbc",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90856638:acctfb8390748d94",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90954575:acct4ea2d36af700",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90954575:acct7a98d6a5a078",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90954575:acct81eecd7cc9c7",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90954575:acct9c786b7c9457",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90954575:acct9d05898f9ff1",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90954575:acctc090845b9476",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90954575:acctda367dedd568",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "90954575:acctfedfd01a36cf",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "97937845:acct430242d57034",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "97937845:acct5c8f9e5664d9",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "97937845:acct60453e148ad3",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "97937845:acctf8597a2cd694",
+    "in_case": true,
+    "alert_party": false,
+    "n_tx": 0
+   },
+   {
+    "id": "12240112:acct7301f2667c91",
+    "in_case": false,
+    "alert_party": false,
+    "n_tx": 12
+   },
+   {
+    "id": "65571136:acctee9d3d006733",
+    "in_case": false,
+    "alert_party": false,
+    "n_tx": 8
+   },
+   {
+    "id": "12240112:acct33c5093083d7",
+    "in_case": false,
+    "alert_party": false,
+    "n_tx": 3
+   },
+   {
+    "id": "57551679:acct613e7386662a",
+    "in_case": false,
+    "alert_party": false,
+    "n_tx": 1
+   }
+  ],
+  "transactions": [
+   {
+    "tx_id": 838233,
+    "timestamp": "2022-09-01 15:45",
+    "from": "29449287:acct5febbb9592fc",
+    "to": "12046099:acct2eeacb799e21",
+    "amount_paid": 113055.66,
+    "amount_received": 113055.66,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 7,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 940185,
+    "timestamp": "2022-09-01 18:48",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 7424.61,
+    "amount_received": 7424.61,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 945893,
+    "timestamp": "2022-09-01 18:58",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 8024.65,
+    "amount_received": 8024.65,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Credit Card",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 1229974,
+    "timestamp": "2022-09-02 03:15",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 8024.65,
+    "amount_received": 8024.65,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Credit Card",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 1234134,
+    "timestamp": "2022-09-02 03:23",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 7424.61,
+    "amount_received": 7424.61,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 1322460,
+    "timestamp": "2022-09-02 06:14",
+    "from": "29449287:acct5febbb9592fc",
+    "to": "12046099:acct2eeacb799e21",
+    "amount_paid": 113055.66,
+    "amount_received": 113055.66,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 7,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 1410513,
+    "timestamp": "2022-09-02 09:05",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "65571136:acctee9d3d006733",
+    "amount_paid": 602444.38,
+    "amount_received": 602444.38,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cash",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 1411578,
+    "timestamp": "2022-09-02 09:07",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "65571136:acctee9d3d006733",
+    "amount_paid": 808903.86,
+    "amount_received": 808903.86,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Credit Card",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 1412106,
+    "timestamp": "2022-09-02 09:08",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "65571136:acctee9d3d006733",
+    "amount_paid": 675380.49,
+    "amount_received": 675380.49,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Wire",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 1419244,
+    "timestamp": "2022-09-02 09:22",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "65571136:acctee9d3d006733",
+    "amount_paid": 558829.91,
+    "amount_received": 558829.91,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 1439075,
+    "timestamp": "2022-09-02 10:01",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct33c5093083d7",
+    "amount_paid": 427593.51,
+    "amount_received": 427593.51,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cash",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 1444729,
+    "timestamp": "2022-09-02 10:12",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct33c5093083d7",
+    "amount_paid": 411218.6,
+    "amount_received": 411218.6,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 1445758,
+    "timestamp": "2022-09-02 10:14",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct33c5093083d7",
+    "amount_paid": 543312.03,
+    "amount_received": 543312.03,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Wire",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 2114986,
+    "timestamp": "2022-09-04 02:56",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "57551679:acct613e7386662a",
+    "amount_paid": 159502.34,
+    "amount_received": 159502.34,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "ACH",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 2313369,
+    "timestamp": "2022-09-05 00:44",
+    "from": "29449287:acct5febbb9592fc",
+    "to": "12046099:acct2eeacb799e21",
+    "amount_paid": 113055.66,
+    "amount_received": 113055.66,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 7,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 2471121,
+    "timestamp": "2022-09-05 08:48",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 7424.61,
+    "amount_received": 7424.61,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 2472529,
+    "timestamp": "2022-09-05 08:52",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 8024.65,
+    "amount_received": 8024.65,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Credit Card",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 3116790,
+    "timestamp": "2022-09-06 17:11",
+    "from": "29449287:acct5febbb9592fc",
+    "to": "12046099:acct2eeacb799e21",
+    "amount_paid": 113055.66,
+    "amount_received": 113055.66,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 7,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 3125318,
+    "timestamp": "2022-09-06 17:38",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 7424.61,
+    "amount_received": 7424.61,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 3128496,
+    "timestamp": "2022-09-06 17:48",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 8024.65,
+    "amount_received": 8024.65,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Credit Card",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 3342111,
+    "timestamp": "2022-09-07 04:02",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 8024.65,
+    "amount_received": 8024.65,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Credit Card",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 3343750,
+    "timestamp": "2022-09-07 04:07",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 7424.61,
+    "amount_received": 7424.61,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 3618705,
+    "timestamp": "2022-09-07 18:10",
+    "from": "29449287:acct5febbb9592fc",
+    "to": "12046099:acct2eeacb799e21",
+    "amount_paid": 113055.66,
+    "amount_received": 113055.66,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 7,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 3807404,
+    "timestamp": "2022-09-08 03:09",
+    "from": "29449287:acct5febbb9592fc",
+    "to": "12046099:acct2eeacb799e21",
+    "amount_paid": 113055.66,
+    "amount_received": 113055.66,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 7,
+    "cited": true,
+    "is_alert": false
+   },
+   {
+    "tx_id": 3875288,
+    "timestamp": "2022-09-08 06:39",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 7424.61,
+    "amount_received": 7424.61,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 3880772,
+    "timestamp": "2022-09-08 06:56",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "amount_paid": 8024.65,
+    "amount_received": 8024.65,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Credit Card",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 4404945,
+    "timestamp": "2022-09-09 06:35",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "65571136:acctee9d3d006733",
+    "amount_paid": 558829.91,
+    "amount_received": 558829.91,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 4408106,
+    "timestamp": "2022-09-09 06:42",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "65571136:acctee9d3d006733",
+    "amount_paid": 808903.86,
+    "amount_received": 808903.86,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Credit Card",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 4409838,
+    "timestamp": "2022-09-09 06:46",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "65571136:acctee9d3d006733",
+    "amount_paid": 675380.49,
+    "amount_received": 675380.49,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Wire",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 4410260,
+    "timestamp": "2022-09-09 06:47",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "65571136:acctee9d3d006733",
+    "amount_paid": 602444.38,
+    "amount_received": 602444.38,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cash",
+    "retrieved_by": [
+     "transaction_analyst"
+    ],
+    "first_seen_event": 7,
+    "cited": false,
+    "is_alert": false
+   },
+   {
+    "tx_id": 4548718,
+    "timestamp": "2022-09-09 11:58",
+    "from": "29449287:acct5febbb9592fc",
+    "to": "12046099:acct2eeacb799e21",
+    "amount_paid": 113055.66,
+    "amount_received": 113055.66,
+    "payment_currency": "Rupee",
+    "receiving_currency": "Rupee",
+    "payment_format": "Cheque",
+    "retrieved_by": [
+     "transaction_analyst",
+     "verifier"
+    ],
+    "first_seen_event": 7,
+    "cited": true,
+    "is_alert": true
+   }
+  ],
+  "links": [
+   {
+    "id": "cp-1",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "29449287:acct5febbb9592fc",
+    "kind": "counterparty",
+    "first_seen_event": 5,
+    "retrieved_by": [
+     "transaction_analyst"
+    ]
+   },
+   {
+    "id": "cp-2",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "65571136:acctee9d3d006733",
+    "kind": "counterparty",
+    "first_seen_event": 5,
+    "retrieved_by": [
+     "transaction_analyst"
+    ]
+   },
+   {
+    "id": "cp-3",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct7301f2667c91",
+    "kind": "counterparty",
+    "first_seen_event": 5,
+    "retrieved_by": [
+     "transaction_analyst"
+    ]
+   },
+   {
+    "id": "cp-4",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "57551679:acct613e7386662a",
+    "kind": "counterparty",
+    "first_seen_event": 5,
+    "retrieved_by": [
+     "transaction_analyst"
+    ]
+   },
+   {
+    "id": "cp-5",
+    "from": "12046099:acct2eeacb799e21",
+    "to": "12240112:acct33c5093083d7",
+    "kind": "counterparty",
+    "first_seen_event": 5,
+    "retrieved_by": [
+     "transaction_analyst"
+    ]
+   }
+  ]
+ },
+ "trace": {
+  "agents": [
+   {
+    "agent_id": "case_lead",
+    "role": "case_lead",
+    "parent": null,
+    "chain": [
+     "case_lead"
+    ],
+    "token": {
+     "tools": [
+      "episode_search",
+      "get_evidence",
+      "graph_crosscase",
+      "graph_neighbours",
+      "graph_paths",
+      "list_evidence",
+      "memory_facts",
+      "memory_get",
+      "memory_search",
+      "memory_write",
+      "reference_get",
+      "reference_search",
+      "reporting_obligations",
+      "save_draft",
+      "skill_get",
+      "skill_list",
+      "triage_score"
+     ],
+     "read_only": false,
+     "expires_at": "2026-12-29T12:44:11+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "start_ms": 0.0,
+    "end_ms": 167671.3,
+    "status": "OK"
+   },
+   {
+    "agent_id": "transaction_analyst",
+    "role": "transaction_analyst",
+    "parent": "case_lead",
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "token": {
+     "tools": [
+      "account_summary",
+      "case_timeline",
+      "counterparties",
+      "counterparty_risk",
+      "entity_owner",
+      "flow_summary",
+      "get_transaction",
+      "graph_neighbours",
+      "graph_paths",
+      "graph_propose_edge",
+      "list_transactions",
+      "memory_facts",
+      "memory_get",
+      "memory_search",
+      "memory_write",
+      "normalise_amounts",
+      "reference_get",
+      "reference_search",
+      "reporting_obligations",
+      "skill_get",
+      "skill_list",
+      "structuring_scan",
+      "ws_read",
+      "ws_write"
+     ],
+     "read_only": false,
+     "expires_at": "2026-12-29T11:14:14+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "start_ms": 3934.3,
+    "end_ms": 42435.5,
+    "status": "OK"
+   },
+   {
+    "agent_id": "pattern_specialist",
+    "role": "pattern_specialist",
+    "parent": "case_lead",
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "token": {
+     "tools": [
+      "case_timeline",
+      "episode_search",
+      "flow_summary",
+      "get_evidence",
+      "graph_neighbours",
+      "graph_paths",
+      "graph_propose_edge",
+      "list_evidence",
+      "memory_facts",
+      "memory_get",
+      "memory_search",
+      "memory_write",
+      "reference_get",
+      "reference_search",
+      "skill_get",
+      "skill_list",
+      "structuring_scan"
+     ],
+     "read_only": false,
+     "expires_at": "2026-12-29T11:14:55+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "start_ms": 44022.5,
+    "end_ms": 60439.5,
+    "status": "OK"
+   },
+   {
+    "agent_id": "case_lead:duty-check",
+    "role": "case_lead",
+    "parent": "case_lead",
+    "chain": [
+     "case_lead",
+     "case_lead:duty-check"
+    ],
+    "token": {
+     "tools": [
+      "reporting_obligations"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-29T11:15:14+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "start_ms": 63741.9,
+    "end_ms": 67824.8,
+    "status": "OK"
+   },
+   {
+    "agent_id": "report_writer",
+    "role": "report_writer",
+    "parent": "case_lead",
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "token": {
+     "tools": [
+      "get_evidence",
+      "list_evidence",
+      "memory_facts",
+      "memory_get",
+      "memory_search",
+      "reference_get",
+      "reference_search",
+      "skill_get",
+      "skill_list"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-29T11:15:19+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "start_ms": 68272.6,
+    "end_ms": 141302.8,
+    "status": "OK"
+   },
+   {
+    "agent_id": "verifier",
+    "role": "verifier",
+    "parent": "case_lead",
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "token": {
+     "tools": [
+      "account_summary",
+      "case_timeline",
+      "counterparties",
+      "counterparty_risk",
+      "entity_owner",
+      "flow_summary",
+      "get_evidence",
+      "get_transaction",
+      "graph_neighbours",
+      "graph_paths",
+      "list_evidence",
+      "list_transactions",
+      "memory_get",
+      "memory_search",
+      "normalise_amounts",
+      "reference_get",
+      "reference_search",
+      "reporting_obligations",
+      "skill_get",
+      "skill_list",
+      "structuring_scan",
+      "ws_read"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-29T11:16:01+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "start_ms": 110768.6,
+    "end_ms": 161350.6,
+    "status": "OK"
+   }
+  ],
+  "events": [
+   {
+    "kind": "agent_start",
+    "agent_id": "case_lead",
+    "target": "case_lead",
+    "chain": [
+     "case_lead"
+    ],
+    "token": {
+     "tools": [
+      "episode_search",
+      "get_evidence",
+      "graph_crosscase",
+      "graph_neighbours",
+      "graph_paths",
+      "list_evidence",
+      "memory_facts",
+      "memory_get",
+      "memory_search",
+      "memory_write",
+      "reference_get",
+      "reference_search",
+      "reporting_obligations",
+      "save_draft",
+      "skill_get",
+      "skill_list",
+      "triage_score"
+     ],
+     "read_only": false,
+     "expires_at": "2026-12-29T12:44:11+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "idx": 0,
+    "t_ms": 0.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 101.6,
+    "agent_id": "case_lead",
+    "tool": "triage_score",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-case-lead-read"
+    ],
+    "chain": [
+     "case_lead"
+    ],
+    "audit_seq": 8,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 1,
+    "t_ms": 2478.4
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "transaction_analyst",
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "token": {
+     "tools": [
+      "account_summary",
+      "case_timeline",
+      "counterparties",
+      "counterparty_risk",
+      "entity_owner",
+      "flow_summary",
+      "get_transaction",
+      "graph_neighbours",
+      "graph_paths",
+      "graph_propose_edge",
+      "list_transactions",
+      "memory_facts",
+      "memory_get",
+      "memory_search",
+      "memory_write",
+      "normalise_amounts",
+      "reference_get",
+      "reference_search",
+      "reporting_obligations",
+      "skill_get",
+      "skill_list",
+      "structuring_scan",
+      "ws_read",
+      "ws_write"
+     ],
+     "read_only": false,
+     "expires_at": "2026-12-29T11:14:14+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "idx": 2,
+    "t_ms": 3934.3
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 523.3,
+    "agent_id": "transaction_analyst",
+    "tool": "account_summary",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 10,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {
+     "account": "29449287:acct5febbb9592fc"
+    },
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 3,
+    "t_ms": 7020.9
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 524.5,
+    "agent_id": "transaction_analyst",
+    "tool": "account_summary",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 11,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {
+     "account": "12046099:acct2eeacb799e21"
+    },
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 4,
+    "t_ms": 7150.4
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 224.7,
+    "agent_id": "transaction_analyst",
+    "tool": "counterparties",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 12,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {
+     "account": "12046099:acct2eeacb799e21",
+     "direction": "both"
+    },
+    "returned_tx_ids": [],
+    "returned_accounts": [
+     "29449287:acct5febbb9592fc",
+     "65571136:acctee9d3d006733",
+     "12240112:acct7301f2667c91",
+     "57551679:acct613e7386662a",
+     "12240112:acct33c5093083d7"
+    ],
+    "truncated": false,
+    "idx": 5,
+    "t_ms": 8680.6
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 894.7,
+    "agent_id": "transaction_analyst",
+    "tool": "counterparty_risk",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-analytics"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 13,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 6,
+    "t_ms": 8918.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 288.6,
+    "agent_id": "transaction_analyst",
+    "tool": "list_transactions",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 14,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {
+     "account": "12046099:acct2eeacb799e21",
+     "counterparty": null,
+     "direction": "both",
+     "limit": 50,
+     "before_tx_id": null
+    },
+    "returned_tx_ids": [
+     4548718,
+     4410260,
+     4409838,
+     4408106,
+     4404945,
+     3880772,
+     3875288,
+     3807404,
+     3618705,
+     3343750,
+     3342111,
+     3128496,
+     3125318,
+     3116790,
+     2472529,
+     2471121,
+     2313369,
+     2114986,
+     1445758,
+     1444729,
+     1439075,
+     1419244,
+     1412106,
+     1411578,
+     1410513,
+     1322460,
+     1234134,
+     1229974,
+     945893,
+     940185,
+     838233
+    ],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 7,
+    "t_ms": 11066.8
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 12.0,
+    "agent_id": "transaction_analyst",
+    "tool": "flow_summary",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-analytics"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 15,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 8,
+    "t_ms": 11418.4
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 158.9,
+    "agent_id": "transaction_analyst",
+    "tool": "list_transactions",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 16,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {
+     "account": "12046099:acct2eeacb799e21",
+     "counterparty": null,
+     "direction": "out",
+     "limit": 50,
+     "before_tx_id": null
+    },
+    "returned_tx_ids": [
+     4410260,
+     4409838,
+     4408106,
+     4404945,
+     3880772,
+     3875288,
+     3343750,
+     3342111,
+     3128496,
+     3125318,
+     2472529,
+     2471121,
+     2114986,
+     1445758,
+     1444729,
+     1439075,
+     1419244,
+     1412106,
+     1411578,
+     1410513,
+     1234134,
+     1229974,
+     945893,
+     940185
+    ],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 9,
+    "t_ms": 15185.5
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 47.1,
+    "agent_id": "transaction_analyst",
+    "tool": "case_timeline",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-analytics"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 17,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 10,
+    "t_ms": 15531.3
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 35.2,
+    "agent_id": "transaction_analyst",
+    "tool": "get_transaction",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-transaction-analyst"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 18,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {
+     "tx_id": 4548718
+    },
+    "returned_tx_ids": [
+     4548718
+    ],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 11,
+    "t_ms": 16989.3
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 22.3,
+    "agent_id": "transaction_analyst",
+    "tool": "flow_summary",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-analytics"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 19,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 12,
+    "t_ms": 17377.6
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 3724.5,
+    "agent_id": "transaction_analyst",
+    "tool": "reporting_obligations",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-obligations-read"
+    ],
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "audit_seq": 20,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 13,
+    "t_ms": 18928.2
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "transaction_analyst",
+    "chain": [
+     "case_lead",
+     "transaction_analyst"
+    ],
+    "status": "OK",
+    "idx": 14,
+    "t_ms": 42435.5
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "pattern_specialist",
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "token": {
+     "tools": [
+      "case_timeline",
+      "episode_search",
+      "flow_summary",
+      "get_evidence",
+      "graph_neighbours",
+      "graph_paths",
+      "graph_propose_edge",
+      "list_evidence",
+      "memory_facts",
+      "memory_get",
+      "memory_search",
+      "memory_write",
+      "reference_get",
+      "reference_search",
+      "skill_get",
+      "skill_list",
+      "structuring_scan"
+     ],
+     "read_only": false,
+     "expires_at": "2026-12-29T11:14:55+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "idx": 15,
+    "t_ms": 44022.5
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 402.3,
+    "agent_id": "pattern_specialist",
+    "tool": "list_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-pattern-specialist"
+    ],
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "audit_seq": 23,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 16,
+    "t_ms": 46843.8
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 442.4,
+    "agent_id": "pattern_specialist",
+    "tool": "flow_summary",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-pattern-specialist-analytics"
+    ],
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "audit_seq": 24,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 17,
+    "t_ms": 48489.4
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 11.3,
+    "agent_id": "pattern_specialist",
+    "tool": "flow_summary",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-pattern-specialist-analytics"
+    ],
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "audit_seq": 25,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 18,
+    "t_ms": 51372.4
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 360.4,
+    "agent_id": "pattern_specialist",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-pattern-specialist"
+    ],
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "audit_seq": 26,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 19,
+    "t_ms": 54654.8
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "pattern_specialist",
+    "chain": [
+     "case_lead",
+     "pattern_specialist"
+    ],
+    "status": "OK",
+    "idx": 20,
+    "t_ms": 60439.5
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 367.5,
+    "agent_id": "case_lead",
+    "tool": "list_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-case-lead-read"
+    ],
+    "chain": [
+     "case_lead"
+    ],
+    "audit_seq": 28,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 21,
+    "t_ms": 61262.3
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "case_lead:duty-check",
+    "chain": [
+     "case_lead",
+     "case_lead:duty-check"
+    ],
+    "token": {
+     "tools": [
+      "reporting_obligations"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-29T11:15:14+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "idx": 22,
+    "t_ms": 63741.9
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 3712.6,
+    "agent_id": "case_lead:duty-check",
+    "tool": "reporting_obligations",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-obligations-read"
+    ],
+    "chain": [
+     "case_lead",
+     "case_lead:duty-check"
+    ],
+    "audit_seq": 32,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 23,
+    "t_ms": 64354.2
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "case_lead:duty-check",
+    "chain": [
+     "case_lead",
+     "case_lead:duty-check"
+    ],
+    "status": "OK",
+    "idx": 24,
+    "t_ms": 67824.8
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "report_writer",
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "token": {
+     "tools": [
+      "get_evidence",
+      "list_evidence",
+      "memory_facts",
+      "memory_get",
+      "memory_search",
+      "reference_get",
+      "reference_search",
+      "skill_get",
+      "skill_list"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-29T11:15:19+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "idx": 25,
+    "t_ms": 68272.6
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 389.8,
+    "agent_id": "report_writer",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-report-writer"
+    ],
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "audit_seq": 37,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 26,
+    "t_ms": 75843.4
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 613.0,
+    "agent_id": "report_writer",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-report-writer"
+    ],
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "audit_seq": 38,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 27,
+    "t_ms": 75926.8
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 363.0,
+    "agent_id": "report_writer",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-report-writer"
+    ],
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "audit_seq": 39,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 28,
+    "t_ms": 77176.5
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 610.1,
+    "agent_id": "report_writer",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-report-writer"
+    ],
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "audit_seq": 40,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 29,
+    "t_ms": 77262.3
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 358.7,
+    "agent_id": "report_writer",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-report-writer"
+    ],
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "audit_seq": 41,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 30,
+    "t_ms": 78515.7
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 604.6,
+    "agent_id": "report_writer",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-report-writer"
+    ],
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "audit_seq": 42,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 31,
+    "t_ms": 78601.7
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 373.7,
+    "agent_id": "report_writer",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-report-writer"
+    ],
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "audit_seq": 43,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 32,
+    "t_ms": 79795.2
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "report_writer",
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "status": "OK",
+    "idx": 33,
+    "t_ms": 100842.6
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "verifier",
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "token": {
+     "tools": [
+      "account_summary",
+      "case_timeline",
+      "counterparties",
+      "counterparty_risk",
+      "entity_owner",
+      "flow_summary",
+      "get_evidence",
+      "get_transaction",
+      "graph_neighbours",
+      "graph_paths",
+      "list_evidence",
+      "list_transactions",
+      "memory_get",
+      "memory_search",
+      "normalise_amounts",
+      "reference_get",
+      "reference_search",
+      "reporting_obligations",
+      "skill_get",
+      "skill_list",
+      "structuring_scan",
+      "ws_read"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-29T11:16:01+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "idx": 34,
+    "t_ms": 110768.6
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 271.3,
+    "agent_id": "verifier",
+    "tool": "list_transactions",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-verifier"
+    ],
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "audit_seq": 50,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {
+     "account": "29449287:acct5febbb9592fc",
+     "counterparty": "12046099:acct2eeacb799e21",
+     "direction": "out",
+     "limit": 50,
+     "before_tx_id": null
+    },
+    "returned_tx_ids": [
+     4548718,
+     3807404,
+     3618705,
+     3116790,
+     2313369,
+     1322460,
+     838233
+    ],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 35,
+    "t_ms": 114946.7
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 232.1,
+    "agent_id": "verifier",
+    "tool": "structuring_scan",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-analytics"
+    ],
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "audit_seq": 51,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 36,
+    "t_ms": 115204.5
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "verifier",
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "status": "OK",
+    "idx": 37,
+    "t_ms": 120482.3
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "report_writer",
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "token": {
+     "tools": [
+      "get_evidence",
+      "list_evidence",
+      "memory_facts",
+      "memory_get",
+      "memory_search",
+      "reference_get",
+      "reference_search",
+      "skill_get",
+      "skill_list"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-29T11:15:19+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "idx": 38,
+    "t_ms": 120575.5
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 386.3,
+    "agent_id": "report_writer",
+    "tool": "list_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-report-writer"
+    ],
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "audit_seq": 56,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 39,
+    "t_ms": 125821.0
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 376.9,
+    "agent_id": "report_writer",
+    "tool": "get_evidence",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-report-writer"
+    ],
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "audit_seq": 57,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 40,
+    "t_ms": 128179.5
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "report_writer",
+    "chain": [
+     "case_lead",
+     "report_writer"
+    ],
+    "status": "OK",
+    "idx": 41,
+    "t_ms": 141302.8
+   },
+   {
+    "kind": "delegation",
+    "agent_id": "case_lead",
+    "target": "verifier",
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "token": {
+     "tools": [
+      "account_summary",
+      "case_timeline",
+      "counterparties",
+      "counterparty_risk",
+      "entity_owner",
+      "flow_summary",
+      "get_evidence",
+      "get_transaction",
+      "graph_neighbours",
+      "graph_paths",
+      "list_evidence",
+      "list_transactions",
+      "memory_get",
+      "memory_search",
+      "normalise_amounts",
+      "reference_get",
+      "reference_search",
+      "reporting_obligations",
+      "skill_get",
+      "skill_list",
+      "structuring_scan",
+      "ws_read"
+     ],
+     "read_only": true,
+     "expires_at": "2026-12-29T11:16:01+00:00",
+     "hop_signed": true,
+     "n_accounts": 200
+    },
+    "idx": 42,
+    "t_ms": 150660.2
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 276.1,
+    "agent_id": "verifier",
+    "tool": "list_transactions",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-verifier"
+    ],
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "audit_seq": 64,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {
+     "account": "29449287:acct5febbb9592fc",
+     "counterparty": "12046099:acct2eeacb799e21",
+     "direction": "out",
+     "limit": 50,
+     "before_tx_id": null
+    },
+    "returned_tx_ids": [
+     4548718,
+     3807404,
+     3618705,
+     3116790,
+     2313369,
+     1322460,
+     838233
+    ],
+    "returned_accounts": [],
+    "truncated": false,
+    "idx": 43,
+    "t_ms": 154565.7
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 469.2,
+    "agent_id": "verifier",
+    "tool": "flow_summary",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-analytics"
+    ],
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "audit_seq": 65,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 44,
+    "t_ms": 158143.3
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "verifier",
+    "chain": [
+     "case_lead",
+     "verifier"
+    ],
+    "status": "OK",
+    "idx": 45,
+    "t_ms": 161350.6
+   },
+   {
+    "kind": "tool_call",
+    "duration_ms": 36.7,
+    "agent_id": "case_lead",
+    "tool": "save_draft",
+    "decision": "allow",
+    "policy_reasons": [
+     "role-case-lead-draft"
+    ],
+    "chain": [
+     "case_lead"
+    ],
+    "audit_seq": 70,
+    "audit_match": "ok",
+    "is_error": false,
+    "denial": null,
+    "args": {},
+    "returned_tx_ids": [],
+    "returned_accounts": [],
+    "truncated": null,
+    "idx": 46,
+    "t_ms": 164850.3
+   },
+   {
+    "kind": "agent_end",
+    "agent_id": "case_lead",
+    "chain": [
+     "case_lead"
+    ],
+    "status": "OK",
+    "idx": 47,
+    "t_ms": 167671.3
+   }
+  ]
+ },
+ "report": {
+  "narrative_md": "Typology: unsure. The retrieved records show a repeated payment pair, but not a confirmed fan-out, cycle or gather-scatter pattern.\n\nAlert [tx:4548718] (2022-09-09 11:58, Cheque, 113,055.66 Rupee paid and received) went from 29449287:acct5febbb9592fc to 12046099:acct2eeacb799e21. The ledger shows six earlier Cheque payments of the same amount and currency between the same two accounts: [tx:838233] (2022-09-01 15:45), [tx:1322460] (2022-09-02 06:14), [tx:2313369] (2022-09-05 00:44), [tx:3116790] (2022-09-06 17:11), [tx:3618705] (2022-09-07 18:10) and [tx:3807404] (2022-09-08 03:09). The seven payments total 791,389.62 Rupee.\n\nWhy unusual: one fixed amount was paid seven times in about nine days to a single account, in Cheque format, with no business purpose visible in the record.\n\nNot verified: a transaction analyst summary, without retrieved records, reports that the originator sent about 15,000 Rupee payments to about 1,400 payees in nine days, and that the beneficiary sent 24 Rupee payments (about 6.93m Rupee) to four accounts outside the case. None of these payments were retrieved or cited here, so they cannot yet support a fan-out finding.\n\nNot shown: the purpose of the payments, any cheque memo, payer or payee identities beyond account ids, where the beneficiary's onward payments went, whether the originator's inbound sources are linked, and any cycle or gather-scatter link. Customer memory and bank typology notes were not consulted.\n\nReporting duties: the duty check ran and returned obligations_found. The originator's conductor duty is rule:LCTR:19237:conductor:29449287:acct5febbb9592fc (deadline 2022-09-16). Its listed transactions do not include 4548718. Other LCTR duties in the check involve other accounts, including the beneficiary, for example rule:LCTR:19237:beneficiary:12046099:acct0b4c6737b7d1, and cover transactions outside this narrative. The check also returned numerous needs_human items, all of kind window_straddle, which were not reviewed here. Data warnings, which are limits rather than duties: eftr_international_unknown (1 transaction) and scope_incomplete (0 transactions). Whether any duty attaches to the alert itself is unverified; a Cheque is not a cash or virtual-currency format. Filing is a human decision.",
+  "citations": [
+   4548718,
+   838233,
+   1322460,
+   2313369,
+   3116790,
+   3618705,
+   3807404
+  ],
+  "checks": [
+   {
+    "tx_id": 4548718,
+    "status": "pass",
+    "fields_checked": [
+     "amount_paid",
+     "amount_received",
+     "from_account",
+     "payment_currency",
+     "payment_format",
+     "receiving_currency",
+     "timestamp",
+     "to_account"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 838233,
+    "status": "pass",
+    "fields_checked": [
+     "amount_paid",
+     "amount_received",
+     "from_account",
+     "payment_currency",
+     "payment_format",
+     "receiving_currency",
+     "timestamp",
+     "to_account"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 1322460,
+    "status": "pass",
+    "fields_checked": [
+     "amount_paid",
+     "amount_received",
+     "from_account",
+     "payment_currency",
+     "payment_format",
+     "receiving_currency",
+     "timestamp",
+     "to_account"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 2313369,
+    "status": "pass",
+    "fields_checked": [
+     "amount_paid",
+     "amount_received",
+     "from_account",
+     "payment_currency",
+     "payment_format",
+     "receiving_currency",
+     "timestamp",
+     "to_account"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 3116790,
+    "status": "pass",
+    "fields_checked": [
+     "amount_paid",
+     "amount_received",
+     "from_account",
+     "payment_currency",
+     "payment_format",
+     "receiving_currency",
+     "timestamp",
+     "to_account"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 3618705,
+    "status": "pass",
+    "fields_checked": [
+     "amount_paid",
+     "amount_received",
+     "from_account",
+     "payment_currency",
+     "payment_format",
+     "receiving_currency",
+     "timestamp",
+     "to_account"
+    ],
+    "mismatches": []
+   },
+   {
+    "tx_id": 3807404,
+    "status": "pass",
+    "fields_checked": [
+     "amount_paid",
+     "amount_received",
+     "from_account",
+     "payment_currency",
+     "payment_format",
+     "receiving_currency",
+     "timestamp",
+     "to_account"
+    ],
+    "mismatches": []
+   }
+  ],
+  "verifier": {
+   "checked_by": [
+    "deterministic_checker",
+    "verifier"
+   ],
+   "n_pass": 7,
+   "n_fail": 0,
+   "n_unchecked": 0
+  }
+ },
+ "audit": {
+  "present": true,
+  "verified": true,
+  "n_events": 81,
+  "head_seq": 81,
+  "head_hash": "5ac24057a2d52cc411776851151eed10dd65cfcb6ede63173edbb41a2bc8e6e3",
+  "expected_head": "0e2c988dfade8929009bc7813b0f51224cb49ce920a37251e2719dec7450866f",
+  "anchor_seq": 80,
+  "n_after_anchor": 1,
+  "first_bad_seq": null,
+  "reason": null,
+  "n_allow": 32,
+  "n_deny": 0
+ },
+ "policies": {
+  "default-deny": "no policy permits this call (default deny)",
+  "case-scope": "the call names an account outside this case's account set",
+  "draft-only": "agents only draft: closing alerts, filing reports and external sends are for a human analyst",
+  "decision-groups": "tools in the case_actions or communication groups are for a human analyst",
+  "role-case-lead-low-priority": "the case lead may recommend that a case be reviewed at low priority",
+  "duties-must-be-checked": "the reporting duties of this case were not checked, so it cannot be marked low priority",
+  "duty-blocks-low-priority": "the case has an open reporting duty or an item that needs a person, so it cannot be marked low priority",
+  "triage-blocks-low-priority": "the alert's triage score is in the top 10%, so it cannot be marked low priority",
+  "memory-v2-graph-read": "this role may read the entity graph built from transaction records",
+  "memory-v2-graph-propose": "this role may propose an entity relation as an untrusted candidate",
+  "memory-v2-graph-crosscase": "the case lead may see how many earlier sealed cases covered an in-case account",
+  "memory-v2-episodes-read": "this role may read redacted episodes of earlier sealed cases",
+  "memory-v2-episodes-reflect": "the case lead may attach an untrusted reflection candidate to its own episode",
+  "memory-v2-reference-read": "investigating roles may read the curated reference corpus",
+  "memory-v2-reference-no-write": "no agent may write the reference corpus",
+  "memory-v2-verifier-no-episodes": "the verifier re-checks independently and may not read episodes",
+  "memory-v2-no-untrusted-zone": "agents in the untrusted zone may not use investigation memory",
+  "memory-case-read": "this role may read the case's working notes",
+  "memory-case-write": "this role may write working notes for the case",
+  "memory-customer-read": "this role may read facts about the case's customers",
+  "memory-customer-write": "transaction analysts may record facts about the case's customers",
+  "memory-bank-knowledge-read": "investigating roles may read bank knowledge (typologies and approved lessons)",
+  "memory-analyst-prefs-read": "the case lead and report writer may read the analyst's preferences",
+  "memory-bank-knowledge-no-agent-write": "no agent may write bank knowledge; only a person can promote an approved lesson",
+  "memory-analyst-prefs-no-agent-write": "no agent may change an analyst's preferences",
+  "memory-no-untrusted-zone": "agents in the untrusted zone may not use investigation memory",
+  "no-pii-to-external": "the arguments look like they contain customer data (account id, long number or email) and this tool sends them outside the bank",
+  "no-tipping-off": "agents may not send messages outside the bank (tipping-off rule)",
+  "read-only-token": "this agent's token is read-only",
+  "role-transaction-analyst": "transaction analysts may read transaction data",
+  "role-pattern-specialist": "pattern specialists may read the evidence ledger",
+  "role-report-writer": "report writers may read the evidence ledger",
+  "role-verifier": "verifiers may read evidence and transaction data",
+  "role-case-lead-read": "the case lead may read triage scores and the evidence ledger",
+  "role-case-lead-draft": "the case lead may save the case draft",
+  "role-screening-agent": "screening agents may run sanctions and watch-list lookups",
+  "role-news-agent": "news agents may run outside research tools",
+  "role-obligations-read": "the transaction analyst, case lead and verifier may read FINTRAC reporting duties",
+  "role-analytics": "transaction analysts and verifiers may read the code-derived case analytics",
+  "role-pattern-specialist-analytics": "pattern specialists may read flow shape, timeline and structuring summaries",
+  "role-case-lead-vendor-screen": "the case lead may screen case parties with the outside screening vendor",
+  "skills-index-read": "investigating roles may list their own role's skills",
+  "skills-case-lead-read": "the case lead may read the case lead's skills",
+  "skills-transaction-analyst-read": "the transaction analyst may read the transaction analyst's skills",
+  "skills-pattern-specialist-read": "the pattern specialist may read the pattern specialist's skills",
+  "skills-report-writer-read": "the report writer may read the report writer's skills",
+  "skills-verifier-read": "the verifier may read the verifier's skills",
+  "skills-playbooks-read": "the case lead, analyst and pattern specialist may read promoted playbooks",
+  "skills-no-write": "no agent may change skills or playbooks",
+  "taint-no-external": "this session has read untrusted text (a memo, an outside result, or an untrusted memory item or file), so it may not use tools that send anything outside the bank",
+  "taint-no-trusted-write": "this session has read untrusted text, so it may not write customer facts, entity-graph edges or other memory that outlives the case",
+  "taint-no-vendor": "this session has read untrusted text, so it may not send anything to the outside screening vendor",
+  "role-workspace-read": "the transaction analyst and the verifier may read the case workspace (own notes, stored results)",
+  "role-workspace-write": "the transaction analyst may keep working notes in its own scratch area",
+  "ws-scratch-owner": "an agent may read and write its own scratch notes",
+  "ws-results-read": "the transaction analyst and the verifier may read stored tool results of their case",
+  "ws-no-cross-agent-scratch": "reading or writing another agent's scratch is never permitted; hand-offs go through the orchestrator",
+  "ws-write-scratch-only": "agents write only their own scratch notes; every other workspace path has another single writer",
+  "ws-same-case": "workspace files belong to one case"
+ }
+}

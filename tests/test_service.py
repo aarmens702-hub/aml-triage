@@ -20,20 +20,20 @@ from aml_triage.service.runs import RunManager, RunOutcome
 REPO = Path(__file__).resolve().parents[1]
 CASES = REPO / "ui" / "public" / "cases"
 # internal alert ids (edge_ids) chosen so a leak is easy to grep for
-EDGE = {4344122: 9876501, 4455549: 9876502, 5550001: 9876503, 5550002: 9876504}
+EDGE = {4890467: 9876501, 4548718: 9876502, 5550001: 9876503, 5550002: 9876504}
 
 
 def make_queue() -> AlertQueue:
     rows = [
         {
-            "alert_tx": 4344122,
+            "alert_tx": 4890467,
             "reranker_score": 0.99,
             "detector_score": 0.9,
             "percentile": 99.9,
             "calibrated_probability": 0.71,
             "reasons": ["u_out_cp_6h = 7", "same_bank = 0"],
         },
-        {"alert_tx": 4455549, "reranker_score": 0.95, "detector_score": 0.8, "percentile": 98.0},
+        {"alert_tx": 4548718, "reranker_score": 0.95, "detector_score": 0.8, "percentile": 98.0},
         {"alert_tx": 5550001, "reranker_score": 0.97, "detector_score": 0.7, "percentile": 99.0},
         {"alert_tx": 5550002, "reranker_score": 0.50, "detector_score": 0.6, "percentile": 50.0},
     ]
@@ -73,7 +73,7 @@ def test_queue_is_ranked_and_opaque(replay_client):
     assert r.status_code == 200
     body = r.json()
     txs = [i["alert_tx"] for i in body["items"]]
-    assert txs == [4344122, 5550001, 4455549, 5550002]  # reranker score, best first
+    assert txs == [4890467, 5550001, 4548718, 5550002]  # reranker score, best first
     assert [i["rank"] for i in body["items"]] == [1, 2, 3, 4]
     assert body["columns"] == {"calibrated_probability": True, "reasons": True}
     assert body["items"][0]["reasons"][0]["text"] == "u_out_cp_6h = 7"
@@ -83,7 +83,7 @@ def test_queue_is_ranked_and_opaque(replay_client):
     for e in EDGE.values():
         assert str(e) not in r.text
     page = c.get("/api/queue?limit=2&offset=1").json()
-    assert [i["alert_tx"] for i in page["items"]] == [5550001, 4455549]
+    assert [i["alert_tx"] for i in page["items"]] == [5550001, 4548718]
 
 
 def test_queue_load_from_parquet(tmp_path):
@@ -160,7 +160,7 @@ def test_start_validation(replay_client):
 
 def test_run_streams_ordered_events_and_case_file(replay_client):
     c, mgr = replay_client
-    r = c.post("/api/investigations", json={"alert_tx": 4344122})
+    r = c.post("/api/investigations", json={"alert_tx": 4890467})
     assert r.status_code == 202
     run = r.json()
     assert run["status"] in ("queued", "running")
@@ -173,7 +173,7 @@ def test_run_streams_ordered_events_and_case_file(replay_client):
     assert "run_error" not in types
     started = events[1]
     assert started["review"] == "none" and started["runner"] == "replay"
-    assert started["replay_of"] == "case-tx4344122-20261214T045821Z-3c35"
+    assert started["replay_of"] == "case-20261229T103506Z-e8cd16d9f983"
     assert all(e["schema"] == ev.SCHEMA and e["run_id"] == run["run_id"] for e in events)
     # agent_started before that agent's tool calls; steps open before they close
     seen_agents, open_steps = set(), []
@@ -224,14 +224,14 @@ def test_unrecorded_alert_says_it_is_a_replay(replay_client):
     c, _ = replay_client
     run = c.post("/api/investigations", json={"alert_tx": 5550002}).json()
     events = stream(c, run["run_id"])
-    assert events[1]["replay_of"] == "case-tx4344122-20261214T045821Z-3c35"  # the default
+    assert events[1]["replay_of"] == "case-20261229T103506Z-e8cd16d9f983"  # the default
     assert events[-1]["type"] == "run_finished"
 
 
 def test_recorded_cases_are_served(replay_client):
     c, _ = replay_client
-    b = c.get("/api/cases/case-tx4455549-20261214T045443Z-29a2").json()
-    assert b["case"]["alert"]["tx_id"] == 4455549
+    b = c.get("/api/cases/case-20261229T104410Z-e42dcf51e68e").json()
+    assert b["case"]["alert"]["tx_id"] == 4548718
     assert c.get("/api/cases/..%2Fpackage.json").status_code == 404
 
 
@@ -280,7 +280,7 @@ def test_one_investigation_at_a_time(tmp_path):
     mgr = RunManager(runner, make_queue(), tmp_path / "store")
     with TestClient(create_app(mgr, recorded=None)) as c:
         ids = []
-        for tx in (4344122, 4455549, 5550001):
+        for tx in (4890467, 4548718, 5550001):
             r = c.post("/api/investigations", json={"alert_tx": tx})
             assert r.status_code == 202
             ids.append(r.json()["run_id"])
@@ -297,7 +297,7 @@ def test_one_investigation_at_a_time(tmp_path):
         health = c.get("/api/health").json()
         assert health["busy"] is False and health["runner"] == "slow"
     assert runner.max_active == 1
-    assert runner.order == [4344122, 4455549, 5550001]
+    assert runner.order == [4890467, 4548718, 5550001]
 
 
 # ---- hygiene ------------------------------------------------------------------------------------
@@ -416,10 +416,10 @@ class FailingRunner:
 def test_bad_runs_end_in_run_error(tmp_path, runner):
     mgr = RunManager(runner, make_queue(), tmp_path / "store")
     with TestClient(create_app(mgr, recorded=None)) as c:
-        run = c.post("/api/investigations", json={"alert_tx": 4344122}).json()
+        run = c.post("/api/investigations", json={"alert_tx": 4890467}).json()
         events = stream(c, run["run_id"])
         assert events[-1]["type"] == "run_error"
-        assert str(EDGE[4344122]) not in json.dumps(events)
+        assert str(EDGE[4890467]) not in json.dumps(events)
         assert "/Users/" not in events[-1]["message"]
         assert c.get("/api/runs/" + run["run_id"]).json()["status"] == "error"
         assert not (mgr.store / "cases" / "case-bl.json").exists()
@@ -446,7 +446,7 @@ def _drive_review(tmp_path, decision: dict | None, timeout: float | None = None)
         mgr = RunManager(runner, make_queue(), tmp_path / "store", review_timeout_s=timeout)
         await mgr.start()
         try:
-            run, _ = mgr.submit(4455549)
+            run, _ = mgr.submit(4548718)
             for _ in range(2000):
                 if run.status == "awaiting_review" or run.done:
                     break
@@ -501,13 +501,13 @@ def test_restart_reloads_history_and_fails_cut_runs(tmp_path):
     store = tmp_path / "store"
     mgr = RunManager(SlowRunner(), make_queue(), store)
     with TestClient(create_app(mgr, recorded=None)) as c:
-        done = c.post("/api/investigations", json={"alert_tx": 4344122}).json()["run_id"]
+        done = c.post("/api/investigations", json={"alert_tx": 4890467}).json()["run_id"]
         stream(c, done)
     # fake a run that was mid-flight when the process died
     cut = store / "runs" / "run-20261228T000000Z-deadbeef"
     cut.mkdir(parents=True)
     (cut / "run.json").write_text(
-        json.dumps({"run_id": cut.name, "alert_tx": 4455549, "status": "running"})
+        json.dumps({"run_id": cut.name, "alert_tx": 4548718, "status": "running"})
     )
     (cut / "events.jsonl").write_text("")
     mgr2 = RunManager(SlowRunner(), make_queue(), store)
@@ -516,7 +516,7 @@ def test_restart_reloads_history_and_fails_cut_runs(tmp_path):
         assert runs[done]["status"] == "case_file_ready"
         assert runs[cut.name]["status"] == "error"
         assert stream(c, cut.name)[-1]["type"] == "run_error"
-        assert c.get("/api/cases/case-slow-4344122").status_code == 200
+        assert c.get("/api/cases/case-slow-4890467").status_code == 200
 
 
 def test_from_audit_record():
@@ -650,3 +650,116 @@ def test_queue_caps_the_calibrated_probability_like_the_triage_tool():
         ]
     )
     assert [i["calibrated_probability"] for i in q.items] == [P_CAP, 0.4, None]
+
+
+# ---- duty check and one-call hops (2026-12-29 real run) -----------------------------------------
+
+
+def test_replay_closes_the_duty_check_and_sends_obligations(replay_client):
+    """The orchestrator's one-call hops end in agent_finished; the duty check's counts arrive in
+    a report_updated (live Obligations panel); the step strip shows the obligations step."""
+    c, _ = replay_client
+    run = c.post("/api/investigations", json={"alert_tx": 4890467}).json()
+    events = stream(c, run["run_id"])
+    started = {e["agent_id"] for e in events if e["type"] == "agent_started"}
+    finished = {e["agent_id"] for e in events if e["type"] == "agent_finished"}
+    assert "case_lead:duty-check" in started
+    assert started <= finished  # no agent is left active
+    steps = [e["step"] for e in events if e["type"] == "step_started"]
+    assert "obligations" in steps
+    obl = [e["obligations"] for e in events if e["type"] == "report_updated" and "obligations" in e]
+    assert obl and obl[0]["duties_checked"] is True and obl[0]["open_duties"] > 0
+    assert len(obl[0]["duties"]) <= ev.MAX_DUTIES
+    assert all(set(d) <= set(ev.DUTY_KEYS) for d in obl[0]["duties"])
+    issues = [e for e in events if e["type"] == "report_updated" and "open_issues" in e][-1]
+    texts = [i["text"] for i in issues["open_issues"]]
+    assert len(texts) == len(set(texts))
+
+
+def test_audit_tail_closes_one_call_hops():
+    for agent in sorted(ev.ONE_CALL_HOPS):
+        out = ev.from_audit_record(
+            {
+                "type": "tool_call",
+                "agent_id": agent,
+                "chain": ["case_lead", agent],
+                "tool": "reporting_obligations",
+                "decision": "allow",
+                "seq": 3,
+            }
+        )
+        assert [e["type"] for e in out] == ["tool_call", "agent_finished"]
+        assert out[1]["agent_id"] == agent and out[1]["status"] == "OK"
+    denied = ev.from_audit_record(
+        {"type": "tool_call", "agent_id": "case_lead:low-priority", "decision": "deny"}
+    )
+    assert denied[1]["status"] == "ERROR"
+    lead = ev.from_audit_record({"type": "tool_call", "agent_id": "case_lead", "decision": "allow"})
+    assert [e["type"] for e in lead] == ["tool_call"]  # a model agent is closed by its own run
+    dele = ev.from_audit_record(
+        {"type": "delegation", "from": "case_lead", "to": "case_lead:duty-check", "chain": []}
+    )
+    assert dele[0]["role"] == "case_lead"
+
+
+def test_report_updated_obligations_and_issues_are_cleaned():
+    duty = {
+        "duty": "LCTR",
+        "cite": "rule:LCTR:19237:conductor:36265193:acct547893891c48",
+        "party": "36265193:acct547893891c48",
+        "alert_party": True,
+        "transaction_ids": list(range(50)),
+        "input_sha256": "f" * 64,
+    }
+    p = ev.clean_payload(
+        {
+            "type": "report_updated",
+            "obligations": {
+                "duties_checked": True,
+                "open_duties": 99,
+                "duties": [duty] * 60,
+                "needs_human": [{"kind": "window_straddle", "reason": "see /Users/x/y/z", "x": 1}],
+                "checker_sha256": "a" * 64,
+                "label": "untrusted",
+            },
+            "open_issues": [
+                {"id": "OI-1", "text": "verifier: same", "rounds": [1]},
+                {"id": "OI-2", "text": "verifier:  same", "rounds": [2]},
+            ],
+        }
+    )
+    o = p["obligations"]
+    assert "checker_sha256" not in o and "label" not in o
+    assert len(o["duties"]) == ev.MAX_DUTIES and "input_sha256" not in o["duties"][0]
+    assert len(o["duties"][0]["transaction_ids"]) == 20
+    assert o["needs_human"] == [{"kind": "window_straddle", "reason": "see <path>"}]
+    assert p["open_issues"] == [{"id": "OI-2", "text": "verifier:  same", "rounds": [1, 2]}]
+
+
+def test_graph_runner_adds_duty_check_counts(tmp_path):
+    from aml_triage.service.runners import GraphRunner, obligations_from_facts
+
+    root = tmp_path / "cases"
+    (root / "case-x").mkdir(parents=True)
+    (root / "case-x" / "case_facts.json").write_text(
+        json.dumps(
+            {"duties_checked": True, "open_duties": 5, "needs_human": 2, "n_data_warnings": 1}
+        )
+    )
+    got: list[dict] = []
+    emit = GraphRunner(object(), root)._with_obligations(got.append)
+    emit({"type": "case_opened", "case_id": "case-x"})
+    emit({"type": "agent_finished", "agent_id": "case_lead:duty-check", "status": "OK"})
+    assert got[-1] == {
+        "type": "report_updated",
+        "obligations": {
+            "ran": True,
+            "duties_checked": True,
+            "open_duties": 5,
+            "needs_human_count": 2,
+            "n_data_warnings": 1,
+            "status": "obligations_found",
+        },
+    }
+    assert ev.clean_payload(got[-1])["obligations"]["open_duties"] == 5
+    assert obligations_from_facts({})["status"] == "not_checked"

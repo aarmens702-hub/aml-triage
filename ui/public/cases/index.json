@@ -10,23 +10,32 @@
       "generated_at": "2026-12-14T05:16:31.726043Z"
     },
     {
-      "case_id": "case-tx4455549-20261214T045443Z-29a2",
-      "file": "case-tx4455549-20261214T045443Z-29a2.json",
+      "case_id": "case-20261229T103506Z-e8cd16d9f983",
+      "file": "case-20261229T103506Z-e8cd16d9f983.json",
       "fixture": false,
       "recommendation": "escalate_for_review",
       "typology": "gather-scatter",
-      "alert_tx": 4455549,
-      "generated_at": "2026-12-14T05:22:42.671840Z"
+      "alert_tx": 4890467,
+      "generated_at": "2026-12-29T10:59:08.641342Z",
+      "default": true
     },
     {
-      "case_id": "case-tx4344122-20261214T045821Z-3c35",
-      "file": "case-tx4344122-20261214T045821Z-3c35.json",
+      "case_id": "case-20261229T103951Z-5261cb4d24a0",
+      "file": "case-20261229T103951Z-5261cb4d24a0.json",
       "fixture": false,
       "recommendation": "escalate_for_review",
-      "typology": "gather-scatter",
-      "alert_tx": 4344122,
-      "generated_at": "2026-12-14T05:22:42.540832Z",
-      "default": true
+      "typology": "fan-out",
+      "alert_tx": 4549180,
+      "generated_at": "2026-12-29T10:59:08.827209Z"
+    },
+    {
+      "case_id": "case-20261229T104410Z-e42dcf51e68e",
+      "file": "case-20261229T104410Z-e42dcf51e68e.json",
+      "fixture": false,
+      "recommendation": "escalate_for_review",
+      "typology": "unsure",
+      "alert_tx": 4548718,
+      "generated_at": "2026-12-29T10:59:08.914321Z"
     }
   ]
 }

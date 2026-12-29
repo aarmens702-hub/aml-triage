@@ -322,8 +322,21 @@ def test_every_shipped_bundle_is_clean():
         assert hexes <= {b["audit"]["head_hash"], b["audit"]["expected_head"]}
         if not b["fixture"]:
             assert b["audit"]["verified"] is True
-            assert b["case"]["case_id"].startswith(f"case-tx{b['case']['alert']['tx_id']}-")
+            # opaque case ids: the stamp + hex form, or the alert tx swapped in for the edge_id
+            cid = b["case"]["case_id"]
+            assert re.fullmatch(r"case-\d{8}T\d{6}Z-[0-9a-f]{12}", cid) or cid.startswith(
+                f"case-tx{b['case']['alert']['tx_id']}-"
+            )
             assert b["report"]["verifier"]["n_unchecked"] == 0
+            # accounts are aliases only (`<8 digits>:acct<12 hex>`), never raw HI-Small ids
+            assert not export_case.RAW_ACCOUNT_RE.search(text), entry["file"]
+            for acct in re.findall(r"(?<![0-9A-Za-z:])[0-9]+:acct[0-9A-Za-z]+", text):
+                assert re.fullmatch(r"[0-9]{8}:acct[0-9a-f]{12}", acct), (entry["file"], acct)
+            # every agent that started is closed (the duty-check hop included)
+            ended = {e["agent_id"] for e in b["trace"]["events"] if e["kind"] == "agent_end"}
+            assert {a["agent_id"] for a in b["trace"]["agents"]} <= ended
+            texts = [i["text"] for i in b["case"]["open_issues"]]
+            assert len(texts) == len(set(texts))
 
 
 def _orchestrator_shape(case_dir):
@@ -488,3 +501,155 @@ def test_verifier_run_ledger_and_counterparty_links(case_dir):
     assert "0099:8104E7A50" in {lk["to"] for lk in links}
     accts = {a["id"] for a in b["graph"]["accounts"]}
     assert all(lk["to"] in accts for lk in links)
+
+
+# ---- 2026-12-29: deduped issues, closed one-call hops, the workflow's own checks ----------------
+
+
+def test_identical_open_issues_are_merged_with_their_rounds(case_dir):
+    rep = json.loads((case_dir / "report.json").read_text())
+    text = "verifier: an independent re-check judged the typology as 'fan-out', not 'gather'"
+    rep["open_issues"] = [text, "citation check: amount differs"]
+    rep["verification"]["open_issues"] = [text]  # the orchestrator copies its issues here
+    rep["verifications"] = [
+        {"round": 1, "typology": "fan-out", "issues": []},
+        {"round": 2, "typology": "fan-out", "issues": []},
+    ]
+    rep["checks"] = [{"round": 2, "issues": [{"text": "amount differs"}]}]
+    (case_dir / "report.json").write_text(json.dumps(rep))
+    issues = export_case.build_bundle(case_dir)["case"]["open_issues"]
+    typ = [i for i in issues if i["text"] == text]
+    assert len(typ) == 1 and typ[0]["rounds"] == [1, 2]
+    amount = next(i for i in issues if i["text"] == "citation check: amount differs")
+    assert amount["rounds"] == [2]
+    assert len({i["id"] for i in issues}) == len(issues)
+
+
+def test_audit_only_one_call_hop_is_closed():
+    calls = [
+        {
+            "type": "tool_call",
+            "agent_id": "case_lead:duty-check",
+            "chain": ["case_lead", "case_lead:duty-check"],
+            "decision": "allow",
+            "tool": "reporting_obligations",
+            "seq": 30,
+            "ts": "2026-12-29T10:36:10.542Z",
+        }
+    ]
+    dele = [{"type": "delegation", "to": "case_lead:duty-check", "ts": "2026-12-29T10:36:09.48Z"}]
+    agents = export_case.build_agents([], calls, audit_delegations=dele)
+    a = agents["case_lead:duty-check"]
+    assert a["status"] == "OK" and a["parent"] == "case_lead"
+    assert a["start_ms"] < a["end_ms"]
+    events, _ = export_case.build_events([], calls, [], agents, {})
+    assert [e["kind"] for e in events] == ["delegation", "tool_call", "agent_end"]
+    denied = [{**calls[0], "decision": "deny"}]
+    assert export_case.build_agents([], denied)["case_lead:duty-check"]["status"] == "ERROR"
+
+
+def test_workflow_checks_are_exported_without_digests_or_labels(case_dir):
+    party = "36265193:acct547893891c48"
+    other = "14883559:acct4880615420ba"
+    rep = json.loads((case_dir / "report.json").read_text())
+    rep["obligations"] = {
+        "ran": True,
+        "duties_checked": True,
+        "status": "obligations_found",
+        "open_duties": 3,
+        "needs_human_count": 2,
+        "n_data_warnings": 1,
+        "duties": [
+            {"id": f"LCTR:19237:beneficiary:{other}", "duty": "LCTR",
+             "cite": f"rule:LCTR:19237:beneficiary:{other}", "transaction_ids": [1],
+             "total_cad": "100.50", "deadline": "2022-09-16"},
+            {"id": f"LCTR:19237:conductor:{party}", "duty": "LCTR",
+             "cite": f"rule:LCTR:19237:conductor:{party}", "transaction_ids": list(range(30)),
+             "total_cad": "9.0", "deadline": "2022-09-16"},
+        ],
+        "needs_human": [
+            {"kind": "window_straddle", "reason": "split", "transaction_ids": [1, 2]},
+            {"kind": "window_straddle", "reason": "split", "transaction_ids": [2, 3]},
+        ],
+        "data_warnings": [{"kind": "eftr_international_unknown", "reason": "data_unavailable",
+                           "transaction_ids": [4, 5]}],
+        "not_evaluated": [{"reason": "judgement"}],
+        "input_sha256": "a" * 64,
+        "checker_sha256": "b" * 64,
+        "error": None,
+        "agent_id": "case_lead:duty-check",
+    }  # fmt: skip
+    rep["vendor_screening"] = {
+        "status": "screened",
+        "label": "untrusted",
+        "origin": "external_vendor",
+        "n_parties": 2,
+        "n_screened": 2,
+        "n_hits": 1,
+        "results": [
+            {"account": party, "hit": True, "matches": [{"list": "ofac", "entry_id": "x"}]}
+        ],
+        "errors": [],
+        "data_warnings": [],
+    }
+    rep["low_priority_gate"] = {
+        "ran": True,
+        "allowed": False,
+        "decision": "deny",
+        "policy_reasons": ["lp-top-decile"],
+        "error": "denied at /Users/x/secret/path",
+        "source": "policy:lp-top-decile",
+        "case_facts": {"mac": "hmac-sha256:" + "c" * 64},
+    }
+    rep["session_taint"] = [
+        {"agent_id": "report_writer", "role": "report_writer", "purpose": "draft",
+         "launch": ["upstream"], "tainted": True, "sources": ["memo_text"]},
+    ]  # fmt: skip
+    rep["models"] = {"case_lead": "haiku", "verifier": "sonnet"}
+    (case_dir / "report.json").write_text(json.dumps(rep))
+    case = json.loads((case_dir / "case.json").read_text())
+    case["alert"]["to_account"] = party
+    (case_dir / "case.json").write_text(json.dumps(case))
+
+    b = export_case.build_bundle(case_dir)
+    text = json.dumps(b)
+    assert "a" * 64 not in text and "hmac" not in text and "/Users/" not in text
+    assert not (_keys(b) & export_case.FORBIDDEN_KEYS)
+    o = b["case"]["obligations"]
+    assert [d["party"] for d in o["duties"]] == [party, other]  # alert's party first
+    assert o["duties"][0]["alert_party"] is True and o["n_alert_party_duties"] == 1
+    assert o["duties"][0]["n_tx"] == 30 and len(o["duties"][0]["transaction_ids"]) == 20
+    assert o["duties"][1]["total_cad"] == 100.5
+    assert o["needs_human"] == [
+        {"kind": "window_straddle", "reason": "split", "n_items": 2, "covers_alert": False,
+         "n_tx": 3}
+    ]  # fmt: skip
+    assert o["data_warnings"] == [
+        {"kind": "eftr_international_unknown", "reason": "data_unavailable", "n_tx": 2}
+    ]
+    assert o["not_evaluated"] == ["judgement"]
+    v = b["case"]["vendor_screening"]
+    assert v["trust"] == "untrusted" and v["n_hits"] == 1
+    assert v["results"] == [
+        {"account": party, "hit": True, "matches": [{"list": "ofac", "category": None}]}
+    ]
+    g = b["case"]["low_priority_gate"]
+    assert (g["allowed"], g["rule"], g["decision"]) == (False, "lp-top-decile", "deny")
+    assert b["case"]["session_taint"][0]["tainted"] is True
+    assert b["case"]["session_taint"][0]["sources"] == ["memo_text"]
+    assert b["case"]["models"] == {"case_lead": "haiku", "verifier": "sonnet"}
+
+
+def test_claims_are_exported_when_the_report_has_them(case_dir):
+    rep = json.loads((case_dir / "report.json").read_text())
+    rep["claims"] = [
+        {"id": 1, "kind": "flow", "status": "pass", "verdict": "supported", "taint": ["memo_text"],
+         "tx_ids": [5121702], "issues": []},
+        {"id": 2, "kind": "judgement", "status": "pass", "verdict": None, "flag": "analyst_opinion",
+         "taint": ["writer_judgement"], "text": "free text is not exported"},
+    ]  # fmt: skip
+    (case_dir / "report.json").write_text(json.dumps(rep))
+    claims = export_case.build_bundle(case_dir)["report"]["claims"]
+    assert [c["id"] for c in claims] == [1, 2]
+    assert claims[0]["taint"] == ["memo_text"] and claims[1]["flag"] == "analyst_opinion"
+    assert "text" not in claims[1]

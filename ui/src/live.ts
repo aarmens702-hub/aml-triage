@@ -2,9 +2,13 @@
 // into a partial case bundle so the replay components can render a run while it happens.
 
 import {
-  SCHEMA, safeRecommendation, type Account, type Agent, type Bundle, type CitationCheck, type CpLink,
-  type OpenIssue, type Token, type TraceEvent, type Tx,
+  SCHEMA, dedupeIssues, safeRecommendation, type Account, type Agent, type Bundle, type CitationCheck,
+  type CpLink, type Obligations, type OpenIssue, type Token, type TraceEvent, type Tx,
 } from "./bundle";
+
+/** The orchestrator's one-call gateway hops (`case_lead:duty-check`, `:low-priority`,
+ *  `:vendor-screen`, `:triage-read`): a role id with a `:<purpose>` suffix. */
+const isOneCallHop = (id: string): boolean => /^[a-z_]+:[a-z-]+$/.test(id);
 
 export const EVENTS_SCHEMA = "mailo-events/1";
 export const TERMINAL = new Set(["run_finished", "run_error"]);
@@ -81,6 +85,8 @@ function emptyBundle(runId: string): Bundle {
         verifier_agrees: null, views: {} },
       open_issues: [],
       run: { model: null, n_agent_runs: null, wall_s: null, revised: null },
+      obligations: null, vendor_screening: null, low_priority_gate: null, session_taint: [],
+      models: {},
     },
     graph: { accounts: [], transactions: [], links: [] },
     trace: { agents: [], events: [] },
@@ -108,6 +114,15 @@ export function foldEvents(runId: string, events: LiveEvent[]): { meta: RunMeta;
   const trace: TraceEvent[] = [];
   let cpN = 0;
   let recommendation: unknown = null;
+  // Close agents that will get no agent_finished (a one-call hop once its step is over; every
+  // agent once the run ends), so the trace never shows them active forever.
+  const closeAgents = (t: number, which: (a: Agent) => boolean, status: string) => {
+    for (const a of agents.values()) {
+      if (a.status !== "running" || !which(a)) continue;
+      agents.set(a.agent_id, { ...a, end_ms: t, status });
+      trace.push({ idx: trace.length, t_ms: t, kind: "agent_end", agent_id: a.agent_id, chain: a.chain, status });
+    }
+  };
 
   for (const e of events) {
     const t = e.t_ms;
@@ -137,6 +152,7 @@ export function foldEvents(runId: string, events: LiveEvent[]): { meta: RunMeta;
         break;
       case "step_finished":
         meta.steps[String(e.step)] = e.status === "error" ? "error" : "done";
+        closeAgents(t, (a) => isOneCallHop(a.agent_id), e.status === "error" ? "ERROR" : "OK");
         break;
       case "agent_started": {
         const id = String(e.agent_id);
@@ -214,10 +230,15 @@ export function foldEvents(runId: string, events: LiveEvent[]): { meta: RunMeta;
             views: isObj((e.typology as Obj).views) ? ((e.typology as Obj).views as Record<string, string>) : {} };
         }
         if (Array.isArray(e.open_issues)) {
-          b.case.open_issues = (e.open_issues as Partial<OpenIssue>[]).map((i, n) => ({
-            id: i.id ?? `OI-${n + 1}`, severity: i.severity ?? "medium", raised_by: i.raised_by ?? null,
-            text: i.text ?? "",
-          }));
+          b.case.open_issues = dedupeIssues((e.open_issues as Partial<OpenIssue>[]).map((i, n) => ({
+            id: i.id ?? `OI-${n + 1}`,
+            severity: i.severity === "high" || i.severity === "low" ? i.severity : "medium",
+            raised_by: i.raised_by ?? null, text: i.text ?? "",
+            ...(Array.isArray(i.rounds) ? { rounds: i.rounds } : {}),
+          })));
+        }
+        if (isObj(e.obligations)) {
+          b.case.obligations = { ...(b.case.obligations ?? {}), ...(e.obligations as Obj) } as Obligations;
         }
         if (e.recommendation != null) recommendation = e.recommendation;
         break;
@@ -236,11 +257,13 @@ export function foldEvents(runId: string, events: LiveEvent[]): { meta: RunMeta;
         meta.reviewRecorded = { decision: String(e.decision), approver: String(e.approver ?? "") };
         break;
       case "run_finished":
+        closeAgents(t, () => true, "OK");
         meta.status = "case_file_ready";
         meta.caseFile = str(e.case_file);
         if (e.recommendation != null) recommendation = e.recommendation;
         break;
       case "run_error":
+        closeAgents(t, () => true, "ERROR");
         meta.status = "error";
         meta.error = str(e.message) ?? "the run failed";
         break;
