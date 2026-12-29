@@ -8,7 +8,8 @@ Three modules under `src/aml_triage/core/` that the MCP gateway (`core/gateway.p
 | `core/identity.py` | Per-agent keys and per-hop attenuating capability tokens (Biscuit) | Identity |
 | `core/audit.py` | Tamper-evident, hash-chained JSONL audit log | Observability (audit side) |
 | `core/tracing.py` | OpenTelemetry SDK with a local JSONL span exporter | Observability (traces) |
-| `tests/test_identity.py`, `test_audit.py`, `test_tracing.py` | 54 tests | |
+| `tests/test_identity.py`, `test_audit.py`, `test_tracing.py` | the phase 1 tests | |
+| `tests/test_identity_upgrades.py`, `test_audit_case_keys.py` | 42 tests for the upgrades below | |
 
 Dependencies added (`uv add`): `biscuit-python>=0.4.0` (wheel for macOS arm64 + CPython 3.12) and
 `opentelemetry-sdk>=1.46.1` (pulls `opentelemetry-semantic-conventions`).
@@ -147,15 +148,22 @@ can read it.
   token copied to another agent still works unless the gateway binds the connection to an agent and
   passes `verify(..., agent_id=...)`. The gateway should do that.
 - **Long-lived stolen token.** Expiries are short (default 1 h; each hop can only shorten it).
-  There is no revocation list yet. `Principal.token_id` (the Biscuit revocation id) is the hook if
-  one is needed.
+  A per-case `RevocationList` (below) can also revoke a token, an agent or the whole case, once
+  the gateway is given the file (see "Integration").
+- **Stolen agent key.** With per-run keys (`run_keys`) an agent key lives only in the
+  orchestrator's memory for one investigation and stops verifying when the run ends. Long-lived
+  keys in `data/keys/agents/` are still accepted by an Authority that is not given the case's
+  agent keyring.
+- **Stolen or old root key.** `rotate_root_key()` replaces it; the old key verifies only for the
+  grace period, and `retire_root_key(kid)` ends that at once, also in running gateways.
 - **Editing the audit trail.** Edits, deletions, reordering and insertions are detected; truncation
   is detected against a stored head. Someone with write access can still rewrite the *whole* chain
   from the start. Anchoring the head elsewhere is the defence. The orchestrator appends each case's
   head to `<cases_root>/audit_heads.jsonl` (outside the case directory, 0600, each entry HMAC'd
   with the audit digest key) and checks the log against every anchored head at the end of the run
   (`orchestrator.verify_audit_anchor`, `report.json.audit.anchor`). The chain hash itself stays
-  unkeyed, and one digest key serves every case (per-case keys are not done).
+  unkeyed. Per-case digest keys now exist (`case_digest_key`, below) but are used only once the
+  gateway passes them (see "Integration").
 - **Unaudited writes.** The gateway appends a `tool_intent` record before it forwards any write
   (`save_draft`, `memory_write`), and does not perform the write if that append fails. Readers
   that count tool calls use `type == "tool_call"` only.
@@ -206,7 +214,8 @@ Module-level `verify(token, *, tool, account, now=None, authority=None, writes=F
 agent_id=None)` and `attenuate(...)` use `default_authority()` (`data/keys/`) unless `authority=` is
 given. `AuthzError.reason` is one of: `bad_token`, `bad_signature`, `malformed`, `expired`,
 `case_mismatch`, `agent_mismatch`, `tool_not_allowed`, `account_not_allowed`, `read_only`,
-`unsigned_hop`, `bad_hop_signature`, `role_changed`, `datalog_denied`.
+`unsigned_hop`, `bad_hop_signature`, `role_changed`, `datalog_denied`, and with the upgrades
+`unknown_key`, `key_retired`, `revoked`, `revocation_unavailable`, `txn_mismatch`.
 
 ```python
 from aml_triage.core.audit import AuditLog, verify, tool_call_event, digest
@@ -253,3 +262,193 @@ shutdown_tracing()
   let Cedar deny writes when `principal.read_only` is set.
 - Identifiers (agent, case, tool and account ids) must match `[A-Za-z0-9_.:@/-]{1,128}`.
   `<bank>:<account>` strings and ids like `transaction_analyst:case-7` are fine.
+
+## Identity upgrades (swarm 3, 2026-12-29)
+
+From `docs/research/component-upgrades.md` section 4. Every upgrade is opt-in: with no new
+arguments, `Authority`, `mint_case_token`, `attenuate`, `verify`, `inspect`, `AgentKey`,
+`AuditLog`, `tool_call_event` and `digest` behave as before (the phase 1 tests pass unchanged).
+SPIFFE/SPIRE is skipped: one trusted orchestrator spawns every process locally, so there is
+nothing to attest.
+
+### Root keyring and rotation
+
+`auth.rotate_root_key(grace=timedelta(hours=24))` (CLI: `python -m aml_triage.core.identity keys
+rotate --grace-hours 24`) does the following:
+
+- It writes `data/keys/keyring.json` with one entry per key: `{kid, public_key, status,
+  not_before, not_after}`. `status` is `active`, `verify_only` or `retired`.
+- The first rotation turns the existing `root.key` into kid 0. Each new key is
+  `root-<kid>.key` (0600), and `root.pub` follows the active key.
+- New tokens carry the kid as Biscuit's root key id. A token without one is checked against
+  kid 0, so tokens minted before the first rotation keep working.
+- The old key becomes `verify_only` until `now + grace`. After that, its tokens fail with
+  `key_retired`. Pick a grace at least as long as the longest TTL in use (`root_ttl`).
+- `retire_root_key(kid)` (CLI: `keys retire <kid>`) stops a key at once. The active key cannot
+  be retired.
+
+`keyring.json` is re-read whenever it changes, so a running gateway sees a rotation or a
+retirement on its next call. A keyring that group or others can write is refused
+(`KeyFileError`). The kid hint sits outside the signature, but it only chooses which key to try:
+a token signed by a different key fails with `bad_signature`, and an unknown kid fails with
+`unknown_key`. `Authority.from_keyring(path)` is the verify-only form, and `auth.root_keys` lists
+the entries. Until the first rotation nothing changes on disk.
+
+### Ephemeral per-run agent keys
+
+```python
+ring = AgentKeyring(case_dir / "keyring.json")
+with auth.run_keys(run_id, keyring=ring) as rk:
+    lead = rk.agent_key("case_lead")  # fresh Ed25519 key, in memory only
+    ...                               # auth.agent_key("case_lead") now also returns it
+# on exit: private halves dropped, public halves unregistered, keyring entries get ended_at
+```
+
+- The per-case keyring holds `{agent_id, public_key, fingerprint, run_id, registered_at,
+  ended_at}`. It is 0600 and is replaced atomically under a lock file. It never holds a private
+  key.
+- A verifier built with `Authority(..., agent_keyring=path)` re-reads the file when it changes.
+  For an agent the file names, only that agent's latest entry counts. An ended entry means no
+  key, and the agent's long-lived `data/keys/agents/<id>.key` is not accepted in its place.
+  Agents the file does not name fall back to the old keys.
+- `ephemeral_agent_key()` and `discard_agent_key()` are the lower-level calls. `AgentKey.run_id`
+  is set for run keys. Python cannot wipe memory, so "discarded" means that no reference is
+  kept.
+
+### Per-case revocation list
+
+`RevocationList(case_dir / "revoked.jsonl")` (CLI: `python -m aml_triage.core.identity revoke
+{token,agent,case} --file ... --case-id ... [--id ...]`) is an append-only JSONL file. Each entry
+is 0600 and fsynced under `flock`, and it applies only to tokens of its own `case_id`.
+
+| Entry | What it revokes |
+| - | - |
+| `revoke_token(case, token_id)` | Any token with a block whose revocation id is `token_id`. Revoking a hop's `Principal.token_id` revokes that hop and everything attenuated from it. Revoking the root's id revokes the whole tree. |
+| `revoke_agent(case, agent_id)` | Every token whose `chain` names the agent: its own tokens and everything it delegated. |
+| `revoke_case(case)` | Every token of the case with `iat` at or before the entry. A token with no `iat` is revoked whatever the time. |
+
+`verify` checks the list after the expiry and binding checks and before the scope checks. The list
+comes from `Authority(..., revocations=path)` or a per-call `verify(..., revocations=path)`.
+`attenuate` refuses a revoked token. The file is re-read when it changes. A missing file means no
+revocations. A corrupt or unreadable file fails closed with `revocation_unavailable`.
+`Principal.revocation_ids` lists every block's id. `inspect` does not check revocation, so the
+gateway can still log who a revoked caller was.
+
+### Transaction-Token-shaped facts
+
+`mint_case_token(..., txn=, purpose= (alias scope=), requesting_workload=, audience=,
+request_context=, transaction_context=)` writes these facts into the authority block, signed by the root key, along
+with an `iat` fact on every token. They are read only from block 0, so a hop block that restates
+`txn(..)` or `scope(..)` is ignored, and a duplicate in block 0 is `malformed`.
+`verify(..., txn=)` binds a call to one transaction (`txn_mismatch`).
+`Principal.txn_token_claims()` returns the facts as a claim set.
+
+Mapping to `draft-ietf-oauth-transaction-tokens-11` (2026-07-30, not an RFC). An earlier draft
+renamed the purpose claim `purp` to `scope` (see `docs/standards.md`), so the fact is `scope`,
+not the `purp` of the upgrades note. The Python argument is still called `purpose` (with `scope=`
+as an alias), and `Principal.purpose` and `Principal.scope` return the same value.
+
+| Draft claim | Required? | Here | Example |
+| - | - | - | - |
+| `txn` | REQUIRED | `txn("<run id>")` | `run-20261229-0017` |
+| `sub` | REQUIRED | `case("<case id>")` (an alert has no end user; the case is the principal) | `case-7` |
+| `scope` | REQUIRED | `scope("<purpose>")` | `aml_investigation` |
+| `req_wl` | REQUIRED | `req_wl("<workload>")` | `orchestrator` |
+| `aud` | REQUIRED | `aud("<trust domain>")` | `aml-triage` |
+| `iat` | REQUIRED | `iat(<time>)` (always written) | mint time |
+| `exp` | REQUIRED | `expires(<time>)` (and each hop's `hop_expires`, which can only shorten it) | +1 h |
+| `rctx` | RECOMMENDED | `rctx("<key>", "<value>")` pairs | `trigger=alert`, `alert_tx=<hash>` |
+| `tctx` | RECOMMENDED | `tctx("<key>", "<value>")` pairs (values are stringified) | `alert_id=17` |
+| JWT header `kid` | SHOULD | Biscuit root key id | `1` |
+
+The token's other parts map to existing standards as follows:
+
+- **Each hop.** A hop is a narrower Txn-Token for the next workload. The draft would have the
+  Transaction Token Service re-issue one; here the delegator appends a signed block offline.
+- **The chain.** The chain matches nested RFC 8693 `act` claims.
+- **Cedar.** Cedar plays the resource server's policy.
+
+A real Txn-Token (a JWT, with `typ: txntoken+jwt`) is needed only at a trust-domain boundary,
+which here means the A2A vendor demo. There, RFC 8693 exchange and RFC 10092 apply.
+
+### Per-case audit digest keys (finding 9)
+
+- **The key.** `case_digest_key(master, case_id)` is HKDF-SHA256 (RFC 5869) with
+  `salt = "aml-triage/audit-digest/v1"` and `info = "aml-triage audit digest; case:<case_id>"`,
+  32 bytes.
+- **Events.** `tool_call_event(..., digest_key=master, per_case_digest=True)` digests with it and
+  adds `"digest_scheme": "hkdf-sha256-case-v1"`. A caller that has already derived the key can
+  pass it as `digest_key=` with `digest_scheme=CASE_DIGEST_SCHEME`. The digest prefix stays
+  `hmac-sha256:`.
+- **Unlinkability.** The same account queried in two cases now gives unrelated digests, so the
+  logs alone no longer link the cases. The master-key holder can still re-derive every case key.
+- **Crypto-erasure.** HKDF from the master key alone cannot be erased. For erasure,
+  `load_or_create_case_salt(case_id)` makes a random 32-byte salt at
+  `data/keys/case_salts/<case>.salt` (0600, outside the case directory), and
+  `per_case_digest=True, case_salt=salt` records `hkdf-sha256-case-salted-v1`.
+  `erase_case_salt(case_id)` at the end of retention makes that case's digests impossible to
+  recompute. The hash chain still verifies, because it covers the digest strings, not the key.
+- **Events for the audit log.** `key_registered_event(...)` records a run key's public half and
+  fingerprint. `revocation_event(entry)` mirrors a revocation entry.
+
+**Migration note.** No log is rewritten.
+
+- An event without `digest_scheme` was digested with the master key, as before.
+- An event with `hkdf-sha256-case-v1` was digested with `case_digest_key(master, event.case_id)`.
+- An event with `-salted-v1` was digested with the case salt as well. It cannot be checked once
+  the salt is erased.
+- A case whose log spans the switch has both kinds. Compare digests only within one scheme.
+- The anchored heads in `audit_heads.jsonl` stay MAC'd with the master key. They are cross-case
+  by design and hold no argument digests.
+- To check a digest from a new log, derive the case key first. Then
+  `digest(value, key=case_digest_key(master, case_id))`.
+
+### Integration (for M, Q and the lead; not done here)
+
+**Gateway (M, `core/gateway.py`).**
+
+1. Add `--agent-keyring PATH` and `--revocations PATH`, and pass them on:
+   `identity.Authority(key_dir, require_signed_hops=..., agent_keyring=ns.agent_keyring,
+   revocations=ns.revocations)`.
+2. Per-case digests:
+   - When `--case-id` is set, derive the key once at startup with
+     `digest_key = audit.case_digest_key(read_digest_key(ns), ns.case_id)`, and give that to
+     `Gateway(digest_key=...)`.
+   - Add `digest_scheme=audit.CASE_DIGEST_SCHEME` to the extras of every `tool_call_event`.
+     `Gateway._result_digest` already uses `self.digest_key`, so it follows.
+   - Put this behind a `--per-case-digest` flag (or make it the default) so the existing
+     prefix tests still pass. They do, because the prefix stays `hmac-sha256:`.
+3. Optional: pass `txn=` to the verifier when the orchestrator gives `--txn`.
+4. Optional: expose `principal.txn`, `principal.scope` and `principal.requesting_workload` in
+   the Cedar context.
+5. Map the new deny reasons into audit `policy_reasons`, as the existing ones are. `_who()`
+   already swallows `inspect` errors, so a token whose root key was retired is still logged.
+
+**Orchestrator (Q, `assistant/orchestrator.py`).**
+
+1. In `_mint_root`:
+   - Open `self._run_keys = auth.run_keys(run_id,
+     keyring=identity.AgentKeyring(self.case_dir / "keyring.json"))`.
+   - Replace `self._lead_key = auth.agent_key(A.CASE_LEAD)` with
+     `self._run_keys.agent_key(A.CASE_LEAD)`.
+   - Append `audit_mod.key_registered_event(case_id=..., agent_id=A.CASE_LEAD, public_key=...,
+     run_id=run_id, role=A.CASE_LEAD)` to the case audit log.
+   - Mint with `txn=run_id, scope="aml_investigation", requesting_workload="orchestrator",
+     audience="aml-triage", request_context={"trigger": "alert", "alert_id": str(alert_id)}`
+     (plus `alert_tx` when the alert's transaction hash is at hand). Guard this with the existing
+     `_supports(auth.mint_case_token, "txn")` pattern so test fakes keep working.
+2. In `_gateway_server`, add `--agent-keyring <case_dir>/keyring.json` and
+   `--revocations <case_dir>/revoked.jsonl` (once M has the flags).
+3. When a node's agent run finishes, revoke its hop with
+   `RevocationList(case_dir / "revoked.jsonl").revoke_token(case_id, hop.token_id,
+   reason="node ended")`, and audit it with `revocation_event(entry)`.
+4. When the session is tainted and policy says stop, use `revoke_case(case_id, reason=...)`.
+5. In the run's `finally`, call `self._run_keys.close()` and then revoke the root token's id.
+6. Keep `_digest_key()` (the master key) for anchor MACs.
+7. Once this is wired, the long-lived `data/keys/agents/*.key` files can be deleted.
+
+**Lead (`workflow/*`, `service/*`).** Do the same as the orchestrator wherever the graph mints or
+attenuates. The graph's node-end hook is the natural place for the per-node `revoke_token`.
+
+**Not done.** A `root_kid` fact inside the signed block (the kid hint is enough, see above),
+OAuth translation for internal hops, and an HSM or the macOS Keychain for the root key.
