@@ -240,6 +240,7 @@ _DUTY_WORDS = (
 )
 NO_DUTY_RE = re.compile(
     rf"""\bno\s+(?:FINTRAC\s+)?(?:reporting\s+)?(?:duty|duties|obligations?)\b
+        (?![- ](?:check|checker|ids?|counts?|status|rules?)\b)  # "no duty id" names a thing
     |\bno\s+{_DUTY_WORDS}s?\s+(?:report\s+)?(?:is\s+|are\s+)?(?:required|due|needed|owed|triggered)
     |\bno\s+(?:report|filing)s?\s+(?:is\s+|are\s+)?(?:required|due|needed|triggered)
     |\b(?:not|non)[- ]reportable\b
@@ -490,8 +491,13 @@ class Issue:
             return (
                 f"the narrative sentence citing [tx:{self.tx_id}] states {self.field} "
                 f"{self.stated!r}, which matches none of the records cited in that sentence "
-                "(amount_paid, amount_received, or their total or average); cite in that same "
-                "sentence every payment the amount covers, or remove the amount"
+                "(amount_paid, amount_received, or their total or average)"
+                + (
+                    "; cite in that same sentence every payment the amount covers, or remove "
+                    "the amount"
+                    if self.field == "amount"
+                    else ""
+                )
             )
         if self.kind == "unsupported_no_duty_claim":
             return (

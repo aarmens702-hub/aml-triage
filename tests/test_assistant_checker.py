@@ -360,3 +360,16 @@ def test_the_orchestrator_splits_citation_lists_before_the_check():
     assert _split_citation_lists(d) == {"narrative": "sent [tx:1] [tx:2].", "typology": "fan-out"}
     assert d["narrative"] == "sent [tx:1, tx:2]."
     assert _split_citation_lists(None) is None
+
+
+def test_a_duty_check_or_duty_id_is_not_a_no_duty_claim():
+    from aml_triage.assistant.checker import NO_DUTY_RE
+
+    for ok in (
+        "The analyst note said no duty check was run.",
+        "One item needs human review and has no duty id.",
+        "There is no duty-check status for it.",
+    ):
+        assert NO_DUTY_RE.search(ok) is None, ok
+    for claim in ("No duty is listed for either alert party.", "There are no duties."):
+        assert NO_DUTY_RE.search(claim), claim
