@@ -338,3 +338,25 @@ def test_a_bank_id_before_a_currency_is_not_an_amount():
     )
     assert _real(s).ok, _real(s).messages()
     assert "narrative_mismatch" in _kinds(_real("The originator paid 00752399 EUR [tx:13969]."))
+
+
+def test_a_list_of_ids_in_one_bracket_is_split_into_citations():
+    from aml_triage.assistant.checker import split_citation_lists
+
+    assert split_citation_lists("a [tx:1, tx:22] b [tx:3; 4; 5]") == (
+        "a [tx:1] [tx:22] b [tx:3] [tx:4] [tx:5]"
+    )
+    assert split_citation_lists("[TX: 7 ,tx:8]") == "[tx:7] [tx:8]"
+    for bad in ("[tx:1]", "[tx:1, see below]", "[tx:abc, 2]", "[tx:1 2]", "[rule:1, 2]"):
+        assert split_citation_lists(bad) == bad
+    ids, malformed = narrative_citations(split_citation_lists("x [tx:1; tx:2] y [tx:1, see]"))
+    assert ids == [1, 2] and malformed == ["[tx:1, see]"]
+
+
+def test_the_orchestrator_splits_citation_lists_before_the_check():
+    from aml_triage.assistant.orchestrator import _split_citation_lists
+
+    d = {"narrative": "sent [tx:1, tx:2].", "typology": "fan-out"}
+    assert _split_citation_lists(d) == {"narrative": "sent [tx:1] [tx:2].", "typology": "fan-out"}
+    assert d["narrative"] == "sent [tx:1, tx:2]."
+    assert _split_citation_lists(None) is None

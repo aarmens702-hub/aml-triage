@@ -85,6 +85,7 @@ from aml_triage.assistant.checker import (
     check_draft,
     claims_with_verdicts,
     ledger_tx_ids,
+    split_citation_lists,
     verdict_issues,
 )
 from aml_triage.assistant.sdk_runner import (
@@ -2183,14 +2184,14 @@ class _CaseRun:
         res = await self.writer_draft(task)
         if not res.ok:
             return _failed(res)
-        draft = res.structured_output
+        draft = _split_citation_lists(res.structured_output)
         check, ver, issues, kinds = await self.check_and_verify(draft, 1)
         revised = False
         if issues:
             res2 = await self.writer_revision(task, draft, issues)
             if res2.ok:
                 revised = True
-                draft = res2.structured_output
+                draft = _split_citation_lists(res2.structured_output)
                 check, ver, issues, kinds = await self.check_and_verify(draft, 2)
             else:
                 issues, kinds = revision_failed(issues, kinds)
@@ -2818,6 +2819,13 @@ def _event_record(r: Mapping[str, Any]) -> dict[str, Any]:
             )
         },
     }
+
+
+def _split_citation_lists(draft: Any) -> Any:
+    """The draft with ``[tx:1, tx:2]`` lists in its narrative written as ``[tx:1] [tx:2]``."""
+    if isinstance(draft, Mapping) and isinstance(draft.get("narrative"), str):
+        return {**draft, "narrative": split_citation_lists(draft["narrative"])}
+    return draft
 
 
 def _failed(res: AgentRunResult) -> dict[str, Any]:
