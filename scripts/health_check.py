@@ -35,8 +35,11 @@ def _sample(ns: argparse.Namespace) -> int:
     if ns.exclude:
         from aml_triage.agent.runner import load_sample as load_ids
 
-        for p in ns.exclude:
-            exclude |= set(load_ids(Path(p)))
+        for p in map(Path, ns.exclude):
+            if p.suffix == ".json":  # a health-check sample.json
+                exclude |= set(S.load_sample(p)["alert_ids"])
+            else:
+                exclude |= set(load_ids(p))
     sample, grading = S.build(
         alerts_path=ns.alerts,
         typology_path=ns.typology,
@@ -132,7 +135,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="2022-09-11 00:00",
         help="only alerts strictly before this time ('none' = no cut)",
     )
-    s.add_argument("--exclude", nargs="*", help="id files whose alerts must not be drawn")
+    s.add_argument(
+        "--exclude", nargs="*", help="id files or sample.json files whose alerts must not be drawn"
+    )
     s.add_argument("--alerts", type=Path, default=OUT / "alerts.parquet")
     s.add_argument("--typology", type=Path, default=DATA / "typology.parquet")
     s.add_argument("--transactions", type=Path, default=DATA / "transactions.parquet")
