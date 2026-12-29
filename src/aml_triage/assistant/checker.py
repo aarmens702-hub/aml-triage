@@ -53,6 +53,9 @@ from aml_triage.assistant.agents import TX_FIELDS, stated_value_ok
 CITE_RE = re.compile(r"\[tx:([0-9]+)\]")
 # Anything that looks like an attempt at a citation but is not exactly [tx:<digits>].
 LOOSE_CITE_RE = re.compile(r"\[\s*tx\s*[:#]?\s*([^\]]*)\]", re.I)
+# A list of ids in one bracket, as in [tx:1, tx:2] or [tx:1; 2; 3]: unambiguous, so it is
+# rewritten as one [tx:ID] per id before the checks instead of costing a revision round.
+_CITE_LIST_RE = re.compile(r"\[\s*tx\s*:\s*([0-9]+(?:\s*[,;]\s*(?:tx\s*:\s*)?[0-9]+)+)\s*\]", re.I)
 NUMERIC_FIELDS = frozenset({"amount_paid", "amount_received"})
 
 Lookup = Callable[[int], Mapping[str, Any] | None]
@@ -237,6 +240,7 @@ _DUTY_WORDS = (
 )
 NO_DUTY_RE = re.compile(
     rf"""\bno\s+(?:FINTRAC\s+)?(?:reporting\s+)?(?:duty|duties|obligations?)\b
+        (?![- ](?:check|checker|ids?|counts?|status|rules?)\b)  # "no duty id" names a thing
     |\bno\s+{_DUTY_WORDS}s?\s+(?:report\s+)?(?:is\s+|are\s+)?(?:required|due|needed|owed|triggered)
     |\bno\s+(?:report|filing)s?\s+(?:is\s+|are\s+)?(?:required|due|needed|triggered)
     |\b(?:not|non)[- ]reportable\b
@@ -488,6 +492,12 @@ class Issue:
                 f"the narrative sentence citing [tx:{self.tx_id}] states {self.field} "
                 f"{self.stated!r}, which matches none of the records cited in that sentence "
                 "(amount_paid, amount_received, or their total or average)"
+                + (
+                    "; cite in that same sentence every payment the amount covers, or remove "
+                    "the amount"
+                    if self.field == "amount"
+                    else ""
+                )
             )
         if self.kind == "unsupported_no_duty_claim":
             return (
@@ -570,6 +580,13 @@ def _same(field_name: str, stated: Any, actual: Any) -> bool:
             return False
         return math.isclose(s, a, rel_tol=1e-6, abs_tol=0.01)
     return str(stated).strip() == str(actual).strip()
+
+
+def split_citation_lists(text: str) -> str:
+    """``[tx:1, tx:2]`` -> ``[tx:1] [tx:2]``; any other text is unchanged."""
+    return _CITE_LIST_RE.sub(
+        lambda m: " ".join(f"[tx:{i}]" for i in re.findall(r"[0-9]+", m.group(1))), text
+    )
 
 
 def narrative_citations(text: str) -> tuple[list[int], list[str]]:
