@@ -31,7 +31,10 @@ keep improving it in small, tested, committed steps.
 - **Taint and outside lookups:** keep the strict rule (a tainted session never reaches an
   outside or vendor tool). Each outside lookup runs in its own fresh session; vendor screening is
   an orchestrator-run node, not an agent tool call.
-- **Session taint is always on** in the product path (`--session-taint`), not only with memos.
+- **Session taint:** taint-on-read is always on inside the gateway. `--session-taint WHY` (start
+  tainted) is passed only when the agent's own input carries tainted content (an upstream session
+  was tainted or handed-off evidence is memo-derived); sessions with code-generated prompts start
+  clean. (Corrected 2026-12-29: an earlier "always pass it" would have blocked every trusted write.)
 - **Missing triage percentile = top decile** in both Python and the gateway (fail-safe: low
   priority is blocked when the percentile is unknown).
 - **Skills** are reviewed by a lead review agent and pinned `--pin-by lead-review` (not

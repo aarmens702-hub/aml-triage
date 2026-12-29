@@ -312,7 +312,12 @@ result = screen(case_dir, ["10293847:acct0123456789ab"], subject_token=hop, conf
 
 ## Integration (for M and the lead; not wired here)
 
-Nothing outside `src/aml_triage/a2a/` and `scripts/run_vendor.py` was changed. Proposed wiring:
+**Items 1 and 2 applied** (W4a, 2026-12-29), with one change from the proposal below:
+`vendor_screen` is in `policy.ORCHESTRATOR_TOOLS`, not `TOOL_CATALOG`, and not in
+`ROLE_TOOLS["case_lead"]`, because the lead decided it runs as an orchestrator node and is never
+an agent tool (same as `recommend_low_priority`). Cedar is as below
+(`role-case-lead-vendor-screen`, `taint-no-vendor`), and the gateway also taints on any vendor
+result (source `vendor`). Item 3 (the node and its tool server) is W4b's / the lead's.
 
 **1. Catalog entry** (`core/policy.py`, M):
 

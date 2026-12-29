@@ -12,7 +12,10 @@ Entities built per request:
 - ``Tool::"<name>"`` with ``tags``, a child of one ``ToolGroup`` per group in its spec;
 - ``Case::"<case_id>"`` with ``accounts`` (the case's account set) and the four case facts
   (``duties_checked``, ``open_duties``, ``needs_human``, ``triage_percentile``; ``CaseFacts``);
-- ``Account::"<bank>:<account>"`` for every case account and every account the call names.
+- ``Account::"<bank>:<account>"`` for every case account and every account the call names;
+- for a workspace call (``ws_read`` / ``ws_write``), a second request whose resource is
+  ``File::"<case_id>/<rel>"`` (``evaluate_file``; attributes from ``core.workspace``). Both the
+  Tool request and the File request must allow.
 
 The request context also carries ``session`` (``{tainted, sources}``), the gateway session's taint.
 Both the case facts and the session are computed by the gateway (core/gateway.py), never by an
@@ -29,6 +32,7 @@ Cedar is default-deny and forbid beats permit. Two safety rules sit on top:
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -125,6 +129,12 @@ TOOL_CATALOG: dict[str, ToolSpec] = {
     # demo only (synthetic data, never in metrics): outside the bank
     "web_search": ToolSpec("read", ("external_research", "screening"), ("external",)),
     "news_fetch": ToolSpec("read", ("external_research",), ("external",)),
+    # case workspace server (agent/workspace_server.py, docs/workspace.md). ws_write is a working
+    # note (write_draft, like memory_write), never a decision. ws_read pages stored results, so
+    # its records go through the case filter. The gateway adds a File request for both
+    # (``PolicyEngine.evaluate_file``).
+    "ws_read": ToolSpec("read", ("workspace",), filter_results=True),
+    "ws_write": ToolSpec("write_draft", ("workspace",)),
 }
 
 # Not registered and offered by no server. If an upstream ever offers a tool with one of these
@@ -141,12 +151,23 @@ GUARDED_TOOLS: dict[str, ToolSpec] = {
 # decided by policies/low-priority.cedar with principal = the case lead.
 ORCHESTRATOR_TOOLS: dict[str, ToolSpec] = {
     "recommend_low_priority": ToolSpec(LOW_PRIORITY_ACTION, ("recommendation",)),
+    # demo only (synthetic watch list, never in metrics): the outside screening vendor over A2A
+    # (docs/a2a.md). Run by an orchestrator node with a case-lead hop in a fresh, untainted
+    # session (lead decision 2026-12-29), never offered to a model. Tagged "vendor", not
+    # "external": its argument is an in-case account alias, which no-pii-to-external would
+    # always match; the tool server sends only pairwise party aliases. account_args makes
+    # case-scope check the alias; taint-no-vendor keeps a tainted session away from it.
+    "vendor_screen": ToolSpec(
+        "read", ("vendor_screening",), ("vendor",), account_args=("account",)
+    ),
 }
 UNKNOWN_TOOL = ToolSpec("read", ())
 
-# role -> the catalog tools roles.cedar lets it use (documentation and tests; Cedar is the
-# authority). Memory tools (v1 and v2) are resolved by the gateway, not listed here; their role
-# matrix is in policies/memory.cedar and policies/memory-v2.cedar.
+# role -> the tools the policies let it use (documentation and tests; Cedar is the authority):
+# the catalog tools of roles.cedar and workspace.cedar, plus the skill tools (skills.cedar).
+# Memory tools (v1 and v2) are resolved by the gateway, not listed here; their role matrix is in
+# policies/memory.cedar and policies/memory-v2.cedar. Orchestrator tools (recommend_low_priority,
+# vendor_screen) are never offered to a model and are not listed either.
 OBLIGATIONS_TOOLS = frozenset({"reporting_obligations"})
 ANALYTICS_TOOLS = frozenset(
     {
@@ -163,16 +184,54 @@ _TRANSACTION_TOOLS = frozenset(
     {"account_summary", "list_transactions", "counterparties", "get_transaction"}
 )
 _EVIDENCE_TOOLS = frozenset({"list_evidence", "get_evidence"})
+WORKSPACE_TOOLS = frozenset({"ws_read", "ws_write"})
+# Skills (agent/skills_server.py, docs/skills.md). Like memory tools they are resolved per call
+# by the gateway (skill_get's ToolGroup is the owning role's), so they are not in TOOL_CATALOG;
+# policies/skills.cedar lets each investigating role read only its own skills.
+SKILL_TOOLS = frozenset({"skill_list", "skill_get"})
 ROLE_TOOLS: dict[str, frozenset[str]] = {
-    "case_lead": frozenset({"triage_score", "save_draft"}) | _EVIDENCE_TOOLS | OBLIGATIONS_TOOLS,
-    "transaction_analyst": _TRANSACTION_TOOLS | ANALYTICS_TOOLS | OBLIGATIONS_TOOLS,
-    "pattern_specialist": _EVIDENCE_TOOLS | ANALYTICS_PATTERN_TOOLS,
-    "report_writer": _EVIDENCE_TOOLS,
-    "verifier": _EVIDENCE_TOOLS | _TRANSACTION_TOOLS | ANALYTICS_TOOLS | OBLIGATIONS_TOOLS,
+    "case_lead": frozenset({"triage_score", "save_draft"})
+    | _EVIDENCE_TOOLS
+    | OBLIGATIONS_TOOLS
+    | SKILL_TOOLS,
+    "transaction_analyst": _TRANSACTION_TOOLS
+    | ANALYTICS_TOOLS
+    | OBLIGATIONS_TOOLS
+    | WORKSPACE_TOOLS
+    | SKILL_TOOLS,
+    "pattern_specialist": _EVIDENCE_TOOLS | ANALYTICS_PATTERN_TOOLS | SKILL_TOOLS,
+    "report_writer": _EVIDENCE_TOOLS | SKILL_TOOLS,
+    "verifier": _EVIDENCE_TOOLS
+    | _TRANSACTION_TOOLS
+    | ANALYTICS_TOOLS
+    | OBLIGATIONS_TOOLS
+    | frozenset({"ws_read"})
+    | SKILL_TOOLS,
     "screening_agent": frozenset({"web_search"}),
     "news_agent": frozenset({"web_search", "news_fetch"}),
 }
 ROLES = frozenset(ROLE_TOOLS)
+
+
+def effective_triage_percentile(value: Any) -> int:
+    """The triage percentile as policy reads it: a finite number in 0..100, rounded down.
+    Anything else (missing, ``None``, a bool, NaN, out of range, a string) is
+    ``UNKNOWN_TRIAGE_PERCENTILE`` = 100, the top of the queue (lead decision 2026-12-29:
+    missing = top decile, fail-safe)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return UNKNOWN_TRIAGE_PERCENTILE
+    if isinstance(value, float) and not math.isfinite(value):
+        return UNKNOWN_TRIAGE_PERCENTILE
+    if not 0 <= value <= 100:
+        return UNKNOWN_TRIAGE_PERCENTILE
+    return int(math.floor(value))
+
+
+def triage_top(value: Any, threshold: float = LOW_PRIORITY_TRIAGE_BLOCK) -> bool:
+    """True when the percentile is at or above ``threshold`` *or unknown*: the same answer as
+    ``triage-blocks-low-priority`` gives on the case facts (for Python-side fail-safes such as
+    the orchestrator's ``_top_triage``)."""
+    return effective_triage_percentile(value) >= threshold
 
 
 def tool_spec(name: str, catalog: Mapping[str, ToolSpec] | None = None) -> ToolSpec:
@@ -347,13 +406,63 @@ class PolicyEngine:
         "session": Session | {"tainted", "sources"}, "case_facts": CaseFacts | {...}}``. A
         missing ``session`` is untainted; missing ``case_facts`` are ``CaseFacts.unchecked()``.
         """
+        groups = [str(g) for g in resource.get("groups") or ()]
+        tool = str(resource["id"])
+        entities = [
+            {
+                "uid": _uid("Tool", tool),
+                "attrs": {"tags": [str(t) for t in resource.get("tags") or ()]},
+                "parents": [_uid("ToolGroup", g) for g in groups],
+            },
+            *({"uid": _uid("ToolGroup", g), "attrs": {}, "parents": []} for g in groups),
+        ]
+        return self._decide(principal, action, _uid("Tool", tool), entities, context)
+
+    def evaluate_file(
+        self,
+        principal: PrincipalLike,
+        action: str,
+        file: Mapping[str, Any],
+        context: Mapping[str, Any],
+    ) -> Decision:
+        """Decide the File half of a workspace call: ``evaluate`` with the resource swapped for
+        ``File::"<case_id>/<rel>"``. ``file`` is ``core.workspace.file_resource``'s attributes
+        (``id``, ``area``, ``owner``, ``label``, ``case_id``). No Tool and no ToolGroup is built,
+        so no Tool permit matches; the unscoped forbids (case scope, read-only token, ...) apply
+        as for any call. Any evaluation error denies."""
+        if action not in ("read", "write_draft"):
+            return Decision(False, [DEFAULT_DENY], [f"action {action!r} does not apply to File"])
+        try:
+            fid = str(file["id"])
+            entity = {
+                "uid": _uid("File", fid),
+                "attrs": {
+                    "area": str(file["area"]),
+                    "owner": _ref("Agent", str(file["owner"])),
+                    "label": str(file["label"]),
+                    "case_id": str(file["case_id"]),
+                    "tags": [],
+                },
+                "parents": [],
+            }
+        except (KeyError, TypeError) as exc:
+            return Decision(False, [EVALUATION_ERROR], [f"bad file resource: {exc!r}"])
+        # the owner is a reference only (an Agent uid); Cedar compares it with the principal
+        return self._decide(principal, action, _uid("File", fid), [entity], context)
+
+    def _decide(
+        self,
+        principal: PrincipalLike,
+        action: str,
+        resource_uid: Mapping[str, str],
+        resource_entities: list[dict[str, Any]],
+        context: Mapping[str, Any],
+    ) -> Decision:
         if action not in ACTIONS:
             return Decision(False, [DEFAULT_DENY], [f"unknown action {action!r}"])
         case_id = str(principal.case_id)
         case_accounts = sorted({str(a) for a in context.get("case_accounts") or ()})
         accounts = sorted({str(a) for a in context.get("accounts") or ()})
-        groups = [str(g) for g in resource.get("groups") or ()]
-        tool = str(resource["id"])
         try:
             facts = _facts_of(context.get("case_facts"))
             session = _session_of(context.get("session"))
@@ -375,11 +484,7 @@ class PolicyEngine:
                 },
                 "parents": [],
             },
-            {
-                "uid": _uid("Tool", tool),
-                "attrs": {"tags": [str(t) for t in resource.get("tags") or ()]},
-                "parents": [_uid("ToolGroup", g) for g in groups],
-            },
+            *resource_entities,
             {
                 "uid": _uid("Case", case_id),
                 "attrs": {
@@ -389,7 +494,6 @@ class PolicyEngine:
                 "parents": [],
             },
         ]
-        entities += [{"uid": _uid("ToolGroup", g), "attrs": {}, "parents": []} for g in groups]
         entities += [
             {"uid": _uid("Account", a), "attrs": {}, "parents": []}
             for a in sorted(set(case_accounts) | set(accounts))
@@ -397,7 +501,7 @@ class PolicyEngine:
         request = {
             "principal": _uid("Agent", str(principal.agent_id)),
             "action": _uid("Action", action),
-            "resource": _uid("Tool", tool),
+            "resource": dict(resource_uid),
             "context": {
                 "case": _ref("Case", case_id),
                 "accounts": [_ref("Account", a) for a in accounts],

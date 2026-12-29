@@ -8,10 +8,13 @@ The real policies (``policies/*.cedar``) are evaluated with the real engine
 
 - every role in ``policy.ROLE_TOOLS``, the empty role ``""`` (a token with no trusted role) and
   one role string that no policy names;
-- every tool the gateway can classify: ``TOOL_CATALOG``, ``GUARDED_TOOLS``, the three memory
-  tools resolved once per memory layer (``core.memory.memory_tool_spec``), the memory v2 tools
-  (``core.memory.memory_v2_tool_spec``, one fixed group each), and one tool that is in no list
-  (``UNKNOWN_TOOL``);
+- every tool the gateway can classify: ``TOOL_CATALOG`` (with the workspace tools ``ws_read``
+  / ``ws_write``), ``ORCHESTRATOR_TOOLS`` (``recommend_low_priority``, ``vendor_screen``),
+  ``GUARDED_TOOLS``, the three memory tools resolved once per memory layer
+  (``core.memory.memory_tool_spec``), the memory v2 tools (``core.memory.memory_v2_tool_spec``,
+  one fixed group each), the skill tools resolved once per skills group
+  (``agent.skills_server.skills_tool_spec``: ``skill_list``, ``skill_get`` per owning role and
+  for playbooks), and one tool that is in no list (``UNKNOWN_TOOL``);
 - every context: ``args_contain_pii`` true/false, the accounts the call names in/out of the
   case's account set, a read-only token true/false, the session tainted or not
   (``context.session.tainted``), and the four case facts on ``context.case``: duties checked
@@ -20,6 +23,10 @@ The real policies (``policies/*.cedar``) are evaluated with the real engine
 
 The accounts a call names come from the tool's ``account_args``, as in the gateway: a tool with
 no account arguments always sends ``accounts = []``, so the in/out-of-case flag cannot affect it.
+
+Only Tool requests are exported. The File half of a workspace call (``PolicyEngine.evaluate_file``,
+policies/workspace.cedar) is not in the table; SymCC covers it (``Agent x read/write_draft x
+File``, scripts/cedar_analysis.py) and tests/test_workspace_cedar.py has its decision matrix.
 
 The output is deterministic (no timestamps, fixed orders), so tests/test_policy_model_export.py
 can regenerate it and fail if the checked-in file drifts from the policies.
@@ -39,6 +46,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
+from aml_triage.agent import skills_server as skills_mod  # noqa: E402
 from aml_triage.core import memory as memory_mod  # noqa: E402
 from aml_triage.core import policy  # noqa: E402
 
@@ -116,6 +124,14 @@ def tools() -> list[tuple[str, str, policy.ToolSpec]]:
     # memory v2: one fixed ToolGroup per tool, as the gateway routes them
     for tool in memory_mod.MEMORY_V2_TOOLS:
         out.append((tool, tool, memory_mod.memory_v2_tool_spec(tool)))
+    # skills: skill_list reads the index; skill_get resolves to the owning role's group (or the
+    # playbooks group), as the gateway routes it (agent.skills_server.skills_tool_spec)
+    out.append(("skill_list", "skill_list", policy.ToolSpec("read", (skills_mod.INDEX_GROUP,))))
+    for role in skills_mod.SKILL_ROLES:
+        spec = policy.ToolSpec("read", (skills_mod.skill_group(role),))
+        out.append((f"skill_get_{role}", "skill_get", spec))
+    spec = policy.ToolSpec("read", (skills_mod.PLAYBOOK_GROUP,))
+    out.append(("skill_get_playbooks", "skill_get", spec))
     out.append((UNKNOWN, UNKNOWN, policy.UNKNOWN_TOOL))
     return out
 
@@ -388,6 +404,11 @@ def render(engine: policy.PolicyEngine | None = None) -> str:
             "isCommunication",
             'tagged "communication": it sends a message',
             lambda s: "communication" in s.tags,
+        ),
+        (
+            "isVendor",
+            'tagged "vendor": the outside screening vendor over A2A (pseudonymised aliases)',
+            lambda s: "vendor" in s.tags,
         ),
         (
             "touchesAccount",

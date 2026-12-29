@@ -112,7 +112,24 @@ def test_table_agrees_with_role_tools(table):
             for lean, _, _ in export.tools()
             if lean in policy.TOOL_CATALOG and table[(lrole, lean)][benign]
         }
-        assert allowed == set(policy.ROLE_TOOLS.get(crole, ())), crole
+        listed = set(policy.ROLE_TOOLS.get(crole, ()))
+        assert allowed == listed & set(policy.TOOL_CATALOG), crole
+        # skill tools (routed per call): the index and the role's own group iff the role lists them
+        has_skills = policy.SKILL_TOOLS <= listed
+        assert table[(lrole, "skill_list")][benign] is has_skills, crole
+        if has_skills:
+            assert table[(lrole, f"skill_get_{crole}")][benign], crole
+
+
+def test_space_has_the_swarm3_tools():
+    names = {lean: (mcp, spec) for lean, mcp, spec in export.tools()}
+    assert {"ws_read", "ws_write", "vendor_screen", "skill_list", "skill_get_playbooks"} <= set(
+        names
+    )
+    assert {lean for lean, (mcp, _) in names.items() if mcp == "skill_get"} == {
+        f"skill_get_{r}" for r in export.skills_mod.SKILL_ROLES
+    } | {"skill_get_playbooks"}
+    assert names["vendor_screen"][1].tags == ("vendor",)
 
 
 def _lake() -> str | None:

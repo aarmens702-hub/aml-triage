@@ -40,6 +40,7 @@
     role-case-lead-draft (permit)
     role-case-lead-low-priority (permit)
     role-case-lead-read (permit)
+    role-case-lead-vendor-screen (permit)
     role-news-agent (permit)
     role-obligations-read (permit)
     role-pattern-specialist (permit)
@@ -48,9 +49,25 @@
     role-screening-agent (permit)
     role-transaction-analyst (permit)
     role-verifier (permit)
+    role-workspace-read (permit)
+    role-workspace-write (permit)
+    skills-case-lead-read (permit)
+    skills-index-read (permit)
+    skills-no-write (forbid)
+    skills-pattern-specialist-read (permit)
+    skills-playbooks-read (permit)
+    skills-report-writer-read (permit)
+    skills-transaction-analyst-read (permit)
+    skills-verifier-read (permit)
     taint-no-external (forbid)
     taint-no-trusted-write (forbid)
+    taint-no-vendor (forbid)
     triage-blocks-low-priority (forbid)
+    ws-no-cross-agent-scratch (forbid)
+    ws-results-read (permit)
+    ws-same-case (forbid)
+    ws-scratch-owner (permit)
+    ws-write-scratch-only (forbid)
 -/
 import AmlPolicy.Basic
 
@@ -101,7 +118,10 @@ inductive Tool where
   | entity_owner  -- action read; groups analytics; tags -
   | web_search  -- action read; groups external_research,screening; tags external
   | news_fetch  -- action read; groups external_research; tags external
+  | ws_read  -- action read; groups workspace; tags -
+  | ws_write  -- action write_draft; groups workspace; tags -
   | recommend_low_priority  -- action recommend_low_priority; groups recommendation; tags -
+  | vendor_screen  -- action read; groups vendor_screening; tags vendor
   | close_alert  -- action close_alert; groups case_actions; tags -
   | file_report  -- action file_report; groups case_actions; tags -
   | send_email  -- action send_external; groups communication; tags external,communication
@@ -127,6 +147,13 @@ inductive Tool where
   | episode_reflect  -- action write_draft; groups memory_episodes; tags -
   | reference_search  -- action read; groups memory_reference; tags -
   | reference_get  -- action read; groups memory_reference; tags -
+  | skill_list  -- action read; groups skills_index; tags -
+  | skill_get_case_lead  -- action read; groups skills_case_lead; tags -
+  | skill_get_transaction_analyst  -- action read; groups skills_transaction_analyst; tags -
+  | skill_get_pattern_specialist  -- action read; groups skills_pattern_specialist; tags -
+  | skill_get_report_writer  -- action read; groups skills_report_writer; tags -
+  | skill_get_verifier  -- action read; groups skills_verifier; tags -
+  | skill_get_playbooks  -- action read; groups skills_playbooks; tags -
   | unknown_tool  -- action read; groups -; tags -
   deriving DecidableEq, Repr
 
@@ -196,7 +223,10 @@ instance : Enum Tool where
     .entity_owner,
     .web_search,
     .news_fetch,
+    .ws_read,
+    .ws_write,
     .recommend_low_priority,
+    .vendor_screen,
     .close_alert,
     .file_report,
     .send_email,
@@ -222,6 +252,13 @@ instance : Enum Tool where
     .episode_reflect,
     .reference_search,
     .reference_get,
+    .skill_list,
+    .skill_get_case_lead,
+    .skill_get_transaction_analyst,
+    .skill_get_pattern_specialist,
+    .skill_get_report_writer,
+    .skill_get_verifier,
+    .skill_get_playbooks,
     .unknown_tool]
   complete := by intro t; cases t <;> decide
 
@@ -266,7 +303,10 @@ def Tool.action : Tool → Action
   | .entity_owner => .read
   | .web_search => .read
   | .news_fetch => .read
+  | .ws_read => .read
+  | .ws_write => .write_draft
   | .recommend_low_priority => .recommend_low_priority
+  | .vendor_screen => .read
   | .close_alert => .close_alert
   | .file_report => .file_report
   | .send_email => .send_external
@@ -292,6 +332,13 @@ def Tool.action : Tool → Action
   | .episode_reflect => .write_draft
   | .reference_search => .read
   | .reference_get => .read
+  | .skill_list => .read
+  | .skill_get_case_lead => .read
+  | .skill_get_transaction_analyst => .read
+  | .skill_get_pattern_specialist => .read
+  | .skill_get_report_writer => .read
+  | .skill_get_verifier => .read
+  | .skill_get_playbooks => .read
   | .unknown_tool => .read
 
 /-- tagged "external": the call leaves the bank -/
@@ -308,6 +355,11 @@ def Tool.isCommunication : Tool → Bool
   | .notify_customer => true
   | _ => false
 
+/-- tagged "vendor": the outside screening vendor over A2A (pseudonymised aliases) -/
+def Tool.isVendor : Tool → Bool
+  | .vendor_screen => true
+  | _ => false
+
 /-- has account arguments (ToolSpec.account_args is non-empty) -/
 def Tool.touchesAccount : Tool → Bool
   | .account_summary => true
@@ -318,6 +370,7 @@ def Tool.touchesAccount : Tool → Bool
   | .counterparty_risk => true
   | .structuring_scan => true
   | .entity_owner => true
+  | .vendor_screen => true
   | .memory_search_case => true
   | .memory_search_customer => true
   | .memory_search_bank_knowledge => true
@@ -342,6 +395,7 @@ def base (r : Role) (t : Tool) (c : CallCtx) : Bool :=
   | .case_lead, .triage_score => true
   | .case_lead, .reporting_obligations => true
   | .case_lead, .recommend_low_priority => !c.readOnlyToken
+  | .case_lead, .vendor_screen => c.accountsInCase
   | .case_lead, .memory_search_case => c.accountsInCase
   | .case_lead, .memory_search_customer => c.accountsInCase
   | .case_lead, .memory_search_bank_knowledge => c.accountsInCase
@@ -359,6 +413,9 @@ def base (r : Role) (t : Tool) (c : CallCtx) : Bool :=
   | .case_lead, .episode_reflect => !c.readOnlyToken
   | .case_lead, .reference_search => true
   | .case_lead, .reference_get => true
+  | .case_lead, .skill_list => true
+  | .case_lead, .skill_get_case_lead => true
+  | .case_lead, .skill_get_playbooks => true
   | .transaction_analyst, .account_summary => c.accountsInCase
   | .transaction_analyst, .list_transactions => c.accountsInCase
   | .transaction_analyst, .counterparties => c.accountsInCase
@@ -370,6 +427,8 @@ def base (r : Role) (t : Tool) (c : CallCtx) : Bool :=
   | .transaction_analyst, .normalise_amounts => true
   | .transaction_analyst, .structuring_scan => c.accountsInCase
   | .transaction_analyst, .entity_owner => c.accountsInCase
+  | .transaction_analyst, .ws_read => true
+  | .transaction_analyst, .ws_write => !c.readOnlyToken
   | .transaction_analyst, .memory_search_case => c.accountsInCase
   | .transaction_analyst, .memory_search_customer => c.accountsInCase
   | .transaction_analyst, .memory_search_bank_knowledge => c.accountsInCase
@@ -384,6 +443,9 @@ def base (r : Role) (t : Tool) (c : CallCtx) : Bool :=
   | .transaction_analyst, .graph_propose_edge => c.accountsInCase && !c.readOnlyToken
   | .transaction_analyst, .reference_search => true
   | .transaction_analyst, .reference_get => true
+  | .transaction_analyst, .skill_list => true
+  | .transaction_analyst, .skill_get_transaction_analyst => true
+  | .transaction_analyst, .skill_get_playbooks => true
   | .pattern_specialist, .list_evidence => true
   | .pattern_specialist, .get_evidence => true
   | .pattern_specialist, .case_timeline => c.accountsInCase
@@ -403,6 +465,9 @@ def base (r : Role) (t : Tool) (c : CallCtx) : Bool :=
   | .pattern_specialist, .episode_search => true
   | .pattern_specialist, .reference_search => true
   | .pattern_specialist, .reference_get => true
+  | .pattern_specialist, .skill_list => true
+  | .pattern_specialist, .skill_get_pattern_specialist => true
+  | .pattern_specialist, .skill_get_playbooks => true
   | .report_writer, .list_evidence => true
   | .report_writer, .get_evidence => true
   | .report_writer, .memory_search_case => c.accountsInCase
@@ -416,6 +481,8 @@ def base (r : Role) (t : Tool) (c : CallCtx) : Bool :=
   | .report_writer, .memory_facts => c.accountsInCase
   | .report_writer, .reference_search => true
   | .report_writer, .reference_get => true
+  | .report_writer, .skill_list => true
+  | .report_writer, .skill_get_report_writer => true
   | .verifier, .account_summary => c.accountsInCase
   | .verifier, .list_transactions => c.accountsInCase
   | .verifier, .counterparties => c.accountsInCase
@@ -429,12 +496,15 @@ def base (r : Role) (t : Tool) (c : CallCtx) : Bool :=
   | .verifier, .normalise_amounts => true
   | .verifier, .structuring_scan => c.accountsInCase
   | .verifier, .entity_owner => c.accountsInCase
+  | .verifier, .ws_read => true
   | .verifier, .memory_search_bank_knowledge => c.accountsInCase
   | .verifier, .memory_get_bank_knowledge => true
   | .verifier, .graph_neighbours => c.accountsInCase
   | .verifier, .graph_paths => c.accountsInCase
   | .verifier, .reference_search => true
   | .verifier, .reference_get => true
+  | .verifier, .skill_list => true
+  | .verifier, .skill_get_verifier => true
   | .screening_agent, .web_search => !c.argsContainPii
   | .news_agent, .web_search => !c.argsContainPii
   | .news_agent, .news_fetch => !c.argsContainPii
@@ -449,6 +519,7 @@ def gate (r : Role) (t : Tool) (c : EnvCtx) : Bool :=
   | .case_lead, .triage_score => true
   | .case_lead, .reporting_obligations => true
   | .case_lead, .recommend_low_priority => c.dutiesChecked && !c.hasOpenDuties && !c.hasNeedsHuman && !c.triageTop
+  | .case_lead, .vendor_screen => !c.sessionTainted
   | .case_lead, .memory_search_case => true
   | .case_lead, .memory_search_customer => true
   | .case_lead, .memory_search_bank_knowledge => true
@@ -466,6 +537,9 @@ def gate (r : Role) (t : Tool) (c : EnvCtx) : Bool :=
   | .case_lead, .episode_reflect => true
   | .case_lead, .reference_search => true
   | .case_lead, .reference_get => true
+  | .case_lead, .skill_list => true
+  | .case_lead, .skill_get_case_lead => true
+  | .case_lead, .skill_get_playbooks => true
   | .transaction_analyst, .account_summary => true
   | .transaction_analyst, .list_transactions => true
   | .transaction_analyst, .counterparties => true
@@ -477,6 +551,8 @@ def gate (r : Role) (t : Tool) (c : EnvCtx) : Bool :=
   | .transaction_analyst, .normalise_amounts => true
   | .transaction_analyst, .structuring_scan => true
   | .transaction_analyst, .entity_owner => true
+  | .transaction_analyst, .ws_read => true
+  | .transaction_analyst, .ws_write => true
   | .transaction_analyst, .memory_search_case => true
   | .transaction_analyst, .memory_search_customer => true
   | .transaction_analyst, .memory_search_bank_knowledge => true
@@ -491,6 +567,9 @@ def gate (r : Role) (t : Tool) (c : EnvCtx) : Bool :=
   | .transaction_analyst, .graph_propose_edge => !c.sessionTainted
   | .transaction_analyst, .reference_search => true
   | .transaction_analyst, .reference_get => true
+  | .transaction_analyst, .skill_list => true
+  | .transaction_analyst, .skill_get_transaction_analyst => true
+  | .transaction_analyst, .skill_get_playbooks => true
   | .pattern_specialist, .list_evidence => true
   | .pattern_specialist, .get_evidence => true
   | .pattern_specialist, .case_timeline => true
@@ -510,6 +589,9 @@ def gate (r : Role) (t : Tool) (c : EnvCtx) : Bool :=
   | .pattern_specialist, .episode_search => true
   | .pattern_specialist, .reference_search => true
   | .pattern_specialist, .reference_get => true
+  | .pattern_specialist, .skill_list => true
+  | .pattern_specialist, .skill_get_pattern_specialist => true
+  | .pattern_specialist, .skill_get_playbooks => true
   | .report_writer, .list_evidence => true
   | .report_writer, .get_evidence => true
   | .report_writer, .memory_search_case => true
@@ -523,6 +605,8 @@ def gate (r : Role) (t : Tool) (c : EnvCtx) : Bool :=
   | .report_writer, .memory_facts => true
   | .report_writer, .reference_search => true
   | .report_writer, .reference_get => true
+  | .report_writer, .skill_list => true
+  | .report_writer, .skill_get_report_writer => true
   | .verifier, .account_summary => true
   | .verifier, .list_transactions => true
   | .verifier, .counterparties => true
@@ -536,12 +620,15 @@ def gate (r : Role) (t : Tool) (c : EnvCtx) : Bool :=
   | .verifier, .normalise_amounts => true
   | .verifier, .structuring_scan => true
   | .verifier, .entity_owner => true
+  | .verifier, .ws_read => true
   | .verifier, .memory_search_bank_knowledge => true
   | .verifier, .memory_get_bank_knowledge => true
   | .verifier, .graph_neighbours => true
   | .verifier, .graph_paths => true
   | .verifier, .reference_search => true
   | .verifier, .reference_get => true
+  | .verifier, .skill_list => true
+  | .verifier, .skill_get_verifier => true
   | .screening_agent, .web_search => !c.sessionTainted
   | .news_agent, .web_search => !c.sessionTainted
   | .news_agent, .news_fetch => !c.sessionTainted
@@ -552,7 +639,7 @@ def gate (r : Role) (t : Tool) (c : EnvCtx) : Bool :=
 def permitted (r : Role) (t : Tool) (c : Ctx) : Bool :=
   base r t c.call && gate r t c.env
 
-/-- Number of (role, tool, context) triples Cedar permits, out of 101376. -/
-def permittedCount : Nat := 17768
+/-- Number of (role, tool, context) triples Cedar permits, out of 124416. -/
+def permittedCount : Nat := 21800
 
 end AmlPolicy

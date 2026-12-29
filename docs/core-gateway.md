@@ -222,7 +222,7 @@ gateway never writes it. Schema `aml-case-facts/1`:
 | `duties_checked` | bool | the `reporting_obligations` check ran and returned a result |
 | `open_duties` | int ≥ 0 | duties found (the duty check's `open_duties`) |
 | `needs_human` | int ≥ 0 | judgement items only (`needs_human_count`). Decision 1: `data_warnings` are never counted |
-| `triage_percentile` | int 0..100 or null | the triage re-ranker percentile rounded down (floor keeps `>= 90` exact); null = unknown, read as 100 |
+| `triage_percentile` | int 0..100 or null | the triage re-ranker percentile rounded down (floor keeps `>= 90` exact); null = unknown, read as 100. `case_facts_from_duty_check` writes 100 for an unknown percentile (lead decision 2026-12-29) |
 | `n_data_warnings` | int ≥ 0 | reported only, never read by policy |
 | `epoch`, `written_at`, `sources` | | informational (e.g. `{"obligations_ref": {path, sha256}}`) |
 | `mac` | `"hmac-sha256:<hex>"` | HMAC-SHA256 over `aml-triage/case-facts/v1\n` + the canonical JSON of every other key |
@@ -282,6 +282,10 @@ facts, so it hides only what the principal can never use.
 | `memory-*` | `memory.cedar` | Memory layer rules (Phase 3, `docs/core-memory.md`). |
 | `taint-no-external`, `taint-no-trusted-write` | `taint.cedar` | Session taint (above). |
 | `role-case-lead-low-priority`, `duties-must-be-checked`, `duty-blocks-low-priority`, `triage-blocks-low-priority` | `low-priority.cedar` | The low-priority fail-safe (above). |
+| `role-workspace-read`, `role-workspace-write`, `ws-scratch-owner`, `ws-results-read`, `ws-no-cross-agent-scratch`, `ws-write-scratch-only`, `ws-same-case` | `workspace.cedar` | Case workspace (below and `docs/workspace.md`): the analyst reads and writes its own scratch notes and reads stored results; the verifier reads stored results; never another agent's scratch, never a write outside scratch, never another case. |
+| `skills-*` | `skills.cedar` | Each investigating role lists and reads only its own skills; lead, analyst and pattern specialist also read promoted playbooks; no agent writes skills (`docs/skills.md`). |
+| `role-case-lead-vendor-screen` | `roles.cedar` | Demo: the case lead may screen case parties with the outside vendor (orchestrator node, `docs/a2a.md`). |
+| `taint-no-vendor` | `taint.cedar` | A tainted session sends nothing to the vendor (tag `vendor`). |
 | `memory-v2-*` | `memory-v2.cedar` | Memory v2 rules (entity graph, cross-case counts for the case lead only, episodes, reference corpus; `docs/memory-v2.md`, policy matrix there). |
 | (default deny) | `default-deny.cedar` | No policy, just a comment: Cedar denies anything no permit matches. Reported as `default-deny`. |
 
@@ -313,6 +317,13 @@ account ids, and whether its results are filtered. It registers every non-memory
 | `entity_owner` (`account`) | read | analytics | | no (server-scoped) |
 | `web_search` (demo) | read | external_research, screening | external | |
 | `news_fetch` (demo) | read | external_research | external | |
+| `ws_read` | read | workspace | | yes (stored result pages) |
+| `ws_write` | write_draft | workspace | | |
+
+Not in the catalog, resolved by the gateway: the skill tools (`skill_list` -> `skills_index`,
+`skill_get(name)` -> `skills_<owning role>` or `skills_playbooks`), and the orchestrator tools
+in `policy.ORCHESTRATOR_TOOLS`: `recommend_low_priority` (group `recommendation`) and
+`vendor_screen` (read, group `vendor_screening`, tag `vendor`, `account_args=("account",)`).
 
 Role to tools: see `docs/case-and-tools.md` (also `policy.ROLE_TOOLS`, which a test checks
 against Cedar).
@@ -394,6 +405,55 @@ them checks that a signed hop passes and an unsigned one is rejected.
 - **The gateway forwards only tools.** Upstream resources and prompts are not proxied; the tool
   servers have none.
 
+## Swarm-3 integration in the gateway (W4a, 2026-12-29; applied)
+
+The policy and gateway side of docs/workspace.md, docs/skills.md, docs/a2a.md and
+docs/core-identity-audit.md (each Integration section is marked applied). Tests:
+`tests/test_gateway_integration.py`, `tests/test_workspace_cedar.py`, `tests/test_policy.py`.
+
+**New CLI flags** (existing flags keep their names):
+
+| Flag | Effect |
+| - | - |
+| `--case-dir PATH` | The case directory. Workspace root for the File check of `ws_read` / `ws_write` and for offloaded results. Without it every `ws_*` call is denied (`workspace:no_case_dir`). |
+| `--offload-bytes N` | With `--case-dir`: a `list_transactions` / `counterparties` result larger than N bytes (default 16384, `workspace.DEFAULT_OFFLOAD_BYTES`; `0` = off), after the case filter, is stored as `evidence/results/<tool>-<hex>.json` and the model gets the stub (`offloaded`, `handle` `res:<call_id>@<16 hex>`, `sha256`, `label`, a summary with counts and the first rows, a hint to page with `ws_read`). The `tool_call` event carries `result_handle`, and its `result_digest` is the stub's (which pins the file's sha256). A result that cannot be stored is sent inline as before. |
+| `--skills-dir PATH` | The pinned skills tree (default repo `skills/`). Verified once when a skills upstream is connected: a tampered or unpinned tree fails the gateway at start. |
+| `--agent-keyring PATH` | `<case_dir>/keyring.json`: the ephemeral per-run agent keys that sign hops (`identity.AgentKeyring`). An ended run's key no longer verifies. |
+| `--revocations PATH` | `<case_dir>/revoked.jsonl`, checked on every call. A revoked token (or a token below a revoked hop, or a revoked agent or case) is denied `identity:revoked`; an unreadable file denies every call (`identity:revocation_unavailable`). Missing file = no revocations. |
+| `--txn ID` | Bind the connection to one Transaction-Token `txn` (the run id): a token for another `txn` is denied `identity:txn_mismatch`. |
+| `--per-case-digest` / `--no-per-case-digest` | Default on when `--case-id` is given: the audit digest key is `audit.case_digest_key(master, case_id)` (HKDF), every `tool_call` event says `digest_scheme: "hkdf-sha256-case-v1"`, and the prefix stays `hmac-sha256:`. |
+| `--session-taint [WHY]` | Unchanged, but WHY is now optional (bare flag gives `launch:always`). Taint-on-read is always on; the orchestrator passes a WHY only when the agent's own input is tainted (lead decision, corrected 2026-12-29). |
+
+**Workspace File check.** A `ws_*` call is decided twice: the Tool request (role permits in
+`workspace.cedar`) and a File request for the path it names (`workspace.file_resource` ->
+`PolicyEngine.evaluate_file`, resource `File::"<case_id>/<rel>"`). Both must allow. A bare
+`path` is the caller's own scratch; `scratch/<other>/...` is a File owned by that agent and is
+denied `ws-no-cross-agent-scratch`; a malformed or out-of-layout path is denied
+`workspace:<code>` (`invalid`, `refused`, ...). The audit event lists the reasons of both
+requests. `ws_read` has `filter_results`, so stored result pages go through the case filter
+again.
+
+**Taint.** An untrusted `ws_read` (a result or file labelled untrusted, `untrusted_count > 0`)
+taints the session (`untrusted_label`), and so does an offloaded stub of a result with memos (its
+`label` is untrusted, so the taint does not wait for the model to page it). A `vendor_screen`
+result taints (`vendor`), whatever its label.
+
+**Skills.** `skill_list` / `skill_get` are routed per call (`skills_server.skills_tool_spec`
+over the verified owners); an unknown name, or a tree that stops verifying after start, gets no
+group (default deny). `tools/list` shows them when any of the role's skill groups is allowed.
+
+**Vendor screening.** `vendor_screen` is an orchestrator tool (`policy.ORCHESTRATOR_TOOLS`), not
+offered to a model: the orchestrator runs it with a case-lead hop in a fresh gateway session.
+Cedar: `role-case-lead-vendor-screen`, `case-scope` on `account`, `taint-no-vendor`. One call
+per session returns a result; a second is refused because the first tainted the session.
+
+**Missing triage percentile = top decile.** `policy.effective_triage_percentile(x)` is the
+percentile as policy reads it (finite number in 0..100, floored), and 100 for anything else
+(missing, `None`, bool, NaN, out of range, string). `policy.triage_top(x)` is True for the top
+decile *or unknown*. `gateway.case_facts_from_duty_check(check, pct)` now writes 100 for a
+missing percentile, so Python readers of the facts get the same fail-safe as Cedar
+(`triage-blocks-low-priority`). The orchestrator's `_top_triage` should call `policy.triage_top`.
+
 ## Integration (swarm 3, M; for the lead)
 
 1. **Write `case_facts.json` after the obligations step.** In `_CaseRun.check_obligations` (and
@@ -421,8 +481,8 @@ them checks that a signed hop passes and an unsigned one is rejected.
    Call `recommend_low_priority` with `{}`. Allowed: keep `low_priority_for_review`. Denied, or
    the gateway did not start: `escalate_for_review` with source `policy:<rule ids>` (the denial
    text names them). Count the call in `direct_calls` and link it with `_link_audit`, as the duty
-   check does. Python's `D.blocking` and `_top_triage` stay as the second line. Note that Python
-   treats a missing triage percentile as "not top", and the gateway treats it as 100.
+   check does. Python's `D.blocking` and `_top_triage` stay as the second line. A missing triage
+   percentile is the top decile on both sides (lead decision 2026-12-29): `policy.triage_top`.
 3. **Pass the case-facts flag to agent gateways too** (optional). Agents are never offered
    `recommend_low_priority`, so this only matters if one ever is.
 4. **Session floor.** Launch an agent's gateway with `--session-taint <why>` when its task

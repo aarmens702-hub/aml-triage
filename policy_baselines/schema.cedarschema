@@ -5,6 +5,8 @@
 //   action    = what the tool does (read, write_draft, close_alert, file_report, send_external)
 //   resource  = the Tool, placed in one or more ToolGroups and carrying tags such as "external"
 //   context   = facts the gateway computes from the call's arguments
+// A workspace call (ws_read, ws_write) makes a second request with resource = the File it
+// touches (docs/workspace.md); both must allow.
 
 // An investigation case. `accounts` is the case's account set: the only accounts its agents may
 // look at. The gateway fills it from the token's account scope.
@@ -30,10 +32,12 @@ entity Case {
 entity Account;
 
 // A named set of tools (transaction, evidence, triage, drafts, case_actions, communication,
-// external_research, screening). Role permits are written against groups, not single tools.
+// external_research, screening, workspace, skills_*, vendor_screening, ...). Role permits are
+// written against groups, not single tools.
 entity ToolGroup;
 
-// One MCP tool. Tags: "external" = the call leaves the bank; "communication" = it sends a message.
+// One MCP tool. Tags: "external" = the call leaves the bank; "communication" = it sends a message;
+// "vendor" = the outside screening vendor over A2A (pseudonymised party aliases only).
 entity Tool in [ToolGroup] {
   tags: Set<String>,
 };
@@ -71,8 +75,28 @@ type CallContext = {
 // recommend_low_priority: the orchestrator asks it on the case lead's behalf before a case is
 // recorded as `low_priority_for_review` (policies/low-priority.cedar). It is not a decision: a
 // person still reviews every case.
-action read, write_draft, close_alert, file_report, send_external, recommend_low_priority appliesTo {
+action close_alert, file_report, send_external, recommend_low_priority appliesTo {
   principal: [Agent],
   resource: [Tool],
+  context: CallContext,
+};
+
+// A file in a case workspace (core/workspace.py). `area` is the layout area (scratch, results,
+// handoff, ...), `owner` the agent that owns a scratch path (otherwise the path's writer, e.g.
+// Agent::"gateway"), `label` "trusted" | "untrusted". `tags` is always empty: it exists so the
+// Tool-wide rules that read resource.tags (no-pii-to-external) still type-check.
+entity File {
+  area: String,
+  owner: Agent,
+  label: String,
+  case_id: String,
+  tags: Set<String>,
+};
+
+// read and write_draft also apply to workspace files (policies/workspace.cedar). Tool permits
+// match no File, because a File is in no ToolGroup.
+action read, write_draft appliesTo {
+  principal: [Agent],
+  resource: [Tool, File],
   context: CallContext,
 };

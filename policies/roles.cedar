@@ -90,3 +90,14 @@ when { principal.role == "pattern_specialist" };
 
 // Case facts and recommend_low_priority: policies/low-priority.cedar. Session taint:
 // policies/taint.cedar.
+
+// Case lead (demo only): screens case parties with the outside vendor over A2A. The tool server
+// sends only pairwise party aliases and labels the reply untrusted (docs/a2a.md). Run as an
+// orchestrator node in a fresh, untainted session, never offered to a model
+// (policy.ORCHESTRATOR_TOOLS).
+@id("role-case-lead-vendor-screen")
+@reason("the case lead may screen case parties with the outside screening vendor")
+permit (principal, action == Action::"read", resource in ToolGroup::"vendor_screening")
+when { principal.role == "case_lead" };
+
+// Workspace (ws_read, ws_write): policies/workspace.cedar. Skills: policies/skills.cedar.

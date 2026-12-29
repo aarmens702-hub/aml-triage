@@ -5,7 +5,7 @@ running any agent. It uses the Cedar Symbolic Compiler (SymCC), which turns the 
 SMT formulas and asks the cvc5 solver whether a property holds for **every** request the schema
 allows. The question covers any principal, any role string, any tool in any mix of groups and
 tags, and any account set. On failure it prints a counterexample request. The Lean proofs
-(`docs/lean-proofs.md`) cover a finite table of 9 roles, 44 tools and 256 contexts, so SymCC covers
+(`docs/lean-proofs.md`) cover a finite table of 9 roles, 54 tools and 256 contexts, so SymCC covers
 what the table leaves out (see "How it relates to the Lean proofs").
 
 | File | What it is |
@@ -35,7 +35,8 @@ it the mutation check.
 
 Each check runs once per (principal type, action, resource type) triple that the schema declares.
 Today that is `Agent × {read, write_draft, close_alert, file_report, send_external,
-recommend_low_priority} × Tool`.
+recommend_low_priority} × Tool` plus `Agent × {read, write_draft} × File` (workspace files), 8
+signatures.
 
 | Check | Fails when | How |
 | - | - | - |
@@ -54,6 +55,45 @@ template, and so does `core/policy.py`.
 **Tool quirk.** `cedar symcc` exits 0 whether or not the property holds. The script reads the
 verdict line (`✓ ...: VERIFIED` or `✗ ...: DOES NOT HOLD`). Anything else, or a non-zero exit, is
 an error (exit 2), never a pass.
+
+## Results on the current policies (2026-12-29, W4a: workspace, skills, vendor screening)
+
+W4a applied the policy side of the workspace, skills and A2A integrations: the `File` entity in
+the schema (`read` and `write_draft` now apply to `[Tool, File]`; the other four actions stay
+Tool-only), `policies/workspace.cedar` (4 permits, 3 forbids), `policies/skills.cedar` (7
+permits, 1 forbid), `role-case-lead-vendor-screen` in `roles.cedar` and `taint-no-vendor` in
+`taint.cedar`. `change-impact` then failed as intended. Before re-pinning, SymCC showed (per
+signature, all 8):
+
+- no old policy's text changed and none was removed;
+- the current set implies the old baseline plus exactly the 12 new permits, so nothing else
+  widened: `role-workspace-read`, `role-workspace-write`, `ws-scratch-owner`,
+  `ws-results-read`, `skills-index-read`, `skills-case-lead-read`,
+  `skills-transaction-analyst-read`, `skills-pattern-specialist-read`,
+  `skills-report-writer-read`, `skills-verifier-read`, `skills-playbooks-read`,
+  `role-case-lead-vendor-screen`;
+- each of the 12 widens the old baseline on its own (so none is dead);
+- the 5 new forbids only narrow. Deleting `skills-no-write` or `taint-no-vendor` widens the set;
+  deleting `ws-no-cross-agent-scratch`, `ws-same-case` or `ws-write-scratch-only` does not,
+  because the File permits already require the owner, the case and the scratch area. They stay
+  as defence in depth (reported `info`, like `draft-only`);
+- the widening is on `read`/`write_draft` over `Tool` and `File` only; the four decision and
+  recommendation signatures are unchanged.
+
+The intended widenings, in words: the transaction analyst may read and write its own scratch
+notes and read stored results; the verifier may read stored results; each of the five
+investigating roles may list skills and read its own role's skills (lead, analyst and pattern
+specialist also promoted playbooks); the case lead may call `vendor_screen` (an orchestrator
+node, in-case alias only, never in a tainted session). Then `--update-baseline`. Full SymCC run
+after re-pinning (about 8 s): 125 results, 0 failed. `never-errors` passes for all 58 policies
+on all 8 signatures, `guarded` passes, `change-impact` is `unchanged`, all 37 permit mutants are
+caught, the close_alert permit is caught by `guarded`, the overflow forbid by `never-errors`, and
+4 forbid deletions are `info` (redundant today: `draft-only` and the three `ws-*` forbids above).
+`domain` passes.
+
+The cedarpy fallback evaluates Tool resources only (the exporter's space), so on the two File
+signatures it re-checks the Tool table: it is a test, and the File half is SymCC's (and
+`tests/test_workspace_cedar.py`'s matrix).
 
 ## Results on the current policies (2026-12-29, swarm 3: taint and case facts)
 

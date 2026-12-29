@@ -47,10 +47,9 @@ ALL_TOOLS = sorted(
     | set(GUARDED_TOOLS)
     | {LOW, "memory_search", "memory_get", "memory_write", "ws_read", "odd_text"}
 )
-# test-only catalog entries: a workspace-style read and a tool that returns plain text
+# test-only catalog entry: a tool that returns plain text (ws_read is in the real catalog)
 CATALOG = {
     **TOOL_CATALOG,
-    "ws_read": ToolSpec("read", ("transaction",)),
     "odd_text": ToolSpec("read", ("transaction",)),
 }
 
@@ -290,10 +289,14 @@ def test_write_echo_of_an_untrusted_label_does_not_taint(make_gw, fake):
     assert not first.is_error and not second.is_error and not gw.session.tainted
 
 
-def test_untrusted_workspace_file_taints(make_gw, fake):
-    fake.replies["ws_read"] = {"path": "scratch/notes.md", "label": "untrusted", "text": "hi"}
-    gw = make_gw("transaction_analyst")
-    _, write = run(gw, [("ws_read", {"path": "scratch/notes.md"}), CUSTOMER_WRITE])
+def test_untrusted_workspace_file_taints(make_gw, fake, tmp_path):
+    rel = "scratch/transaction_analyst/notes.md"
+    fake.replies["ws_read"] = {"path": rel, "label": "untrusted", "text": "hi"}
+    case_dir = tmp_path / CASE
+    case_dir.mkdir()
+    gw = make_gw("transaction_analyst", case_dir=case_dir)
+    read, write = run(gw, [("ws_read", {"path": "notes.md"}), CUSTOMER_WRITE])
+    assert not read.is_error
     assert write.is_error and gw.session.sources == ("untrusted_label",)
 
 

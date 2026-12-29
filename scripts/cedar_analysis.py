@@ -29,7 +29,7 @@ Backends:
   account sets.
 - ``cedarpy``: the fallback when SymCC is not installed. Exhaustive evaluation with the gateway's
   own engine (``core.policy.PolicyEngine``) over the finite space of
-  scripts/export_policy_model.py (9 roles, 44 tools, 48 of its 256 contexts:
+  scripts/export_policy_model.py (9 roles, 54 tools, 48 of its 256 contexts:
   ``analysis_contexts``), with every tool tried under
   every action. It is a test over that space, not a proof.
 

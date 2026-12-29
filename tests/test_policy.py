@@ -47,6 +47,17 @@ EXPECTED_IDS = {
     "duties-must-be-checked",
     "duty-blocks-low-priority",
     "triage-blocks-low-priority",
+    # workspace.cedar (docs/workspace.md)
+    "role-workspace-read",
+    "role-workspace-write",
+    "ws-scratch-owner",
+    "ws-results-read",
+    "ws-no-cross-agent-scratch",
+    "ws-write-scratch-only",
+    "ws-same-case",
+    # vendor screening (docs/a2a.md)
+    "role-case-lead-vendor-screen",
+    "taint-no-vendor",
 }
 
 TRANSACTION = {"account_summary", "list_transactions", "counterparties", "get_transaction"}
@@ -61,13 +72,15 @@ ANALYTICS = {
     "entity_owner",
 }
 ANALYTICS_PATTERNS = {"case_timeline", "flow_summary", "structuring_scan"}
+WORKSPACE = {"ws_read", "ws_write"}
+SKILLS = {"skill_list", "skill_get"}  # routed by the gateway (skills.cedar), not in the catalog
 # role -> tools it may call (with in-case accounts and no PII)
 ROLE_TOOLS = {
-    "transaction_analyst": TRANSACTION | ANALYTICS | OBLIGATIONS,
-    "pattern_specialist": EVIDENCE | ANALYTICS_PATTERNS,
-    "report_writer": EVIDENCE,
-    "verifier": EVIDENCE | TRANSACTION | ANALYTICS | OBLIGATIONS,
-    "case_lead": EVIDENCE | {"triage_score", "save_draft"} | OBLIGATIONS,
+    "transaction_analyst": TRANSACTION | ANALYTICS | OBLIGATIONS | WORKSPACE | SKILLS,
+    "pattern_specialist": EVIDENCE | ANALYTICS_PATTERNS | SKILLS,
+    "report_writer": EVIDENCE | SKILLS,
+    "verifier": EVIDENCE | TRANSACTION | ANALYTICS | OBLIGATIONS | {"ws_read"} | SKILLS,
+    "case_lead": EVIDENCE | {"triage_score", "save_draft"} | OBLIGATIONS | SKILLS,
     "screening_agent": {"web_search"},
     "news_agent": {"web_search", "news_fetch"},
     "intruder": set(),
@@ -123,8 +136,9 @@ def decide(engine, principal, tool, context=None, *, spec=None):
 
 
 def test_policies_validate_and_every_policy_has_an_id(engine):
-    # memory-* policies belong to the memory layer (policies/memory.cedar, Phase 3)
-    core = {i: p for i, p in engine.policies.items() if not i.startswith("memory-")}
+    # memory-* policies belong to the memory layer (policies/memory.cedar, Phase 3) and skills-*
+    # to the skills layer (policies/skills.cedar, checked in tests/test_skills.py)
+    core = {i: p for i, p in engine.policies.items() if not i.startswith(("memory-", "skills-"))}
     assert set(core) == EXPECTED_IDS
     assert all(p.reason for p in engine.policies.values())
     forbids = {i for i, p in core.items() if p.effect == "forbid"}
@@ -140,6 +154,10 @@ def test_policies_validate_and_every_policy_has_an_id(engine):
         "duties-must-be-checked",
         "duty-blocks-low-priority",
         "triage-blocks-low-priority",
+        "ws-no-cross-agent-scratch",
+        "ws-write-scratch-only",
+        "ws-same-case",
+        "taint-no-vendor",
     }
 
 
@@ -176,7 +194,7 @@ def test_role_matrix(engine, role, tool):
     accounts = [IN_CASE] if spec.account_args else []
     d = decide(engine, p, tool, ctx(accounts))
     assert d.allow == (tool in ROLE_TOOLS[role]), d
-    if d.allow:
+    if d.allow:  # the Tool request; a ws_* call also needs its File request (test_workspace_*)
         assert len(d.reasons) == 1 and d.reasons[0].startswith("role-")
     elif tool not in NEVER:
         assert d.reasons == [DEFAULT_DENY]
@@ -199,8 +217,9 @@ def test_catalog_registers_exactly_the_served_tools():
             "reporting_obligations",
         }
         | ANALYTICS
+        | WORKSPACE
     )
-    assert {n for n, s in TOOL_CATALOG.items() if s.action != "read"} == {"save_draft"}
+    assert {n for n, s in TOOL_CATALOG.items() if s.action != "read"} == {"save_draft", "ws_write"}
     assert {n for n, s in TOOL_CATALOG.items() if "external" in s.tags} == {
         "web_search",
         "news_fetch",
@@ -211,7 +230,24 @@ def test_catalog_registers_exactly_the_served_tools():
         | EVIDENCE
         | OBLIGATIONS
         | {"counterparty_risk", "normalise_amounts", "structuring_scan"}
+        | {"ws_read"}
     )
+    assert {n: TOOL_CATALOG[n].groups for n in WORKSPACE} == {
+        "ws_read": ("workspace",),
+        "ws_write": ("workspace",),
+    }
+    assert not any(TOOL_CATALOG[n].account_args for n in WORKSPACE)
+    assert not SKILLS & set(TOOL_CATALOG)  # resolved per call by the gateway
+    # vendor screening: an orchestrator tool, tagged vendor (not external), case-scoped
+    vs = policy.ORCHESTRATOR_TOOLS["vendor_screen"]
+    assert "vendor_screen" not in TOOL_CATALOG
+    assert (vs.action, vs.groups, vs.tags, vs.account_args) == (
+        "read",
+        ("vendor_screening",),
+        ("vendor",),
+        ("account",),
+    )
+    assert not any("vendor_screen" in t for t in policy.ROLE_TOOLS.values())
     # analytics: single-string account arguments (case-scope checks them as they are)
     assert {n: TOOL_CATALOG[n].account_args for n in ANALYTICS} == {
         "case_timeline": ("account",),
@@ -542,3 +578,118 @@ def test_module_level_evaluate_uses_repo_policies():
     spec = tool_spec("get_transaction")
     d = policy.evaluate(P(role="verifier"), spec.action, spec.resource("get_transaction"), ctx())
     assert d.allow and d.reasons == ["role-verifier"]
+
+
+# ---- swarm-3 integration: vendor screening, skills file, triage fail-safe ---------------------
+
+
+def _session(tainted):
+    return policy.Session(tainted, ("memo",) if tainted else ())
+
+
+@pytest.mark.parametrize("role", (*sorted(policy.ROLE_TOOLS), "", "intruder"))
+def test_vendor_screen_is_the_case_leads_only(engine, role):
+    spec = tool_spec("vendor_screen")
+    d = engine.evaluate(P(role=role), "read", spec.resource("vendor_screen"), ctx([IN_CASE]))
+    assert d.allow == (role == "case_lead"), d
+    if d.allow:
+        assert d.reasons == ["role-case-lead-vendor-screen"]
+
+
+def test_vendor_screen_is_case_scoped_and_refused_when_tainted(engine, permissive):
+    spec = tool_spec("vendor_screen")
+    lead = P(role="case_lead")
+    out = engine.evaluate(lead, "read", spec.resource("vendor_screen"), ctx([OUT_OF_CASE]))
+    assert not out.allow and "case-scope" in out.reasons
+    for eng in (engine, permissive):
+        c = {**ctx([IN_CASE]), "session": _session(True)}
+        d = eng.evaluate(lead, "read", spec.resource("vendor_screen"), c)
+        assert not d.allow and "taint-no-vendor" in d.reasons
+    # not external: an in-case alias in the argument is not a PII denial
+    c = {**ctx([IN_CASE]), "args_contain_pii": True}
+    assert engine.evaluate(lead, "read", spec.resource("vendor_screen"), c).allow
+
+
+def test_skills_file_matches_the_doc_block():
+    """policies/skills.cedar is docs/skills.md's ```cedar skills block (tests/test_skills.py
+    checks the role-by-group matrix on that block)."""
+    import re
+
+    doc = (POLICY_DIR.parent / "docs" / "skills.md").read_text(encoding="utf-8")
+    block = re.search(r"```cedar skills\n(.*?)```", doc, re.S).group(1)
+    assert (POLICY_DIR / "skills.cedar").read_text(encoding="utf-8") == block
+
+
+def test_workspace_file_matches_the_doc_block():
+    import re
+
+    doc = (POLICY_DIR.parent / "docs" / "workspace.md").read_text(encoding="utf-8")
+    block = re.search(r"```cedar\n(.*?)```", doc, re.S).group(1)
+    assert (POLICY_DIR / "workspace.cedar").read_text(encoding="utf-8") == block
+
+
+@pytest.mark.parametrize(
+    "value, pct, top",
+    [
+        (None, 100, True),
+        ("55", 100, True),
+        (True, 100, True),
+        (float("nan"), 100, True),
+        (float("inf"), 100, True),
+        (-1, 100, True),
+        (100.5, 100, True),
+        (0, 0, False),
+        (12.5, 12, False),
+        (89.99, 89, False),
+        (90, 90, True),
+        (99.9, 99, True),
+    ],
+)
+def test_missing_triage_percentile_is_top_decile(engine, value, pct, top):
+    """Lead decision 2026-12-29: an unknown percentile is the top decile, in Python and in
+    Cedar alike (the low-priority recommendation is blocked)."""
+    assert policy.effective_triage_percentile(value) == pct
+    assert policy.triage_top(value) is top
+    facts = policy.CaseFacts(True, 0, 0, policy.effective_triage_percentile(value))
+    spec = tool_spec(policy.LOW_PRIORITY_ACTION)
+    d = engine.evaluate(
+        P(role="case_lead"),
+        spec.action,
+        spec.resource(policy.LOW_PRIORITY_ACTION),
+        {**ctx(), "case_facts": facts},
+    )
+    assert d.allow is (not top), d
+    if top:
+        assert "triage-blocks-low-priority" in d.reasons
+    # a facts mapping without a percentile reads as 100 too
+    unknown = {"duties_checked": True, "open_duties": 0, "needs_human": 0}
+    d = engine.evaluate(
+        P(role="case_lead"),
+        spec.action,
+        spec.resource(policy.LOW_PRIORITY_ACTION),
+        {**ctx(), "case_facts": unknown},
+    )
+    assert not d.allow and "triage-blocks-low-priority" in d.reasons
+
+
+def test_evaluate_file_needs_both_requests_and_fails_closed(engine):
+    analyst = P(role="transaction_analyst", agent_id="transaction_analyst")
+    own = {
+        "id": f"{CASE}/scratch/transaction_analyst/n.md",
+        "area": "scratch",
+        "owner": "transaction_analyst",
+        "label": "untrusted",
+        "case_id": CASE,
+    }
+    assert engine.evaluate_file(analyst, "write_draft", own, ctx()).allow
+    theirs = {**own, "id": f"{CASE}/scratch/verifier/n.md", "owner": "verifier"}
+    d = engine.evaluate_file(analyst, "read", theirs, ctx())
+    assert not d.allow and "ws-no-cross-agent-scratch" in d.reasons
+    # decision actions never apply to a File; a malformed resource is an evaluation error
+    assert engine.evaluate_file(analyst, "close_alert", own, ctx()).reasons == [DEFAULT_DENY]
+    bad = engine.evaluate_file(analyst, "read", {"id": "x"}, ctx())
+    assert not bad.allow and bad.reasons == [EVALUATION_ERROR]
+    # a read-only token never writes a file, even its own scratch
+    ro = P(role="transaction_analyst", agent_id="transaction_analyst", read_only=True)
+    d = engine.evaluate_file(ro, "write_draft", own, ctx())
+    assert not d.allow and "read-only-token" in d.reasons

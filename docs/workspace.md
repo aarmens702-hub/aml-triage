@@ -174,8 +174,12 @@ nice -n 10 uv run python -m aml_triage.agent.workspace_server \
 
 ## Integration
 
-Nothing below is applied. Owners: M (gateway, policy, `policies/*`), Q (`assistant/*`), the
-lead (`workflow/*`, `service/*`).
+**Policy and gateway side applied** (W4a, 2026-12-29): items 1 to 4 are live in
+`core/policy.py`, `policies/schema.cedarschema`, `policies/workspace.cedar` (identical to the
+block below) and `core/gateway.py` (`--case-dir`, `--offload-bytes`; docs/core-gateway.md,
+"Swarm-3 integration"). Items 5 and 6 are the orchestrator's and the workflow's (W4b / the lead).
+Owners: M (gateway, policy, `policies/*`), Q (`assistant/*`), the lead (`workflow/*`,
+`service/*`).
 
 ### 1. Tool catalog (`core/policy.py`, M)
 
@@ -426,5 +430,5 @@ nice -n 10 uv run pytest tests/test_workspace.py tests/test_workspace_server.py 
   verifier writes no memory.
 - **Existing writers do not call `check_writer` yet.** The layout table records them, but the
   rule is only enforced on writes through this module.
-- The cedar-analysis model export and `policy_baselines/` (M) will need the `File` type once
-  the schema patch lands.
+- Done (W4a): `policy_baselines/` is re-pinned with the `File` type, and SymCC checks the two
+  File signatures. The Lean export models the Tool half only (docs/lean-proofs.md).

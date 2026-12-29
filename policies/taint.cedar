@@ -29,3 +29,11 @@ when {
   )
 }
 unless { action == Action::"read" };
+
+// Tainted sessions send nothing to the screening vendor either (taint-no-external keys on
+// "external"; vendor_screen is tagged "vendor" because its argument is an in-case alias). So a
+// session screens at most once, before it reads untrusted text (Rule of Two).
+@id("taint-no-vendor")
+@reason("this session has read untrusted text, so it may not send anything to the outside screening vendor")
+forbid (principal, action, resource)
+when { context.session.tainted && resource.tags.contains("vendor") };

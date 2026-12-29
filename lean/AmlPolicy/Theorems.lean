@@ -1,7 +1,7 @@
 /-
   Access-control properties of the Cedar policy table (Generated.lean), checked by Lean.
 
-  The space is 9 roles x 44 tools x 256 contexts. Generated.lean writes Cedar's decision as
+  The space is 9 roles x 54 tools x 256 contexts. Generated.lean writes Cedar's decision as
   `permitted r t c = base r t c.call && gate r t c.env` (the exporter checked that product
   against every one of the 101,376 evaluated requests). So each property is proved in two
   steps: a lemma about `base` (8 call contexts) or `gate` (32 session/case contexts), closed by
@@ -38,6 +38,16 @@ def referenceTools : List Tool := [.reference_search, .reference_get]
 /-- The two entity-graph read tools (memory v2). -/
 def graphReadTools : List Tool := [.graph_neighbours, .graph_paths]
 
+/-- The two case-workspace tools (docs/workspace.md). Only the Tool half of a workspace call is
+    in the table; its File half (whose file) is checked by SymCC and the tests. -/
+def workspaceTools : List Tool := [.ws_read, .ws_write]
+
+/-- Every skill-tool resolution (docs/skills.md): the index, each role's own group, playbooks. -/
+def skillTools : List Tool :=
+  [.skill_list, .skill_get_case_lead, .skill_get_transaction_analyst,
+   .skill_get_pattern_specialist, .skill_get_report_writer, .skill_get_verifier,
+   .skill_get_playbooks]
+
 /-- Writes to memory that outlives the case: customer facts, entity-graph edges, bank knowledge
     and analyst preferences (policies/taint.cedar, `taint-no-trusted-write`). -/
 def trustedMemoryWrites : List Tool :=
@@ -46,8 +56,10 @@ def trustedMemoryWrites : List Tool :=
 
 /-- The tools each role is meant to have (docs/core-gateway.md, docs/core-memory.md,
     docs/memory-v2.md, policy.ROLE_TOOLS plus the memory layers of memory.cedar, the v2
-    groups of memory-v2.cedar and the lead's low-priority recommendation). Least privilege:
-    this is the whole list, and nothing else is ever permitted. -/
+    groups of memory-v2.cedar, the skills groups of skills.cedar, the workspace tools of
+    workspace.cedar, and the lead's two orchestrator-run tools: the low-priority recommendation
+    and vendor screening). Least privilege: this is the whole list, and nothing else is ever
+    permitted. -/
 def intended : Role → List Tool
   | .case_lead =>
       [.triage_score, .list_evidence, .get_evidence, .save_draft, .reporting_obligations,
@@ -56,7 +68,8 @@ def intended : Role → List Tool
        .memory_search_bank_knowledge, .memory_get_bank_knowledge,
        .memory_search_analyst_prefs, .memory_get_analyst_prefs,
        .memory_facts, .graph_crosscase, .episode_search, .episode_reflect,
-       .recommend_low_priority] ++
+       .recommend_low_priority, .vendor_screen,
+       .skill_list, .skill_get_case_lead, .skill_get_playbooks] ++
       graphReadTools ++ referenceTools
   | .transaction_analyst =>
       transactionTools ++ analyticsTools ++
@@ -64,14 +77,17 @@ def intended : Role → List Tool
        .memory_search_case, .memory_get_case, .memory_write_case,
        .memory_search_customer, .memory_get_customer, .memory_write_customer,
        .memory_search_bank_knowledge, .memory_get_bank_knowledge,
-       .memory_facts, .graph_propose_edge] ++
+       .memory_facts, .graph_propose_edge,
+       .ws_read, .ws_write,
+       .skill_list, .skill_get_transaction_analyst, .skill_get_playbooks] ++
       graphReadTools ++ referenceTools
   | .pattern_specialist =>
       evidenceTools ++ analyticsPatternTools ++
       [.memory_search_case, .memory_get_case, .memory_write_case,
        .memory_search_customer, .memory_get_customer,
        .memory_search_bank_knowledge, .memory_get_bank_knowledge,
-       .memory_facts, .graph_propose_edge, .episode_search] ++
+       .memory_facts, .graph_propose_edge, .episode_search,
+       .skill_list, .skill_get_pattern_specialist, .skill_get_playbooks] ++
       graphReadTools ++ referenceTools
   | .report_writer =>
       evidenceTools ++
@@ -79,11 +95,12 @@ def intended : Role → List Tool
        .memory_search_customer, .memory_get_customer,
        .memory_search_bank_knowledge, .memory_get_bank_knowledge,
        .memory_search_analyst_prefs, .memory_get_analyst_prefs,
-       .memory_facts] ++
+       .memory_facts, .skill_list, .skill_get_report_writer] ++
       referenceTools
   | .verifier =>
       evidenceTools ++ transactionTools ++ analyticsTools ++
-      [.reporting_obligations, .memory_search_bank_knowledge, .memory_get_bank_knowledge] ++
+      [.reporting_obligations, .memory_search_bank_knowledge, .memory_get_bank_knowledge,
+       .ws_read, .skill_list, .skill_get_verifier] ++
       graphReadTools ++ referenceTools
   | .screening_agent => [.web_search]
   | .news_agent => [.web_search, .news_fetch]
@@ -221,6 +238,18 @@ theorem base_verifier_no_episodes :
       base .verifier .graph_propose_edge cc = false := by
   decide +kernel
 
+theorem base_vendor_case_lead :
+    ∀ r t cc, t.isVendor = true → base r t cc = true → r = .case_lead := by
+  decide +kernel
+
+theorem base_skills_own_role :
+    ∀ r cc, (base r .skill_get_case_lead cc = true → r = .case_lead) ∧
+      (base r .skill_get_transaction_analyst cc = true → r = .transaction_analyst) ∧
+      (base r .skill_get_pattern_specialist cc = true → r = .pattern_specialist) ∧
+      (base r .skill_get_report_writer cc = true → r = .report_writer) ∧
+      (base r .skill_get_verifier cc = true → r = .verifier) := by
+  decide +kernel
+
 theorem base_low_priority_lead :
     ∀ r cc, base r .recommend_low_priority cc = true → r = .case_lead := by
   decide +kernel
@@ -237,12 +266,17 @@ theorem gate_benign : ∀ r t, gate r t benign.env = true ↔ t ∈ intended r :
 theorem gate_iff :
     ∀ r t (e : EnvCtx), gate r t e =
       ((intended r).contains t &&
-        ((!e.sessionTainted || (!t.isExternal && !trustedMemoryWrites.contains t)) &&
+        ((!e.sessionTainted ||
+            (!t.isExternal && !t.isVendor && !trustedMemoryWrites.contains t)) &&
          (decide (t ≠ .recommend_low_priority) || e.caseClear))) := by
   decide +kernel
 
 theorem gate_tainted_no_external :
     ∀ r t (e : EnvCtx), e.sessionTainted = true → t.isExternal = true → gate r t e = false := by
+  decide +kernel
+
+theorem gate_tainted_no_vendor :
+    ∀ r t (e : EnvCtx), e.sessionTainted = true → t.isVendor = true → gate r t e = false := by
   decide +kernel
 
 theorem gate_tainted_no_trusted_write :
@@ -256,7 +290,7 @@ theorem gate_tainted :
   decide +kernel
 
 theorem gate_taint_only :
-    ∀ r t (e : EnvCtx), t.isExternal = false → t ∉ trustedMemoryWrites →
+    ∀ r t (e : EnvCtx), t.isExternal = false → t.isVendor = false → t ∉ trustedMemoryWrites →
       gate r t { e with sessionTainted := true } = gate r t e := by
   decide +kernel
 
@@ -355,7 +389,7 @@ theorem default_deny :
     fun r c => permitted_false_of_base (h3 r c.call)⟩
 
 /-- Full characterization: Cedar's decision is the role table, cut down by exactly the
-    context rules: no PII to external tools, case scope, read-only tokens, the two taint rules
+    context rules: no PII to external tools, case scope, read-only tokens, the three taint rules
     and the case facts for a low-priority recommendation. Draft-only and no-tipping-off are
     already inside the role table (no role lists such a tool). -/
 theorem permitted_iff :
@@ -364,7 +398,8 @@ theorem permitted_iff :
         (!t.isExternal || !c.argsContainPii) &&
         (!t.touchesAccount || c.accountsInCase) &&
         (!c.readOnlyToken || decide (t.action = .read)) &&
-        (!c.sessionTainted || (!t.isExternal && !trustedMemoryWrites.contains t)) &&
+        (!c.sessionTainted ||
+          (!t.isExternal && !t.isVendor && !trustedMemoryWrites.contains t)) &&
         (decide (t ≠ .recommend_low_priority) || c.caseClear)) := by
   intro r t c
   rw [permitted_eq, base_iff, gate_iff]
@@ -466,6 +501,25 @@ theorem sod_verifier_no_episodes :
   exact ⟨permitted_false_of_base h1, permitted_false_of_base h2, permitted_false_of_base h3,
     permitted_false_of_base h4⟩
 
+/-- Vendor screening is the case lead's only (an orchestrator-run node, docs/a2a.md). -/
+theorem vendor_case_lead_only :
+    ∀ r t c, t.isVendor = true → permitted r t c = true → r = .case_lead :=
+  fun r t c hv h => base_vendor_case_lead r t c.call hv (permitted_true.mp h).1
+
+/-- Each role reads only its own skills (policies/skills.cedar): another role's skill reads
+    like an unknown one. -/
+theorem skills_own_role_only :
+    ∀ r c, (permitted r .skill_get_case_lead c = true → r = .case_lead) ∧
+      (permitted r .skill_get_transaction_analyst c = true → r = .transaction_analyst) ∧
+      (permitted r .skill_get_pattern_specialist c = true → r = .pattern_specialist) ∧
+      (permitted r .skill_get_report_writer c = true → r = .report_writer) ∧
+      (permitted r .skill_get_verifier c = true → r = .verifier) := by
+  intro r c
+  obtain ⟨h1, h2, h3, h4, h5⟩ := base_skills_own_role r c.call
+  exact ⟨fun h => h1 (permitted_true.mp h).1, fun h => h2 (permitted_true.mp h).1,
+    fun h => h3 (permitted_true.mp h).1, fun h => h4 (permitted_true.mp h).1,
+    fun h => h5 (permitted_true.mp h).1⟩
+
 /-! ## Session taint (policies/taint.cedar) -/
 
 /-- A tainted session (it has received a memo, an outside result, or an untrusted memory item
@@ -473,6 +527,12 @@ theorem sod_verifier_no_episodes :
 theorem tainted_no_external :
     ∀ r t c, c.sessionTainted = true → t.isExternal = true → permitted r t c = false :=
   fun r t c h1 h2 => permitted_false_of_gate (gate_tainted_no_external r t c.env h1 h2)
+
+/-- A tainted session never sends anything to the outside screening vendor (taint-no-vendor):
+    vendor screening runs in a fresh session, before any untrusted text is read. -/
+theorem tainted_no_vendor :
+    ∀ r t c, c.sessionTainted = true → t.isVendor = true → permitted r t c = false :=
+  fun r t c h1 h2 => permitted_false_of_gate (gate_tainted_no_vendor r t c.env h1 h2)
 
 /-- A tainted session never writes customer facts, entity-graph edges, bank knowledge or
     analyst preferences. -/
@@ -487,15 +547,15 @@ theorem tainted_permits :
   fun r t c h1 h2 => gate_tainted r t c.env h1 (permitted_true.mp h2).2
 
 /-- Taint takes nothing else away: the same request from a tainted session gets exactly the
-    same decision on every tool that is neither external nor a trusted-memory write (reads,
-    case notes, drafts, the recommendation). -/
+    same decision on every tool that is neither external, nor the vendor, nor a trusted-memory
+    write (reads, case notes, drafts, workspace notes, skills, the recommendation). -/
 theorem taint_only_blocks_external_and_trusted_writes :
-    ∀ r t c, t.isExternal = false → t ∉ trustedMemoryWrites →
+    ∀ r t c, t.isExternal = false → t.isVendor = false → t ∉ trustedMemoryWrites →
       permitted r t ⟨c.call, { c.env with sessionTainted := true }⟩ = permitted r t c := by
-  intro r t c h1 h2
+  intro r t c h1 hv h2
   show (base r t c.call && gate r t { c.env with sessionTainted := true }) =
     (base r t c.call && gate r t c.env)
-  rw [gate_taint_only r t c.env h1 h2]
+  rw [gate_taint_only r t c.env h1 hv h2]
 
 /-! ## Low-priority recommendations (policies/low-priority.cedar) -/
 

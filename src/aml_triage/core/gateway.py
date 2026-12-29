@@ -18,6 +18,27 @@ as a subprocess over stdio. For every ``tools/call`` it:
    result the model saw (never raw values) and ``filtered_out``, the number of records dropped;
 7. taints the session when the released result carried untrusted text (``taint_sources``).
 
+**Swarm-3 pieces wired here** (docs/workspace.md, docs/skills.md, docs/a2a.md,
+docs/core-identity-audit.md, all "Integration: applied"):
+
+- *Workspace* (``--case-dir``): every ``ws_read`` / ``ws_write`` call is decided twice, the Tool
+  request and a File request for the path it touches (``workspace.file_resource``,
+  ``PolicyEngine.evaluate_file``); both must allow, and a malformed path or a missing
+  ``--case-dir`` denies (``workspace:<code>``). ``list_transactions`` / ``counterparties``
+  results above ``--offload-bytes`` (default 16384, ``0`` = off) are stored, after the case
+  filter, as ``evidence/results/<call_id>.json`` and the model gets a summary stub with a
+  ``res:`` handle to page with ``ws_read``. An untrusted ``ws_read`` taints the session.
+- *Skills* (``--skills-dir``, default ``skills/``): ``skill_list`` / ``skill_get`` are routed per
+  call to the owning role's ToolGroup (``skills_server.skills_tool_spec``); the pinned tree is
+  verified once when a skills upstream is connected, so a tampered tree fails the gateway.
+- *Vendor screening*: ``vendor_screen`` (``policy.ORCHESTRATOR_TOOLS``, tag ``vendor``) is
+  case-scoped and refused to a tainted session (``taint-no-vendor``); its result taints.
+- *Identity*: ``--agent-keyring`` (the case's ephemeral per-run agent keys) and
+  ``--revocations`` (refuse revoked token ids) go to ``identity.Authority``; ``--txn`` binds
+  the connection to one Transaction-Token ``txn``. With ``--case-id`` the audit digests use
+  the per-case key ``audit.case_digest_key(master, case_id)`` and every ``tool_call`` event
+  says ``digest_scheme`` (``--no-per-case-digest`` turns it off).
+
 **Cedar context the gateway computes** (never the model): ``context.session`` (``tainted`` turns
 true for the rest of the connection once a released result carried a memo, an external tool's
 output, an untrusted memory item or an untrusted file; the orchestrator can start a session
@@ -64,6 +85,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shlex
 import sys
 import unicodedata
@@ -81,7 +103,14 @@ from mcp import Client, StdioServerParameters
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
-from aml_triage.core.audit import canonical_json, load_or_create_digest_key, tool_call_event
+from aml_triage.core import workspace
+from aml_triage.core.audit import (
+    CASE_DIGEST_SCHEME,
+    canonical_json,
+    case_digest_key,
+    load_or_create_digest_key,
+    tool_call_event,
+)
 from aml_triage.core.audit import digest as _audit_digest
 from aml_triage.core.memory import (
     MEMORY_TOOLS,
@@ -94,6 +123,7 @@ from aml_triage.core.memory import (
 from aml_triage.core.policy import (
     CEDAR_LONG_MAX,
     LOW_PRIORITY_ACTION,
+    SKILL_TOOLS,
     TOOL_CATALOG,
     UNKNOWN_TRIAGE_PERCENTILE,
     CaseFacts,
@@ -101,6 +131,7 @@ from aml_triage.core.policy import (
     Session,
     ToolSpec,
     default_engine,
+    effective_triage_percentile,
     tool_spec,
 )
 
@@ -110,6 +141,8 @@ DIGEST_KEY_ENV = "AML_AUDIT_DIGEST_KEY"
 TOKEN_ARG_KEYS = frozenset({"capability", "capability_token"})
 MAX_LIST_PAGES = 100
 CASE_FACTS_ENV = "AML_CASE_FACTS_KEY"
+# --session-taint with no WHY: start tainted (the orchestrator passes a WHY for tainted input)
+DEFAULT_SESSION_TAINT = "always"
 
 # ---- PII detector ----------------------------------------------------------------------------
 # Deliberately over-inclusive: a false positive only blocks an *external* tool call. Every string
@@ -481,7 +514,9 @@ def case_facts_from_duty_check(
     """The four facts from a typed duty check (``assistant.duties.summarise``) and the triage
     re-ranker percentile (code output, never the lead's text). Decision 1 (2026-12-29): only
     ``open_duties`` and ``needs_human_count`` count; ``data_warnings`` are reported as
-    ``n_data_warnings`` and never block. An unknown percentile is ``None`` (read as 100)."""
+    ``n_data_warnings`` and never block. A missing or invalid percentile is
+    ``UNKNOWN_TRIAGE_PERCENTILE`` = 100, the top decile (lead decision 2026-12-29), so a Python
+    reader of these facts gets the same fail-safe as the gateway (low priority is blocked)."""
     c = check if isinstance(check, Mapping) else {}
     checked = c.get("duties_checked") is True
     return {
@@ -489,7 +524,7 @@ def case_facts_from_duty_check(
         "open_duties": (_count(c.get("open_duties")) or 0) if checked else 0,
         "needs_human": (_count(c.get("needs_human_count")) or 0) if checked else 0,
         "n_data_warnings": _count(c.get("n_data_warnings")) or 0,
-        "triage_percentile": _percentile(triage_percentile),
+        "triage_percentile": effective_triage_percentile(triage_percentile),
     }
 
 
@@ -594,6 +629,7 @@ def read_case_facts(
 #   external          any result of an external tool (news, web search: outside free text)
 #   untrusted_memory  a memory result with an item labelled "untrusted" or untrusted_count > 0
 #   untrusted_label   any other result with a "label": "untrusted" object (workspace files)
+#   vendor            any result of the outside screening vendor (tag "vendor", A2A)
 #   unparsed          an unfiltered, non-error result that is not one JSON object (fail closed)
 #   launch:<why>      set by the orchestrator at launch (--session-taint)
 # Only read actions are scanned: a write's result echoes what the agent itself sent.
@@ -603,6 +639,7 @@ TAINT_EXTERNAL = "external"
 TAINT_MEMORY = "untrusted_memory"
 TAINT_LABEL = "untrusted_label"
 TAINT_UNPARSED = "unparsed"
+TAINT_VENDOR = "vendor"
 UNTRUSTED_LABEL = "untrusted"
 _MAX_SCAN_DEPTH = 64
 
@@ -637,6 +674,8 @@ def taint_sources(
     found: set[str] = set()
     if "external" in spec.tags:
         found.add(TAINT_EXTERNAL)
+    if "vendor" in spec.tags:
+        found.add(TAINT_VENDOR)
     payload, _why = checked_payload(result)
     if payload is None:
         if not result.is_error:
@@ -740,6 +779,11 @@ class Gateway:
         case_facts: str | Path | None = None,
         case_facts_key: bytes | None = None,
         session_taint: Iterable[str] = (),
+        case_dir: str | Path | None = None,
+        offload_bytes: int = workspace.DEFAULT_OFFLOAD_BYTES,
+        skills_dir: str | Path | None = None,
+        skill_owners: Mapping[str, str] | None = None,
+        digest_scheme: str | None = None,
     ):
         if not token:
             raise ValueError("the gateway needs a capability token")
@@ -763,6 +807,16 @@ class Gateway:
         self.case_facts_key = case_facts_key
         # session taint: only ever grows for the life of the connection
         self._taint: set[str] = {f"launch:{s}" for s in map(str, session_taint) if s}
+        # case workspace (ws_* File checks, result offload); None = ws_* calls are denied
+        self.case_dir = None if case_dir is None else Path(case_dir)
+        self.offload_bytes = max(0, int(offload_bytes or 0))
+        # skills: name -> owning role, from the verified tree (loaded on first need)
+        self.skills_dir = None if skills_dir is None else Path(skills_dir)
+        self._skill_owners: dict[str, str] | None = (
+            None if skill_owners is None else dict(skill_owners)
+        )
+        # set when digest_key is a per-case key (audit.CASE_DIGEST_SCHEME), recorded per event
+        self.digest_scheme = digest_scheme
         self.server = Server(
             SERVER_NAME,
             instructions=(
@@ -795,6 +849,8 @@ class Gateway:
                     cursor = page.next_cursor
                     if cursor is None:
                         break
+            if SKILL_TOOLS & routes.keys():
+                self.skill_owners()  # verify the pinned tree now: tampered = fail to start
             yield routes
 
     # -- decisions -----------------------------------------------------------------------------
@@ -840,16 +896,39 @@ class Gateway:
         case_id = self.bind.get("case_id") or getattr(principal, "case_id", None)
         return read_case_facts(self.case_facts_path, self.case_facts_key, case_id)
 
+    def skill_owners(self) -> dict[str, str]:
+        """skill name -> owning role, from the pinned, verified skills tree (loaded once;
+        ``skills_server.skill_owners`` raises on a tampered or unpinned tree). No skills dir
+        means no skills: every ``skill_get`` name is unknown and denied."""
+        if self._skill_owners is None:
+            if self.skills_dir is None:
+                self._skill_owners = {}
+            else:
+                from aml_triage.agent.skills_server import skill_owners
+
+                self._skill_owners = skill_owners(self.skills_dir)
+        return self._skill_owners
+
     def spec_for(self, tool: str, args: Mapping[str, Any] | None = None) -> ToolSpec:
         """The call's ToolSpec. Memory tools are resolved per call from their arguments (the
         layer decides the ToolGroup, ``core.memory.memory_tool_spec``); an unknown or missing
         layer gives no group, so Cedar denies it. Memory v2 tools (graph, episodes, reference,
-        facts) each have one fixed ToolGroup (``core.memory.memory_v2_tool_spec``). Other tools
-        come from the catalog."""
+        facts) each have one fixed ToolGroup (``core.memory.memory_v2_tool_spec``). Skill tools
+        resolve to the owning role's group (``skills_server.skills_tool_spec``); an unknown
+        name, or a skills tree that fails verification, gives no group. Other tools come from
+        the catalog."""
         if tool in MEMORY_TOOLS:
             return memory_tool_spec(tool, args or {})
         if tool in MEMORY_V2_TOOLS:
             return memory_v2_tool_spec(tool)
+        if tool in SKILL_TOOLS:
+            from aml_triage.agent.skills_server import skills_tool_spec
+
+            try:
+                owners = self.skill_owners()
+            except Exception:  # tampered tree after start-up: fail closed
+                return ToolSpec("read", ())
+            return skills_tool_spec(tool, args or {}, owners)
         return tool_spec(tool, self.catalog)
 
     def visible(self, tool: str) -> bool:
@@ -860,6 +939,10 @@ class Gateway:
             return True
         if tool in MEMORY_TOOLS:
             specs = memory_tool_specs_all_layers(tool)
+        elif tool in SKILL_TOOLS:
+            from aml_triage.agent.skills_server import skills_tool_specs_all
+
+            specs = skills_tool_specs_all(tool)
         else:
             specs = [self.spec_for(tool)]
         for spec in specs:
@@ -919,17 +1002,87 @@ class Gateway:
             "case_facts": facts,
         }
         decision = self.engine.evaluate(principal, spec.action, spec.resource(tool), context)
+        allow, reasons = decision.allow, list(decision.reasons)
+        explanations = self.engine.explain(reasons)
+        if tool in workspace.WORKSPACE_TOOLS:
+            ok, f_reasons, f_explain = self._check_file(tool, spec, args, principal, context)
+            if not ok:
+                if allow:  # report the File rule, not the Tool permit that it overrides
+                    reasons, explanations = [], []
+                allow = False
+            reasons += [r for r in f_reasons if r not in reasons]
+            explanations += f_explain
         return {
-            "allow": decision.allow,
+            "allow": allow,
             "principal": principal,
-            "policy_reasons": list(decision.reasons),
-            "explanations": self.engine.explain(decision.reasons),
+            "policy_reasons": reasons,
+            "explanations": explanations,
             "case_accounts": case_accounts,
             "action": spec.action,
             "spec": spec,
             "session_tainted": session.tainted,
             "case_facts_status": facts_status,
         }
+
+    def _check_file(
+        self,
+        tool: str,
+        spec: ToolSpec,
+        args: Mapping[str, Any],
+        principal: Any,
+        context: Mapping[str, Any],
+    ) -> tuple[bool, list[str], list[str]]:
+        """The File half of a ``ws_*`` call (docs/workspace.md, Integration 4a): the path the
+        arguments name, as a Cedar ``File`` (owner taken from the path, so another agent's
+        scratch is theirs), decided with the same context as the Tool request. No
+        ``--case-dir`` or a malformed / out-of-layout path denies."""
+        if self.case_dir is None:
+            why = "this gateway has no case workspace (--case-dir)"
+            return False, ["workspace:no_case_dir"], [why]
+        try:
+            f = workspace.file_resource(
+                self.case_dir, str(principal.case_id), str(principal.agent_id), tool, args
+            )
+        except workspace.WorkspaceError as exc:
+            return False, [f"workspace:{exc.code}"], [f"the workspace path was refused ({exc})"]
+        except Exception as exc:  # anything else: fail closed
+            return False, ["workspace:error"], [f"the workspace path could not be checked ({exc})"]
+        d = self.engine.evaluate_file(principal, spec.action, f, context)
+        return d.allow, list(d.reasons), self.engine.explain(d.reasons)
+
+    def offload(
+        self, tool: str, result: types.CallToolResult, agent_id: str | None
+    ) -> tuple[types.CallToolResult, str | None]:
+        """Docs/workspace.md, Integration 4b: an allowed, non-error result of an
+        ``OFFLOAD_TOOLS`` tool larger than ``offload_bytes`` (after the case filter) is stored as
+        ``evidence/results/<call_id>.json`` and replaced by its stub (summary + ``res:`` handle;
+        the stub's sha256 pins the full file in the audit chain). Returns (result for the model,
+        handle or None). If the result cannot be stored, it is released inline as before."""
+        if (
+            self.case_dir is None
+            or not self.offload_bytes
+            or tool not in workspace.OFFLOAD_TOOLS
+            or result.is_error
+        ):
+            return result, None
+        payload, _ = checked_payload(result)
+        if payload is None:
+            return result, None
+        try:
+            stub = workspace.offload_result(
+                self.case_dir,
+                f"{tool}-{secrets.token_hex(6)}",
+                payload,
+                threshold=self.offload_bytes,
+                tool=tool,
+                agent_id=agent_id,
+            )
+        except Exception as exc:
+            print(f"aml gateway: result offload failed ({exc!r}); sent inline", file=sys.stderr)
+            return result, None
+        if stub is None:
+            return result, None
+        return _json_result(stub, False, result.meta), stub["handle"]
 
     def filter_result(
         self,
@@ -985,9 +1138,14 @@ class Gateway:
         result: Any,
         filtered_out: int | None = None,
         taint_added: Iterable[str] = (),
+        result_handle: str | None = None,
     ) -> dict[str, Any]:
         p = verdict.get("principal")
         extra: dict[str, Any] = {"session_tainted": bool(verdict.get("session_tainted"))}
+        if self.digest_scheme:
+            extra["digest_scheme"] = self.digest_scheme
+        if result_handle:
+            extra["result_handle"] = result_handle
         added = sorted(set(taint_added))
         if added:
             extra["taint_added"] = added
@@ -1065,11 +1223,18 @@ class Gateway:
         result, dropped = self.filter_result(
             tool, result, verdict.get("case_accounts") or (), getattr(p, "case_id", None)
         )
+        result, handle = self.offload(tool, result, getattr(p, "agent_id", None))
         spec = verdict.get("spec") or self.spec_for(tool, args)
         added = taint_sources(tool, spec, result, memory=is_memory_tool(tool)) - self._taint
         try:
             event = self._event(
-                tool, args, verdict, self._result_payload(result), dropped, taint_added=added
+                tool,
+                args,
+                verdict,
+                self._result_payload(result),
+                dropped,
+                taint_added=added,
+                result_handle=handle,
             )
             self.audit.append(event)
         except Exception as exc:  # no audit record -> the result is not released
@@ -1150,9 +1315,56 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--session-taint",
         action="append",
         default=[],
+        nargs="?",
+        const=DEFAULT_SESSION_TAINT,
         metavar="WHY",
-        help="start the session tainted (source 'launch:WHY'), e.g. when the agent's task holds "
-        "untrusted text; repeatable",
+        help="start the session tainted (source 'launch:WHY'; bare flag = "
+        f"'launch:{DEFAULT_SESSION_TAINT}'); repeatable",
+    )
+    p.add_argument(
+        "--case-dir",
+        type=Path,
+        help="the case directory: workspace root for ws_read / ws_write File checks and for "
+        "offloaded results (without it every ws_* call is denied)",
+    )
+    p.add_argument(
+        "--offload-bytes",
+        type=int,
+        default=workspace.DEFAULT_OFFLOAD_BYTES,
+        metavar="N",
+        help="with --case-dir: store list_transactions / counterparties results above N bytes "
+        f"as a workspace file and send a summary handle (default {workspace.DEFAULT_OFFLOAD_BYTES};"
+        " 0 = off)",
+    )
+    p.add_argument(
+        "--skills-dir",
+        type=Path,
+        help="the pinned skills tree for skill_list / skill_get routing (default: repo skills/; "
+        "verified when a skills upstream is connected)",
+    )
+    p.add_argument(
+        "--agent-keyring",
+        type=Path,
+        help="the case's agent keyring (<case_dir>/keyring.json): ephemeral per-run agent keys "
+        "that sign delegation hops",
+    )
+    p.add_argument(
+        "--revocations",
+        type=Path,
+        help="the case's revocation list (<case_dir>/revoked.jsonl), checked on every call; "
+        "missing = none, unreadable = every call denied",
+    )
+    p.add_argument(
+        "--txn",
+        help="bind the connection to this Transaction-Token txn (the run id): a token for any "
+        "other txn is rejected",
+    )
+    p.add_argument(
+        "--per-case-digest",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="audit digests with the per-case key HKDF(master, case_id) (default: on when "
+        "--case-id is given)",
     )
     p.add_argument(
         "--recommendation-tool",
@@ -1228,6 +1440,28 @@ def read_digest_key(ns: argparse.Namespace, key_dir: Path | None = None) -> byte
     )
 
 
+def gateway_digest_key(
+    ns: argparse.Namespace, key_dir: Path | None = None
+) -> tuple[bytes, str | None]:
+    """(audit digest key, digest scheme). With ``--case-id`` (and unless
+    ``--no-per-case-digest``) the key is ``audit.case_digest_key(master, case_id)`` and the
+    scheme ``audit.CASE_DIGEST_SCHEME``: equal values digest differently across cases, and the
+    prefix stays ``hmac-sha256:``. Otherwise the master key itself, scheme None."""
+    master = read_digest_key(ns, key_dir)
+    per_case = ns.per_case_digest if ns.per_case_digest is not None else bool(ns.case_id)
+    if not per_case:
+        return master, None
+    if not ns.case_id:
+        raise SystemExit("--per-case-digest needs --case-id")
+    return case_digest_key(master, ns.case_id), CASE_DIGEST_SCHEME
+
+
+def default_skills_dir() -> Path:
+    from aml_triage.agent.skills_server import DEFAULT_SKILLS_DIR
+
+    return DEFAULT_SKILLS_DIR
+
+
 def read_case_facts_key(ns: argparse.Namespace, key_dir: Path | None = None) -> bytes | None:
     """The case-facts HMAC key, only when ``--case-facts`` is given: ``--case-facts-key-file``
     (refused unless private), else ``$AML_CASE_FACTS_KEY``, else ``<key_dir>/case_facts.key``
@@ -1274,6 +1508,8 @@ def main(
         authority = identity.Authority(
             ns.key_dir or identity.DEFAULT_KEY_DIR,
             require_signed_hops=not ns.allow_unsigned_hops,
+            agent_keyring=ns.agent_keyring,
+            revocations=ns.revocations,
         )
         verify, inspect = authority.verify, authority.inspect
     if audit is None:
@@ -1281,9 +1517,12 @@ def main(
 
         audit = AuditLog(ns.audit)
     bind = {"agent_id": ns.agent_id, **({"case_id": ns.case_id} if ns.case_id else {})}
+    if ns.txn:
+        bind["txn"] = ns.txn
     ups = upstreams_from_commands(ns.commands)
     if ns.recommendation_tool:
         ups.append(Upstream("recommendation", recommendation_server()))
+    digest_key, digest_scheme = gateway_digest_key(ns)
     gw = Gateway(
         ups,
         token,
@@ -1293,11 +1532,15 @@ def main(
         case_accounts=read_case_accounts(ns.case_accounts),
         bind=bind,
         inspect=inspect,
-        digest_key=read_digest_key(ns),
+        digest_key=digest_key,
+        digest_scheme=digest_scheme,
         always_list=ns.always_list,
         case_facts=ns.case_facts,
         case_facts_key=read_case_facts_key(ns),
         session_taint=ns.session_taint,
+        case_dir=ns.case_dir,
+        offload_bytes=ns.offload_bytes,
+        skills_dir=ns.skills_dir or default_skills_dir(),
     )
     print(f"aml gateway: {len(gw.upstreams)} upstream(s), audit={ns.audit}", file=sys.stderr)
     anyio.run(gw.run_stdio)

@@ -7,7 +7,7 @@ does not hold for the current policies makes `lake build` fail.
 | File | What it is |
 | - | - |
 | `scripts/export_policy_model.py` | Runs the real Cedar policies (`core.policy.PolicyEngine`, cedarpy) on every role, tool and context, and writes `lean/AmlPolicy/Generated.lean`. |
-| `lean/AmlPolicy/Generated.lean` | Generated, never edited by hand. Types `Role`, `Tool`, `Action`, `Ctx`, the tool facts (`Tool.action`, `isExternal`, `isCommunication`, `touchesAccount`) and `permitted : Role → Tool → Ctx → Bool`, which is Cedar's decision table. |
+| `lean/AmlPolicy/Generated.lean` | Generated, never edited by hand. Types `Role`, `Tool`, `Action`, `Ctx`, the tool facts (`Tool.action`, `isExternal`, `isCommunication`, `isVendor`, `touchesAccount`) and `permitted : Role → Tool → Ctx → Bool`, which is Cedar's decision table. |
 | `lean/AmlPolicy/Basic.lean` | `Enum`, a finite list of every value of a type. It lets `decide` check `∀ r : Role, ...` without Mathlib. |
 | `lean/AmlPolicy/Theorems.lean` | The policy properties and the hand-written intended role table. |
 | `lean/AmlPolicy/Token.lean` | An abstract model of token attenuation, combined with the Cedar table. |
@@ -33,20 +33,26 @@ The exporter asks Cedar about every combination of:
   case facts (`EnvCtx`, swarm 3): `sessionTainted`, `dutiesChecked`, `hasOpenDuties`
   (`open_duties` 1 vs 0), `hasNeedsHuman` (`needs_human` 1 vs 0) and `triageTop`
   (`triage_percentile` 90 vs 89, each side of the `>= 90` threshold).
-- **44 tools** now: the 43 above plus `recommend_low_priority` (`policy.ORCHESTRATOR_TOOLS`).
+- **44 tools** after swarm 3: the 43 above plus `recommend_low_priority`
+  (`policy.ORCHESTRATOR_TOOLS`).
+- **54 tools** now (W4a integration, 2026-12-29): the 44 above plus the workspace tools
+  `ws_read`, `ws_write` (`TOOL_CATALOG`), `vendor_screen` (`ORCHESTRATOR_TOOLS`, tag `vendor`),
+  and the skill tools resolved once per skills group, as the gateway routes them: `skill_list`
+  (`skills_index`), `skill_get_<role>` for the five investigating roles (`skills_<role>`) and
+  `skill_get_playbooks`.
 
-That is 101,376 Cedar requests (about 14 s to export). The exporter writes the table as
+That is 124,416 Cedar requests (about 16 s to export). The exporter writes the table as
 `permitted r t c = base r t c.call && gate r t c.env` and checks that product against every
 evaluated request (`factor`; it refuses to write a table that does not factor). Each property
 is proved as a lemma on `base` (8 contexts) or `gate` (32 contexts) by `decide +kernel`, then
 lifted to `permitted` in a line or two. Deciding over all 256 contexts directly took over 10
-minutes for one theorem; the factored build takes about 16 s. The accounts a call
+minutes for one theorem; the factored build takes about 20 s. The accounts a call
 names come from the tool's `account_args`, as in the gateway. A tool without account arguments
 sends `accounts = []`, so `accountsInCase` has no effect on it.
 
 ## What is proved
 
-Every theorem in `Theorems.lean` covers all 101,376 cases. The `base`/`gate` lemmas are closed
+Every theorem in `Theorems.lean` covers all 124,416 cases. The `base`/`gate` lemmas are closed
 by `decide +kernel` (the kernel evaluates each case). No proof uses `sorry` or `native_decide`.
 `#print axioms` shows only `propext` for the theorems checked (`permitted_iff`,
 `least_privilege`, `tainted_no_external`, `low_priority_requires_clear_case`,
@@ -64,7 +70,7 @@ by `decide +kernel` (the kernel evaluates each case). No proof uses `sorry` or `
 | `least_privilege` | For each role, the tools permitted in at least one context are exactly `intended r`. The table is written out explicitly in `Theorems.lean`. |
 | `intended_usable` | In the ordinary context (no PII, accounts in case, writable token), each role is permitted exactly `intended r`. So the table is tight in both directions. |
 | `default_deny` | `no_role` and `other_role` get nothing, and `unknown_tool` is denied to every role. |
-| `permitted_iff` | Full characterization: `permitted r t c` equals `t ∈ intended r`, combined with no PII to external tools, case scope, read-only tokens, the two taint rules, and clear case facts for `recommend_low_priority`. |
+| `permitted_iff` | Full characterization: `permitted r t c` equals `t ∈ intended r`, combined with no PII to external tools, case scope, read-only tokens, the three taint rules (external, vendor, trusted-memory writes), and clear case facts for `recommend_low_priority`. |
 | `sod_single_drafter` | Only `case_lead` can `save_draft`. |
 | `sod_drafter_not_transaction_reader` | A role that can `save_draft` can read none of the four transaction tools, in any context. |
 | `sod_no_role_drafts_and_verifies` | No role can both save the draft and read raw transactions (the verifier's checking capability). |
@@ -77,8 +83,11 @@ by `decide +kernel` (the kernel evaluates each case). No proof uses `sorry` or `
 | `crosscase_case_lead_only` | Only the case lead can read `graph_crosscase` (decision 2, 2026-12-29). |
 | `sod_verifier_no_episodes` | The verifier cannot read or write episodes, read cross-case counts, or propose graph edges. |
 | `tainted_no_external` | A tainted session is never permitted an external tool, for any role. |
+| `tainted_no_vendor` | A tainted session is never permitted the outside screening vendor (`taint-no-vendor`), for any role. |
 | `tainted_no_trusted_memory_write` | A tainted session never writes customer facts, graph edges, bank knowledge or analyst preferences. |
-| `taint_only_blocks_external_and_trusted_writes` | Taint changes no other decision. |
+| `taint_only_blocks_external_and_trusted_writes` | Taint changes no other decision (it now also excludes vendor tools). Workspace notes and skills stay usable in a tainted session. |
+| `vendor_case_lead_only` | Only the case lead is ever permitted a vendor tool (`vendor_screen`, run by an orchestrator node). |
+| `skills_own_role_only` | Each `skill_get_<role>` is permitted only to that role: another role's skill reads like an unknown one. |
 | `low_priority_requires_clear_case` | A permitted `recommend_low_priority` means role `case_lead`, duties checked, no open duty, nothing that needs a person, triage below 90. |
 | `unchecked_blocks_low_priority`, `duty_blocks_low_priority`, `triage_blocks_low_priority` | Each blocking fact on its own. |
 | `low_priority_usable` | A writable case lead on a clear case is permitted (the rule is not vacuous). |
@@ -90,11 +99,11 @@ The intended role table (`intended`, tools usable in some context):
 
 | Role | Tools |
 | - | - |
-| `case_lead` | `triage_score`, `list_evidence`, `get_evidence`, `save_draft`, `reporting_obligations`, `recommend_low_priority`; memory search and get on all 4 layers; `memory_write_case`; v2: `memory_facts`, graph reads, `graph_crosscase`, `episode_search`, `episode_reflect`, reference |
-| `transaction_analyst` | the 4 transaction tools, the 6 analytics tools, `reporting_obligations`; memory search and get on case, customer, bank knowledge; `memory_write_case`, `memory_write_customer`; v2: `memory_facts`, graph reads, `graph_propose_edge`, reference |
-| `pattern_specialist` | `list_evidence`, `get_evidence`, the 3 shape analytics tools; memory search and get on case, customer, bank knowledge; `memory_write_case`; v2: `memory_facts`, graph reads, `graph_propose_edge`, `episode_search`, reference |
-| `report_writer` | `list_evidence`, `get_evidence`; memory search and get on all 4 layers; v2: `memory_facts`, reference |
-| `verifier` | `list_evidence`, `get_evidence`, the 4 transaction tools, the 6 analytics tools, `reporting_obligations`; memory search and get on bank knowledge; v2: graph reads, reference |
+| `case_lead` | `triage_score`, `list_evidence`, `get_evidence`, `save_draft`, `reporting_obligations`, `recommend_low_priority`, `vendor_screen`; `skill_list`, own skills, playbooks; memory search and get on all 4 layers; `memory_write_case`; v2: `memory_facts`, graph reads, `graph_crosscase`, `episode_search`, `episode_reflect`, reference |
+| `transaction_analyst` | the 4 transaction tools, the 6 analytics tools, `reporting_obligations`, `ws_read`, `ws_write`; `skill_list`, own skills, playbooks; memory search and get on case, customer, bank knowledge; `memory_write_case`, `memory_write_customer`; v2: `memory_facts`, graph reads, `graph_propose_edge`, reference |
+| `pattern_specialist` | `list_evidence`, `get_evidence`, the 3 shape analytics tools; `skill_list`, own skills, playbooks; memory search and get on case, customer, bank knowledge; `memory_write_case`; v2: `memory_facts`, graph reads, `graph_propose_edge`, `episode_search`, reference |
+| `report_writer` | `list_evidence`, `get_evidence`; `skill_list`, own skills; memory search and get on all 4 layers; v2: `memory_facts`, reference |
+| `verifier` | `list_evidence`, `get_evidence`, the 4 transaction tools, the 6 analytics tools, `reporting_obligations`, `ws_read`; `skill_list`, own skills; memory search and get on bank knowledge; v2: graph reads, reference |
 | `screening_agent` | `web_search` |
 | `news_agent` | `web_search`, `news_fetch` |
 | `no_role`, `other_role` | nothing |
@@ -102,7 +111,9 @@ The intended role table (`intended`, tools usable in some context):
 "Graph reads" are `graph_neighbours` and `graph_paths`; "reference" is `reference_search` and
 `reference_get`.
 
-On the catalog tools (no memory), this matches `policy.ROLE_TOOLS`, which a pytest checks.
+On the catalog tools (no memory), this matches `policy.ROLE_TOOLS`, which a pytest checks (as
+does the skills part: `skill_list` and the role's own `skill_get_<role>` iff `ROLE_TOOLS` lists
+the skill tools).
 
 **Separation of duties.** The policies have no agent approver. Every decision (close, file,
 send) is the human analyst's, and `draft_only` covers that. The separations the policies do give
@@ -143,6 +154,14 @@ The proofs cover the policy decision table and an abstract token model. They do 
   result, and that `case_facts.json` reflects the duty check and is refused when tampered, is
   tested (`tests/test_gateway_context.py`), not proved. The link theorem to `AmlRules`
   (obligations ≠ [] ⇒ `open_duties > 0`) from the component-upgrade plan is not written.
+- **The File half of a workspace call.** The table has only the Tool request. Whose file a
+  `ws_read` / `ws_write` touches (own scratch, stored results, another agent's scratch, another
+  case) is decided by a second Cedar request (`PolicyEngine.evaluate_file`,
+  `policies/workspace.cedar`). SymCC covers it over unbounded inputs (`Agent × read/write_draft ×
+  File`, `docs/cedar-analysis.md`), and `tests/test_workspace_cedar.py` and
+  `tests/test_gateway_integration.py` test the decision matrix and the gateway glue.
+- **Skill routing.** Which group a `skill_get(name)` resolves to comes from the pinned skills
+  manifest (`skills_server.skills_tool_spec`); the proofs take the resolution as given.
 - **The PII detector.** `argsContainPii` is taken as given. The proofs say what happens when the
   detector fires, not that it fires on every customer identifier (it is regex-based, see
   `docs/core-gateway.md`).

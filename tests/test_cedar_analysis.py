@@ -78,7 +78,9 @@ def test_baseline_is_outside_policies_dir():
 def test_schema_signatures(current):
     sigs = ca.schema_signatures(current.schema_text)
     assert {s.action for s in sigs} == set(ca.policy.ACTIONS)
-    assert {(s.principal_type, s.resource_type) for s in sigs} == {("Agent", "Tool")}
+    assert {(s.principal_type, s.action, s.resource_type) for s in sigs} == {
+        ("Agent", a, "Tool") for a in ca.policy.ACTIONS
+    } | {("Agent", "read", "File"), ("Agent", "write_draft", "File")}  # workspace files
 
 
 def test_every_policy_is_split_with_its_id(current):

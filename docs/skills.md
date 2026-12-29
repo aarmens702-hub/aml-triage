@@ -142,8 +142,10 @@ class PlaybookSource(Protocol):
 
 ## Integration (for the lead and the owners named)
 
-Nothing below is applied. I did not edit `core/gateway.py`, `core/policy.py`, `policies/*`,
-`assistant/*` or `workflow/*`.
+**Gateway, catalog and Cedar applied** (W4a, 2026-12-29): `--skills-dir` (default `skills/`),
+per-call routing in `Gateway.spec_for` / `visible`, `policy.SKILL_TOOLS` in `ROLE_TOOLS` for the
+five investigating roles, `policies/skills.cedar` (identical to the block below), and
+`tests/test_policy.py` skips `skills-*` ids in its core-id check. The orchestrator part is W4b's.
 
 ### Gateway (`core/gateway.py`, agent M)
 

@@ -1,21 +1,18 @@
-"""The proposed workspace Cedar (docs/workspace.md, Integration 2 and 3), parsed from the doc and
-checked with cedarpy against the live policies/ directory. Nothing in policies/ is changed."""
+"""The workspace Cedar (docs/workspace.md, Integration 2 and 3; applied): the live schema's
+``File`` entity and ``policies/workspace.cedar``, decided the way the gateway does it (a Tool
+request, then a File request through ``PolicyEngine.evaluate_file``)."""
 
 from __future__ import annotations
 
 import re
-import shutil
 from pathlib import Path
-from unittest.mock import patch
 
-import cedarpy
 import pytest
 
 from aml_triage.core import policy
 from aml_triage.core import workspace as ws
 
 DOC = Path(__file__).resolve().parents[1] / "docs" / "workspace.md"
-LIVE_ACTION = re.compile(r"action\s+([^;{]*?)\s+appliesTo(\s*\{[^}]*\}\s*;)", re.S)
 
 
 def _block(info: str) -> str:
@@ -24,34 +21,10 @@ def _block(info: str) -> str:
     return m.group(1)
 
 
-def _split_read_write(m: re.Match[str]) -> str:
-    """Integration 2: take read and write_draft out of the live declaration, keep the rest."""
-    names = [a.strip() for a in m.group(1).split(",")]
-    if "read" not in names:
-        return m.group(0)
-    rest = [a for a in names if a not in ("read", "write_draft")]
-    return f"action {', '.join(rest)} appliesTo{m.group(2)}" if rest else ""
-
-
 @pytest.fixture(scope="module")
-def policy_dir(tmp_path_factory):
-    """A copy of policies/ with the doc's schema patch and workspace.cedar applied."""
-    live = (policy.POLICY_DIR / policy.SCHEMA_FILE).read_text(encoding="utf-8")
-    patched, n = LIVE_ACTION.subn(_split_read_write, live)
-    if "read, write_draft appliesTo" in patched or n == 0 or patched == live:
-        pytest.skip("the live schema's read/write_draft action declaration changed shape")
-    d = tmp_path_factory.mktemp("policies")
-    for f in policy.POLICY_DIR.glob("*.cedar"):
-        shutil.copy(f, d / f.name)
-    (d / policy.SCHEMA_FILE).write_text(patched + "\n" + _block("cedarschema"), encoding="utf-8")
-    (d / "workspace.cedar").write_text(_block("cedar"), encoding="utf-8")
-    return d
-
-
-@pytest.fixture(scope="module")
-def engine(policy_dir):
-    # validates every live policy plus workspace.cedar against the patched schema
-    return policy.PolicyEngine(policy_dir)
+def engine():
+    # validates every live policy, workspace.cedar included, against the live schema
+    return policy.PolicyEngine()
 
 
 class P:
@@ -61,21 +34,20 @@ class P:
 
 
 def file_decision(engine, principal, action, attrs):
-    """The File request the gateway would make (Integration 4a, ``evaluate_file``): the live
-    ``PolicyEngine.evaluate`` builds the principal, case and context as for any call, and only
-    the resource is swapped from the Tool to the File."""
-    real = cedarpy.is_authorized
-
-    def as_file(request, policies, entities, schema):
-        kept = [e for e in entities if e["uid"]["type"] not in ("Tool", "ToolGroup")]
-        req = {**request, "resource": {"type": "File", "id": attrs["id"]}}
-        return real(req, policies, [*kept, ws.file_entity(attrs)], schema)
-
+    """The File request the gateway makes (Integration 4a, ``evaluate_file``)."""
     ctx = {"case_accounts": [], "accounts": [], "args_contain_pii": False}
-    with patch.object(cedarpy, "is_authorized", as_file):
-        d = engine.evaluate(principal, action, {"id": "ws_file", "groups": [], "tags": []}, ctx)
+    d = engine.evaluate_file(principal, action, attrs, ctx)
     assert policy.EVALUATION_ERROR not in d.reasons, d.errors
     return d.allow, set(d.reasons)
+
+
+def test_live_schema_has_the_doc_file_entity():
+    schema = (policy.POLICY_DIR / policy.SCHEMA_FILE).read_text(encoding="utf-8")
+    entity = re.search(r"entity File \{.*?\};", _block("cedarschema"), re.S).group(0)
+    assert entity in schema
+    assert "resource: [Tool, File]" in schema
+    assert "action read, write_draft appliesTo" in schema
+    assert (policy.POLICY_DIR / "workspace.cedar").read_text(encoding="utf-8") == _block("cedar")
 
 
 def f(rel, area, owner, label="untrusted", case_id="case-1"):
@@ -94,7 +66,7 @@ LEAD = P("case_lead", "case_lead")
 WRITER = P("report_writer", "report_writer", read_only=True)
 
 
-def test_existing_policies_still_validate_with_the_schema_patch(engine):
+def test_existing_policies_still_validate_with_the_schema(engine):
     ids = set(engine.policies)
     assert {"ws-scratch-owner", "ws-no-cross-agent-scratch", "ws-results-read"} <= ids
     assert {"case-scope", "draft-only", "read-only-token"} <= ids

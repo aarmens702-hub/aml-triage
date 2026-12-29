@@ -403,9 +403,13 @@ which here means the A2A vendor demo. There, RFC 8693 exchange and RFC 10092 app
 - To check a digest from a new log, derive the case key first. Then
   `digest(value, key=case_digest_key(master, case_id))`.
 
-### Integration (for M, Q and the lead; not done here)
+### Integration (for M, Q and the lead)
 
-**Gateway (M, `core/gateway.py`).**
+**Gateway (M, `core/gateway.py`): applied** (W4a, 2026-12-29). Items 1 to 3 are live:
+`--agent-keyring`, `--revocations`, `--txn`, and per-case digests on by default with
+`--case-id` (`--no-per-case-digest` turns them off; `gateway.gateway_digest_key`). Item 4 (txn
+facts in the Cedar context) is not done: no policy reads them yet. Item 5 holds as is
+(`identity:<reason>`, e.g. `identity:revoked`). The orchestrator and lead parts below are W4b's.
 
 1. Add `--agent-keyring PATH` and `--revocations PATH`, and pass them on:
    `identity.Authority(key_dir, require_signed_hops=..., agent_keyring=ns.agent_keyring,
