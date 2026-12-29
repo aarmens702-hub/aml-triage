@@ -10,6 +10,7 @@ Cedar and audit log, with the phase 2A case and tool servers and the phase 3 mem
 | `src/aml_triage/assistant/agents.py` | Roles: tools, upstream servers, turn budgets, output schemas, prompts, task messages. |
 | `src/aml_triage/assistant/prompts/*.md` | One system prompt per role, plus shared typology and memory sections. |
 | `src/aml_triage/assistant/checker.py` | Deterministic citation checker (no model), plus the duty, `ref:` and model-output claim rules. |
+| `src/aml_triage/assistant/shapes.py`, `prompts/*_claims.md` | Claims-first drafts behind `claims_first` (typed claims checked by code, per-claim verifier verdicts, typology self-consistency): docs/claims.md. |
 | `src/aml_triage/assistant/duties.py` | The mandatory duty check's typed result, what the writer / verifier / lead see of it, and the fail-safe rule. |
 | `src/aml_triage/assistant/sdk_runner.py` | One clean SDK query per agent run (subscription only, no ambient context). |
 | `scripts/investigate.py` | CLI. |

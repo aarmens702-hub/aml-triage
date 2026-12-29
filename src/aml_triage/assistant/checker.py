@@ -35,11 +35,14 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from aml_triage.agent.prompt import TYPOLOGIES
 from aml_triage.assistant import duties as D
+from aml_triage.assistant import handoffs as H
+from aml_triage.assistant import shapes
 from aml_triage.assistant.agents import TX_FIELDS, stated_value_ok
 
 # ASCII digits only: ``\d`` would accept Arabic-Indic or fullwidth digits, which int() parses
@@ -126,6 +129,39 @@ def _amount_matches(value: float, decimals: int, candidates: list[float]) -> boo
     )
 
 
+def _fact_issues(
+    sentence: str,
+    recs: list[Mapping[str, Any]],
+    *,
+    tx_id: int | None,
+    claim_id: int | None = None,
+    extra_amounts: Iterable[float] = (),
+    extra_accounts: Iterable[str] = (),
+) -> list[Issue]:
+    """Account ids and amounts in one sentence vs the records it rests on (heuristic above).
+    ``extra_*``: further values the sentence may state (a flow claim's recomputed total and its
+    accounts, claims-first mode)."""
+    issues: list[Issue] = []
+    accounts = {str(r.get(k) or "").lower() for r in recs for k in ("from_account", "to_account")}
+    accounts |= {str(a).lower() for a in extra_accounts}
+    for m in _PROSE_ACCOUNT.finditer(CITE_RE.sub(" ", sentence)):
+        if m.group(0).lower() not in accounts:
+            issues.append(Issue("narrative_mismatch", tx_id=tx_id, field="account",
+                                stated=m.group(0), claim_id=claim_id))  # fmt: skip
+    candidates: list[float] = []
+    for k in ("amount_paid", "amount_received"):
+        vals = [float(r[k]) for r in recs if isinstance(r.get(k), int | float)]
+        candidates += vals
+        if len(vals) > 1:
+            candidates += [sum(vals), sum(vals) / len(vals)]
+    candidates += [float(x) for x in extra_amounts]
+    for raw, value, dec in _amounts_in(sentence):
+        if not _amount_matches(value, dec, candidates):
+            issues.append(Issue("narrative_mismatch", tx_id=tx_id, field="amount", stated=raw,
+                                claim_id=claim_id))  # fmt: skip
+    return issues
+
+
 def _prose_issues(narrative: str, records: Mapping[int, Mapping[str, Any]]) -> list[Issue]:
     issues: list[Issue] = []
     protected = _ABBREV.sub(lambda m: m.group(1).replace(".", "\u2024") + "\u2024", narrative)
@@ -134,23 +170,7 @@ def _prose_issues(narrative: str, records: Mapping[int, Mapping[str, Any]]) -> l
         recs = [records[i] for i in dict.fromkeys(ids) if i in records]
         if not recs:
             continue
-        first = ids[0]
-        accounts = {
-            str(r.get(k) or "").lower() for r in recs for k in ("from_account", "to_account")
-        }
-        for m in _PROSE_ACCOUNT.finditer(CITE_RE.sub(" ", sentence)):
-            if m.group(0).lower() not in accounts:
-                issues.append(Issue("narrative_mismatch", tx_id=first, field="account",
-                                    stated=m.group(0)))  # fmt: skip
-        candidates: list[float] = []
-        for k in ("amount_paid", "amount_received"):
-            vals = [float(r[k]) for r in recs if isinstance(r.get(k), int | float)]
-            candidates += vals
-            if len(vals) > 1:
-                candidates += [sum(vals), sum(vals) / len(vals)]
-        for raw, value, dec in _amounts_in(sentence):
-            if not _amount_matches(value, dec, candidates):
-                issues.append(Issue("narrative_mismatch", tx_id=first, field="amount", stated=raw))
+        issues += _fact_issues(sentence, recs, tx_id=ids[0])
     return issues
 
 
@@ -246,12 +266,22 @@ class Issue:
     #            unsupported_no_duty_claim | duty_claim_without_rule | unknown_rule |
     #            unknown_reference | unchecked_reference | model_output_as_evidence |
     #            model_output_citation
+    #            claims-first (CLAIM_ISSUE_TEXT): malformed_claim | duplicate_claim | ...
     tx_id: int | None = None
     field: str | None = None
     stated: Any = None
     actual: Any = None
+    claim_id: int | None = None  # claims-first mode: the claim (or sentence's first claim)
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        if d["claim_id"] is None:  # legacy issues keep their old shape
+            d.pop("claim_id")
+        return {**d, "text": self.describe()}
 
     def describe(self) -> str:
+        if self.kind in CLAIM_ISSUE_TEXT:
+            return _describe_claim_issue(self)
         if self.kind == "not_in_ledger":
             return f"[tx:{self.tx_id}] is cited but is not in the evidence ledger"
         if self.kind == "not_found":
@@ -328,11 +358,21 @@ class CheckResult:
     # what the independent verifier may see: one entry per id that was compared, holding only
     # the well-formed stated fields that were compared (never other writer text)
     verified_entries: list[dict[str, Any]] = field(default_factory=list)
+    # ---- claims-first mode only (``check_claims_draft``); dropped from legacy ``to_dict``
+    mode: str = "legacy"  # "legacy" | "claims"
+    claims: list[dict[str, Any]] = field(default_factory=list)  # handoffs.CheckedClaim dicts
+    # what the verifier may see: evidence claims rebuilt from their validated models
+    # (pattern claims without their typology), never triage or judgement claims
+    verifier_claims: list[dict[str, Any]] = field(default_factory=list)
+    narrative: str | None = None  # rendered by code from the sentences
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
-        d["issues"] = [{**asdict(i), "text": i.describe()} for i in self.issues]
+        d["issues"] = [i.to_dict() for i in self.issues]
         d["checked_fields"] = {str(k): v for k, v in self.checked_fields.items()}
+        if self.mode == "legacy":
+            for k in ("mode", "claims", "verifier_claims", "narrative"):
+                d.pop(k)
         return d
 
     def messages(self) -> list[str]:
@@ -484,4 +524,873 @@ def ledger_tx_ids(*paths: Path | str, extra: Iterable[int] = ()) -> set[int]:
                 continue
             for i in rec.get("returned_tx_ids") or ():
                 out.add(int(i))
+    return out
+
+
+# ---- claims-first drafts (docs/claims.md) ---------------------------------------------------
+#
+# The writer emits typed claims (``handoffs.ClaimsDraft``) and narrative sentences that cite
+# them; code renders the narrative. Each claim kind has a deterministic check:
+#
+# - flow: every tx id in the evidence and existing; every record from_account -> to_account;
+#   n_tx = number of ids; total = sum of amount_paid in the claim currency (the records' payment
+#   currency, or Canadian Dollar through the pinned rate table); window_start / window_end = the
+#   earliest / latest record (to the minute);
+# - pattern: rests on flow claims (``supports``) that pass, and its tx ids are theirs; the records
+#   form the typology's shape with size >= k within window_hours (``shapes.py``);
+# - duty: compared with the case's duty check by rule id; obligations claimed are set-equal to the
+#   duties found, a needs_human item needs a needs_human claim, and "none" fails if the check
+#   found a duty or a needs_human item, or never ran;
+# - entity: both accounts in the case; ``paid`` from ledger records, ``same_bank`` from the
+#   account ids, ``same_owner`` / ``controls`` only from code-built sources (``EntityFacts``:
+#   the entity_owner registry groups and trusted, active entity-graph edges; never candidates);
+# - triage: equal to the triage_score result; context only, never evidence (not as a support,
+#   not in a sentence with evidence claims);
+# - reference: resolves in the pinned reference store (``ReferenceStore.check_citations``);
+# - judgement: not checkable; at most 3, must support itself on other evidence claims, and is
+#   flagged for the analyst as opinion.
+#
+# Sentences: each cites at least one existing claim and holds no citation markup of its own; the
+# prose heuristic above runs on each against the records of the claims it cites; duty wording
+# needs a matching duty claim; model-output wording is allowed only in a sentence that cites a
+# triage claim and no evidence claim.
+#
+# Taint is computed here, never taken from the model: ``memo_text`` when a record the claim rests
+# on carries payment-memo text (attacker-controlled), ``model_output`` for triage claims,
+# ``writer_judgement`` for judgement claims (plus the taint of what they support).
+
+CLAIM_CITE_RE = re.compile(r"\[\s*c\s*:\s*[^\]]*\]", re.I)
+_INLINE_CITE_RE = re.compile(r"\[\s*(?:tx|c|rule|ref)\s*[:#]", re.I)
+TS_TOLERANCE_H = 1 / 60
+
+CLAIM_ISSUE_TEXT: dict[str, str] = {
+    "malformed_claim": "claim {c} is not a well-formed {stated} claim ({actual})",
+    "duplicate_claim": "claim id {c} is used more than once; give each claim its own id",
+    "model_set_taint": "claim {c} sets 'taint'; taint is computed by code, leave it out",
+    "no_claims": "the draft makes no claims",
+    "no_sentences": "the draft has no narrative sentences",
+    "uncited_sentence": "a narrative sentence cites no claim; cite at least one claim id",
+    "malformed_sentence": "narrative sentence {stated} is not well formed",
+    "unknown_claim": "a sentence or claim cites claim id {stated}, which does not exist",
+    "citation_in_text": (
+        "a sentence ({c}) writes its own citation {stated!r}; cite claims only through claim_ids"
+    ),
+    "flow_duplicate_tx": "flow claim {c} lists [tx:{tx}] more than once",
+    "flow_account_mismatch": ("flow claim {c}: [tx:{tx}] {field} is {actual!r}, not {stated!r}"),
+    "flow_count_mismatch": "flow claim {c}: n_tx is {stated} but it lists {actual} transactions",
+    "flow_total_mismatch": (
+        "flow claim {c}: total {stated} does not match the records ({actual} in the claim currency)"
+    ),
+    "flow_currency_mismatch": (
+        "flow claim {c}: currency {stated!r} is not the records' payment currency ({actual}); use "
+        "it, or Canadian Dollar"
+    ),
+    "flow_total_unchecked": (
+        "flow claim {c}: the CAD total could not be checked (no rate table); state the records' "
+        "own currency"
+    ),
+    "flow_window_mismatch": "flow claim {c}: {field} is {stated!r} but the records give {actual!r}",
+    "pattern_without_flows": "pattern claim {c} names no flow claims in supports",
+    "pattern_bad_support": "pattern claim {c}: support {stated} is not a flow claim",
+    "pattern_on_failed_flow": (
+        "pattern claim {c} rests on flow claim {stated}, which failed its check"
+    ),
+    "pattern_without_records": "pattern claim {c} lists no transactions",
+    "pattern_tx_not_in_flows": (
+        "pattern claim {c}: [tx:{tx}] is not in any flow claim it names in supports"
+    ),
+    "pattern_shape_mismatch": ("pattern claim {c}: the records do not show {stated} ({actual})"),
+    "pattern_size_mismatch": ("pattern claim {c}: k is {stated} but the records show {actual}"),
+    "pattern_window_mismatch": (
+        "pattern claim {c}: window_hours is {stated} but the records span {actual} hours"
+    ),
+    "typology_without_pattern_claim": (
+        "the draft's typology {stated!r} has no pattern claim of that typology"
+    ),
+    "duty_unchecked": (
+        "duty claim {c}: the reporting-duty check did not run, so no duty statement can be "
+        "checked; say only that duties are not checked"
+    ),
+    "duty_claim_without_rule": "duty claim {c} states an obligation without rule ids",
+    "duty_status_conflict": "duty claim {c}: status {stated!r} cannot carry {actual}",
+    "duty_omitted": "the duty check found {stated}, but no duty claim states it",
+    "needs_human_omitted": (
+        "the duty check has items that need a human ({stated}), but no needs_human duty claim"
+    ),
+    "unknown_needs_human": "duty claim {c}: {stated!r} is not a needs_human item of the duty check",
+    "duty_sentence_without_claim": (
+        "a sentence ({c}) talks about reporting duties ({stated!r}) without citing a matching "
+        "duty claim"
+    ),
+    "entity_out_of_case": "entity claim {c}: {stated} is not a case account",
+    "entity_unsupported": (
+        "entity claim {c}: no code-built source shows {stated} between these accounts"
+    ),
+    "entity_unchecked": (
+        "entity claim {c}: {stated} could not be checked (no entity registry or graph); remove it"
+    ),
+    "triage_unchecked": "triage claim {c}: there is no triage_score result to compare with",
+    "triage_mismatch": "triage claim {c}: {field} {stated!r} is not the triage result ({actual!r})",
+    "triage_as_evidence": (
+        "claim {c} uses triage output as evidence; triage is context only, never a support"
+    ),
+    "too_many_judgements": "judgement claim {c}: at most 3 judgement claims are allowed",
+    "judgement_bad_support": (
+        "judgement claim {c}: support {stated} is not an existing evidence claim"
+    ),
+}
+
+
+def _describe_claim_issue(i: Issue) -> str:
+    c = f"[c:{i.claim_id}]" if i.claim_id is not None else "-"
+    return CLAIM_ISSUE_TEXT[i.kind].format(
+        c=c, tx=i.tx_id, field=i.field, stated=i.stated, actual=i.actual
+    )
+
+
+class EntityFacts:
+    """Code-built entity sources for ``entity`` claims.
+
+    ``owner_group``: case account -> opaque owner group (``analytics.entities.load_owner_groups``
+    ``.group_of``), or None when no registry is available. ``trusted_edges``: active, trusted
+    entity-graph edges (``EntityGraph.edges_of``; candidates and untrusted edges are dropped
+    here even if passed), or None when no graph is available.
+    """
+
+    def __init__(
+        self,
+        owner_group: Mapping[str, str] | None = None,
+        trusted_edges: Iterable[Mapping[str, Any]] | None = None,
+    ):
+        self.owner_group = dict(owner_group) if owner_group is not None else None
+        self.edges: list[tuple[str, str, str]] | None = None
+        if trusted_edges is not None:
+            self.edges = [
+                (str(e.get("kind")), str(e.get("src")), str(e.get("dst")))
+                for e in trusted_edges
+                if e.get("status") == "active" and e.get("label") == "trusted"
+            ]
+
+    def relation(self, relation: str, a: str, b: str) -> bool | None:
+        """True / False when a code-built source decides it, None when none can."""
+        edges = self.edges or []
+        if relation == "same_owner":
+            if any(k == "same_owner" and {s, d} == {a, b} for k, s, d in edges):
+                return True
+            g = self.owner_group
+            if g is not None and a in g and b in g:
+                return g[a] == g[b]
+            return False if self.edges is not None and g is not None else None
+        if relation == "controls":
+            if any(k == "controls" and (s, d) == (a, b) for k, s, d in edges):
+                return True
+            return False if self.edges is not None else None
+        if relation == "paid":
+            if any(k == "paid" and (s, d) == (a, b) for k, s, d in edges):
+                return True
+            return None
+        return None
+
+
+def _ts_min(v: Any) -> datetime | None:
+    if isinstance(v, datetime):
+        return v.replace(second=0, microsecond=0)
+    try:
+        return datetime.fromisoformat(str(v).strip().replace("T", " ")).replace(
+            second=0, microsecond=0
+        )
+    except ValueError:
+        return None
+
+
+def _ts_text(d: datetime | None) -> str | None:
+    return d.strftime("%Y-%m-%d %H:%M") if d is not None else None
+
+
+def _close(stated: float, actual: float, n: int) -> bool:
+    return math.isclose(stated, actual, rel_tol=1e-6, abs_tol=max(0.01, 0.005 * n))
+
+
+def _taint(recs: Iterable[Mapping[str, Any]], memo_ids: frozenset[int]) -> set[str]:
+    for r in recs:
+        if r.get("memo") or r.get("tx_id") in memo_ids:
+            return {"memo_text"}
+    return set()
+
+
+@dataclass
+class _Claim:
+    model: Any
+    issues: list[Issue] = field(default_factory=list)
+    records: list[Mapping[str, Any]] = field(default_factory=list)
+    taint: set[str] = field(default_factory=set)
+    total: float | None = None  # flow: recomputed total in the claim currency
+
+    @property
+    def kind(self) -> str:
+        return self.model.kind
+
+    @property
+    def id(self) -> int:
+        return self.model.id
+
+
+class _ClaimChecker:
+    def __init__(
+        self, ledger, lookup, duties, references, triage, entities, memo_ids, rates, case_accounts
+    ):
+        self.ledger = ledger
+        self.lookup = lookup
+        self.duties = duties
+        self.references = references
+        self.triage = triage if isinstance(triage, Mapping) else None
+        self.entities = entities
+        self.memo_ids = memo_ids
+        self.rates = rates
+        self.case_accounts = case_accounts
+        self.claims: dict[int, _Claim] = {}
+        self._records: dict[int, Mapping[str, Any] | None] = {}
+
+    def record(self, c: _Claim, i: int) -> Mapping[str, Any] | None:
+        if i not in self.ledger:
+            c.issues.append(Issue("not_in_ledger", tx_id=i, claim_id=c.id))
+            return None
+        if i not in self._records:
+            self._records[i] = self.lookup(i)
+        r = self._records[i]
+        if r is None:
+            c.issues.append(Issue("not_found", tx_id=i, claim_id=c.id))
+        return r
+
+    # -- per kind --------------------------------------------------------------------------------
+
+    def flow(self, c: _Claim) -> None:
+        m = c.model
+        ids = list(dict.fromkeys(m.tx_ids))
+        for i in {i for i in m.tx_ids if m.tx_ids.count(i) > 1}:
+            c.issues.append(Issue("flow_duplicate_tx", tx_id=i, claim_id=m.id))
+        recs = [r for i in ids if (r := self.record(c, i)) is not None]
+        c.records = recs
+        c.taint = _taint(recs, self.memo_ids)
+        for r in recs:
+            for k, stated in (("from_account", m.from_account), ("to_account", m.to_account)):
+                if str(r.get(k)) != stated:
+                    c.issues.append(
+                        Issue(
+                            "flow_account_mismatch",
+                            tx_id=r.get("tx_id"),
+                            field=k,
+                            stated=stated,
+                            actual=r.get(k),
+                            claim_id=m.id,
+                        )
+                    )
+        if m.n_tx != len(ids):
+            c.issues.append(
+                Issue("flow_count_mismatch", stated=m.n_tx, actual=len(ids), claim_id=m.id)
+            )
+        if len(recs) != len(ids) or not recs:
+            return  # missing records are issues already; nothing more to recompute
+        currencies = sorted({str(r.get("payment_currency")) for r in recs})
+        if currencies == [m.currency]:
+            c.total = round(sum(float(r.get("amount_paid") or 0) for r in recs), 2)
+        elif m.currency == "Canadian Dollar" and self.rates is not None:
+            try:
+                cents = sum(
+                    self.rates.to_cad_cents(r.get("amount_paid"), r.get("payment_currency"))
+                    for r in recs
+                )
+                c.total = cents / 100
+            except Exception:
+                c.issues.append(Issue("flow_total_unchecked", claim_id=m.id))
+        elif m.currency == "Canadian Dollar":
+            c.issues.append(Issue("flow_total_unchecked", claim_id=m.id))
+        else:
+            c.issues.append(
+                Issue(
+                    "flow_currency_mismatch",
+                    stated=m.currency,
+                    actual=", ".join(currencies),
+                    claim_id=m.id,
+                )
+            )
+        if c.total is not None and not _close(m.total, c.total, len(recs)):
+            c.issues.append(
+                Issue("flow_total_mismatch", stated=m.total, actual=c.total, claim_id=m.id)
+            )
+        times = [t for r in recs if (t := _ts_min(r.get("timestamp"))) is not None]
+        if times:
+            for name, stated, actual in (
+                ("window_start", m.window_start, min(times)),
+                ("window_end", m.window_end, max(times)),
+            ):
+                if _ts_min(stated) != actual:
+                    c.issues.append(
+                        Issue(
+                            "flow_window_mismatch",
+                            field=name,
+                            stated=stated,
+                            actual=_ts_text(actual),
+                            claim_id=m.id,
+                        )
+                    )
+
+    def pattern(self, c: _Claim) -> None:
+        m = c.model
+        flows: list[_Claim] = []
+        for s in m.supports:
+            sc = self.claims.get(s)
+            if sc is None or sc.kind != "flow":
+                kind = "triage_as_evidence" if sc is not None and sc.kind == "triage" else None
+                c.issues.append(Issue(kind or "pattern_bad_support", stated=s, claim_id=m.id))
+                continue
+            flows.append(sc)
+            c.taint |= sc.taint
+            if sc.issues:
+                c.issues.append(Issue("pattern_on_failed_flow", stated=s, claim_id=m.id))
+        if m.typology in shapes.NO_SHAPE:
+            return
+        if not m.supports:
+            c.issues.append(Issue("pattern_without_flows", claim_id=m.id))
+        if not m.tx_ids:
+            c.issues.append(Issue("pattern_without_records", claim_id=m.id))
+            return
+        flow_tx = {i for f in flows for i in f.model.tx_ids}
+        recs = []
+        for i in dict.fromkeys(m.tx_ids):
+            if i not in flow_tx:
+                c.issues.append(Issue("pattern_tx_not_in_flows", tx_id=i, claim_id=m.id))
+            r = self.record(c, i)
+            if r is not None:
+                recs.append(r)
+        c.records = recs
+        c.taint |= _taint(recs, self.memo_ids)
+        if not recs:
+            return
+        shape = shapes.measure(
+            m.typology, [(r.get("from_account"), r.get("to_account")) for r in recs]
+        )
+        if not shape.holds:
+            c.issues.append(
+                Issue(
+                    "pattern_shape_mismatch", stated=m.typology, actual=shape.detail, claim_id=m.id
+                )
+            )
+        elif m.k > shape.k:
+            c.issues.append(
+                Issue("pattern_size_mismatch", field="k", stated=m.k, actual=shape.k, claim_id=m.id)
+            )
+        times = [t for r in recs if (t := _ts_min(r.get("timestamp"))) is not None]
+        if times:
+            span = round((max(times) - min(times)).total_seconds() / 3600, 2)
+            if span > m.window_hours + TS_TOLERANCE_H:
+                c.issues.append(
+                    Issue(
+                        "pattern_window_mismatch",
+                        field="window_hours",
+                        stated=m.window_hours,
+                        actual=span,
+                        claim_id=m.id,
+                    )
+                )
+
+    def duty(self, c: _Claim) -> None:
+        m, d = c.model, self.duties
+        if not d or not d.get("duties_checked"):
+            kind = "unsupported_no_duty_claim" if m.status == "none" else "duty_unchecked"
+            c.issues.append(Issue(kind, stated=f"duty status {m.status}", claim_id=m.id))
+            return
+        known = D.duty_ids(d)
+        human_kinds = {str(n.get("kind")) for n in d.get("needs_human") or []}
+        if m.status == "obligation":
+            if not m.rule_ids:
+                c.issues.append(Issue("duty_claim_without_rule", claim_id=m.id))
+            for r in m.rule_ids:
+                if r not in known:
+                    c.issues.append(Issue("unknown_rule", stated=f"rule:{r}", claim_id=m.id))
+            if m.needs_human_kinds:
+                c.issues.append(
+                    Issue(
+                        "duty_status_conflict",
+                        stated=m.status,
+                        actual="needs_human_kinds",
+                        claim_id=m.id,
+                    )
+                )
+        elif m.status == "none":
+            if not D.supports_no_duty(d):
+                c.issues.append(
+                    Issue("unsupported_no_duty_claim", stated="duty status none", claim_id=m.id)
+                )
+            if m.rule_ids or m.needs_human_kinds:
+                c.issues.append(
+                    Issue(
+                        "duty_status_conflict",
+                        stated=m.status,
+                        actual="rule ids or needs_human kinds",
+                        claim_id=m.id,
+                    )
+                )
+        else:  # needs_human
+            if not m.needs_human_kinds:
+                c.issues.append(Issue("unknown_needs_human", stated="(none listed)", claim_id=m.id))
+            for k in m.needs_human_kinds:
+                if k not in human_kinds:
+                    c.issues.append(Issue("unknown_needs_human", stated=k, claim_id=m.id))
+            if m.rule_ids:
+                c.issues.append(
+                    Issue("duty_status_conflict", stated=m.status, actual="rule ids", claim_id=m.id)
+                )
+
+    def entity(self, c: _Claim) -> None:
+        m = c.model
+        a, b = m.accounts
+        if self.case_accounts is not None:
+            for x in (a, b):
+                if x not in self.case_accounts:
+                    c.issues.append(Issue("entity_out_of_case", stated=x, claim_id=m.id))
+            if c.issues:
+                return
+        if a == b:
+            c.issues.append(
+                Issue("entity_unsupported", stated=f"{m.relation} (same account)", claim_id=m.id)
+            )
+            return
+        verdict: bool | None
+        if m.relation == "same_bank":
+            verdict = a.split(":", 1)[0] == b.split(":", 1)[0]
+        elif m.relation == "paid":
+            recs = [
+                r
+                for i in sorted(self.ledger)
+                if (r := self._lookup_cached(i)) is not None
+                and r.get("from_account") == a
+                and r.get("to_account") == b
+            ]
+            c.records = recs
+            c.taint = _taint(recs, self.memo_ids)
+            verdict = bool(recs) or (
+                self.entities.relation("paid", a, b) if self.entities is not None else False
+            )
+        else:
+            facts = self.entities
+            verdict = facts.relation(m.relation, a, b) if facts is not None else None
+        if verdict is None:
+            c.issues.append(Issue("entity_unchecked", stated=m.relation, claim_id=m.id))
+        elif not verdict:
+            c.issues.append(Issue("entity_unsupported", stated=m.relation, claim_id=m.id))
+
+    def _lookup_cached(self, i: int) -> Mapping[str, Any] | None:
+        if i not in self._records:
+            self._records[i] = self.lookup(i)
+        return self._records[i]
+
+    def triage_claim(self, c: _Claim) -> None:
+        m, t = c.model, self.triage
+        c.taint = {"model_output"}
+        pct = t.get("reranker_percentile") if t is not None else None
+        if t is None or isinstance(pct, bool) or not isinstance(pct, int | float):
+            c.issues.append(Issue("triage_unchecked", claim_id=m.id))
+            return
+        if abs(float(pct) - m.percentile) > 0.5:
+            c.issues.append(
+                Issue(
+                    "triage_mismatch",
+                    field="percentile",
+                    stated=m.percentile,
+                    actual=round(float(pct), 2),
+                    claim_id=m.id,
+                )
+            )
+        features = {str(r.get("feature")) for r in t.get("reasons") or [] if isinstance(r, Mapping)}
+        for f in m.reason_features:
+            if f not in features:
+                c.issues.append(
+                    Issue(
+                        "triage_mismatch",
+                        field="reason_features",
+                        stated=f,
+                        actual=sorted(features),
+                        claim_id=m.id,
+                    )
+                )
+
+    def reference(self, c: _Claim) -> None:
+        m = c.model
+        if self.references is None:
+            c.issues.append(Issue("unchecked_reference", stated=m.ref, claim_id=m.id))
+            return
+        try:
+            res = self.references.check_citations(m.ref)
+            unknown, resolved = list(res.get("unknown") or []), list(res.get("resolved") or [])
+        except Exception:  # an unreadable index fails closed
+            unknown, resolved = [m.ref], []
+        if unknown or m.ref not in resolved:
+            c.issues.append(Issue("unknown_reference", stated=m.ref, claim_id=m.id))
+
+    def judgement(self, c: _Claim, n_before: int) -> None:
+        m = c.model
+        c.taint = {"writer_judgement"}
+        if n_before >= H.MAX_JUDGEMENTS:
+            c.issues.append(Issue("too_many_judgements", claim_id=m.id))
+        for s in m.supports:
+            sc = self.claims.get(s)
+            if sc is not None and sc.kind == "triage":
+                c.issues.append(Issue("triage_as_evidence", stated=s, claim_id=m.id))
+            elif sc is None or sc.kind not in H.EVIDENCE_KINDS:
+                c.issues.append(Issue("judgement_bad_support", stated=s, claim_id=m.id))
+            else:
+                c.taint |= sc.taint
+        mo = MODEL_OUTPUT_RE.search(m.text) or MODEL_CITE_RE.search(m.text)
+        if mo:
+            c.issues.append(Issue("model_output_as_evidence", stated=mo.group(0), claim_id=m.id))
+        no_duty = NO_DUTY_RE.search(m.text)
+        if no_duty and not D.supports_no_duty(self.duties):
+            c.issues.append(
+                Issue("unsupported_no_duty_claim", stated=no_duty.group(0), claim_id=m.id)
+            )
+        if _INLINE_CITE_RE.search(m.text) or RULE_RE.search(m.text) or REF_RE.search(m.text):
+            c.issues.append(Issue("citation_in_text", stated=m.text[:60], claim_id=m.id))
+
+
+def _parse_claims(raw: Any) -> tuple[dict[int, Any], list[Issue]]:
+    from pydantic import ValidationError
+
+    out: dict[int, Any] = {}
+    issues: list[Issue] = []
+    for r in raw if isinstance(raw, list) else []:
+        cid = r.get("id") if isinstance(r, Mapping) else None
+        cid = cid if isinstance(cid, int) and not isinstance(cid, bool) else None
+        if not isinstance(r, Mapping):
+            issues.append(Issue("malformed_claim", stated="?", actual="not an object"))
+            continue
+        r = dict(r)
+        if "taint" in r:  # taint is code output; a model-set value is dropped and flagged
+            issues.append(Issue("model_set_taint", claim_id=cid))
+            r.pop("taint")
+        kind = r.get("kind")
+        model = H.CLAIM_MODELS.get(kind) if isinstance(kind, str) else None
+        if model is None:
+            issues.append(
+                Issue("malformed_claim", stated=str(kind)[:20], actual="unknown kind", claim_id=cid)
+            )
+            continue
+        try:
+            m = model.model_validate(r)
+        except ValidationError as exc:
+            where = ", ".join(sorted({str(e["loc"][0]) for e in exc.errors() if e.get("loc")}))
+            issues.append(
+                Issue(
+                    "malformed_claim", stated=kind, actual=f"bad {where or 'fields'}", claim_id=cid
+                )
+            )
+            continue
+        if m.id in out:
+            issues.append(Issue("duplicate_claim", claim_id=m.id))
+            continue
+        out[m.id] = m
+    return out, issues
+
+
+def verifier_claim_view(m: Any) -> dict[str, Any] | None:
+    """What the verifier may see of one validated claim (None: never shown). Pattern claims go
+    without their typology, so the verifier names the typology independently."""
+    if m.kind not in H.EVIDENCE_KINDS:
+        return None
+    d = m.model_dump()
+    if m.kind == "pattern":
+        d.pop("typology")
+    return d
+
+
+_FLOW_FIELDS = ["amount_paid", "from_account", "payment_currency", "timestamp", "to_account"]
+_PATTERN_FIELDS = ["from_account", "timestamp", "to_account"]
+
+
+def check_claims_draft(
+    draft: Mapping[str, Any],
+    ledger_ids: Iterable[int],
+    lookup: Lookup,
+    *,
+    duties: Mapping[str, Any] | None = None,
+    references: Any = None,
+    triage: Mapping[str, Any] | None = None,
+    entities: EntityFacts | None = None,
+    memo_ids: Iterable[int] = (),
+    rates: Any = None,
+    case_accounts: Iterable[str] | None = None,
+) -> CheckResult:
+    """Check a claims-first draft (``handoffs.ClaimsDraft``). ``ok`` is True only with no issues
+    at all. ``duties`` None = the duty check never ran; ``triage`` = the triage_score result (None
+    when not read); ``entities`` = code-built entity sources; ``memo_ids`` = ids whose records
+    carry memo text (taint); ``rates`` = the pinned ``RateTable`` for CAD totals."""
+    ck = _ClaimChecker(
+        {int(i) for i in ledger_ids},
+        lookup,
+        duties,
+        references,
+        triage,
+        entities,
+        frozenset(int(i) for i in memo_ids),
+        rates,
+        frozenset(case_accounts) if case_accounts is not None else None,
+    )
+    issues: list[Issue] = []
+    typology = draft.get("typology")
+    if typology not in TYPOLOGIES:
+        issues.append(Issue("bad_typology", stated=typology))
+    models, parse_issues = _parse_claims(draft.get("claims"))
+    issues += parse_issues
+    ck.claims = {i: _Claim(m) for i, m in models.items()}
+    # flows first (patterns rest on them), judgements last (they rest on everything else)
+    order = sorted(
+        ck.claims.values(), key=lambda c: (c.kind != "flow", c.kind == "judgement", c.id)
+    )
+    n_judgements = 0
+    for c in order:
+        if c.kind == "judgement":
+            ck.judgement(c, n_judgements)
+            n_judgements += 1
+        else:
+            {
+                "flow": ck.flow,
+                "pattern": ck.pattern,
+                "duty": ck.duty,
+                "entity": ck.entity,
+                "triage": ck.triage_claim,
+                "reference": ck.reference,
+            }[c.kind](c)
+    if not ck.claims:
+        issues.append(Issue("no_claims"))
+    if not any(c.kind == "flow" for c in ck.claims.values()):
+        issues.append(Issue("no_citations"))
+
+    # duties: claimed obligations set-equal to the duties found; needs_human items claimed
+    if duties and duties.get("duties_checked"):
+        claimed = {
+            r
+            for c in ck.claims.values()
+            if c.kind == "duty" and c.model.status == "obligation"
+            for r in c.model.rule_ids
+        }
+        for r in sorted(D.duty_ids(duties) - claimed):
+            issues.append(Issue("duty_omitted", stated=f"rule:{r}"))
+        if duties.get("needs_human_count") and not any(
+            c.kind == "duty" and c.model.status == "needs_human" for c in ck.claims.values()
+        ):
+            kinds = sorted({str(n.get("kind")) for n in duties.get("needs_human") or []})
+            issues.append(Issue("needs_human_omitted", stated=", ".join(kinds)))
+    if (
+        typology in TYPOLOGIES
+        and typology not in shapes.NO_SHAPE
+        and not any(
+            c.kind == "pattern" and c.model.typology == typology for c in ck.claims.values()
+        )
+    ):
+        issues.append(Issue("typology_without_pattern_claim", stated=typology))
+
+    sentence_issues = _sentence_issues(draft.get("sentences"), ck, duties)
+    for c in ck.claims.values():
+        issues += c.issues
+    issues += sentence_issues
+
+    # code's per-claim records (with sentence issues attributed to the sentence's first claim)
+    by_claim: dict[int, list[str]] = {}
+    for i in issues:
+        if i.claim_id is not None:
+            by_claim.setdefault(i.claim_id, []).append(i.kind)
+    checked: list[dict[str, Any]] = []
+    verifier: list[dict[str, Any]] = []
+    tx_fields: dict[int, set[str]] = {}
+    for cid in sorted(ck.claims):
+        c = ck.claims[cid]
+        kinds = by_claim.get(cid, [])
+        status = (
+            "fail" if kinds else {"triage": "context", "judgement": "opinion"}.get(c.kind, "pass")
+        )
+        tx = [int(r.get("tx_id")) for r in c.records if r.get("tx_id") is not None]
+        checked.append(
+            H.CheckedClaim(
+                id=cid,
+                kind=c.kind,
+                status=status,
+                issues=kinds,
+                taint=sorted(c.taint),
+                tx_ids=tx,
+                input_sha256=(duties or {}).get("input_sha256") if c.kind == "duty" else None,
+                flag={"triage": "model_output", "judgement": "analyst_opinion"}.get(c.kind),
+            ).model_dump()
+        )
+        if (v := verifier_claim_view(c.model)) is not None:
+            verifier.append(v)
+        if c.kind in ("flow", "pattern") and not kinds:
+            for t in tx:
+                tx_fields.setdefault(t, set()).update(
+                    _FLOW_FIELDS if c.kind == "flow" else _PATTERN_FIELDS
+                )
+    cited = list(
+        dict.fromkeys(i for c in checked if c["kind"] in ("flow", "pattern") for i in c["tx_ids"])
+    )
+    claimed_tx = list(
+        dict.fromkeys(
+            i for c in ck.claims.values() if c.kind in ("flow", "pattern") for i in c.model.tx_ids
+        )
+    )
+    return CheckResult(
+        ok=not issues,
+        issues=issues,
+        narrative_ids=claimed_tx,
+        cited_ids=claimed_tx or cited,
+        n_fields_checked=sum(len(v) for v in tx_fields.values()),
+        checked_fields={t: sorted(v) for t, v in tx_fields.items()},
+        verified_entries=[],
+        mode="claims",
+        claims=checked,
+        verifier_claims=verifier,
+        narrative=H.render_narrative(draft),
+    )
+
+
+def _sentence_issues(raw: Any, ck: _ClaimChecker, duties: Mapping[str, Any] | None) -> list[Issue]:
+    from pydantic import ValidationError
+
+    issues: list[Issue] = []
+    sentences = raw if isinstance(raw, list) else []
+    if not sentences:
+        issues.append(Issue("no_sentences"))
+    for n, s in enumerate(sentences, 1):
+        try:
+            m = H.NarrativeSentence.model_validate(s)
+        except ValidationError:
+            ids = s.get("claim_ids") if isinstance(s, Mapping) else None
+            uncited = isinstance(s, Mapping) and not ids
+            kind = "uncited_sentence" if uncited else "malformed_sentence"
+            issues.append(Issue(kind, stated=n))
+            continue
+        text = m.text
+        ids = list(dict.fromkeys(m.claim_ids))
+        first = ids[0]
+        for i in ids:
+            if i not in ck.claims:
+                issues.append(Issue("unknown_claim", stated=i, claim_id=first))
+        cited = [ck.claims[i] for i in ids if i in ck.claims]
+        kinds = {c.kind for c in cited}
+        evidence = kinds & H.EVIDENCE_KINDS
+        bad = (
+            _INLINE_CITE_RE.search(text)
+            or CLAIM_CITE_RE.search(text)
+            or RULE_RE.search(text)
+            or REF_RE.search(text)
+            or LOOSE_CITE_RE.search(text)
+        )
+        if bad:
+            issues.append(Issue("citation_in_text", stated=bad.group(0), claim_id=first))
+        if "triage" in kinds and evidence:
+            tid = next(c.id for c in cited if c.kind == "triage")
+            issues.append(Issue("triage_as_evidence", stated=tid, claim_id=tid))
+        mo = MODEL_OUTPUT_RE.search(text) or MODEL_CITE_RE.search(text)
+        if mo and (evidence or "triage" not in kinds):
+            issues.append(Issue("model_output_as_evidence", stated=mo.group(0), claim_id=first))
+        no_duty = NO_DUTY_RE.search(text)
+        duty_cl = [c.model for c in cited if c.kind == "duty"]
+        if no_duty:
+            if not D.supports_no_duty(duties):
+                issues.append(
+                    Issue("unsupported_no_duty_claim", stated=no_duty.group(0), claim_id=first)
+                )
+            elif not any(d.status == "none" for d in duty_cl):
+                issues.append(
+                    Issue("duty_sentence_without_claim", stated=no_duty.group(0), claim_id=first)
+                )
+        elif (rep := REPORTABLE_RE.search(text)) and not any(
+            d.status == "obligation" for d in duty_cl
+        ):
+            issues.append(Issue("duty_sentence_without_claim", stated=rep.group(0), claim_id=first))
+        recs: dict[int, Mapping[str, Any]] = {}
+        amounts: list[float] = []
+        accounts: list[str] = []
+        for c in cited:
+            if c.kind in ("flow", "pattern", "entity"):
+                for r in c.records:
+                    recs.setdefault(int(r.get("tx_id")), r)
+            if c.kind == "flow":
+                accounts += [c.model.from_account, c.model.to_account]
+                if c.total is not None:
+                    amounts.append(c.total)
+            if c.kind == "entity":
+                accounts += list(c.model.accounts)
+        if recs or accounts:
+            issues += _fact_issues(
+                text,
+                list(recs.values()),
+                tx_id=next(iter(recs), None),
+                claim_id=first,
+                extra_amounts=amounts,
+                extra_accounts=accounts,
+            )
+    return issues
+
+
+def _part(check: CheckResult | Mapping[str, Any], name: str) -> list[dict[str, Any]]:
+    """``check.<name>`` of a CheckResult or of its ``to_dict()`` (handoff files, report)."""
+    v = getattr(check, name) if isinstance(check, CheckResult) else check.get(name)
+    return list(v or [])
+
+
+def claim_verdicts(
+    check: CheckResult | Mapping[str, Any], ver: Mapping[str, Any]
+) -> dict[int, tuple[str, str]]:
+    """The verifier's verdict per claim it was shown: (verdict, reason). The first verdict per id
+    counts; a missing or malformed one is ``cannot_tell`` (``no_verdict`` / ``bad_verdict``)."""
+    sent = [int(c["id"]) for c in _part(check, "verifier_claims")]
+    got: dict[int, tuple[str, str]] = {}
+    for v in ver.get("verdicts") or []:
+        if not isinstance(v, Mapping):
+            continue
+        cid = v.get("claim_id")
+        if not isinstance(cid, int) or isinstance(cid, bool) or cid not in sent or cid in got:
+            continue
+        verdict, reason = v.get("verdict"), v.get("reason")
+        if verdict in H.VERDICTS and reason in H.VERDICT_REASONS:
+            got[cid] = (str(verdict), str(reason))
+        else:
+            got[cid] = ("cannot_tell", "bad_verdict")
+    return {cid: got.get(cid, ("cannot_tell", "no_verdict")) for cid in sent}
+
+
+def verdict_issues(
+    check: CheckResult | Mapping[str, Any], ver: Mapping[str, Any]
+) -> list[tuple[str, str]]:
+    """(kind, text) open issues from per-claim verdicts: every ``unsupported`` claim, and
+    ``cannot_tell`` on a pattern claim (docs/claims.md)."""
+    kinds = {int(c["id"]): c["kind"] for c in _part(check, "claims")}
+    out: list[tuple[str, str]] = []
+    for cid, (verdict, reason) in claim_verdicts(check, ver).items():
+        kind = kinds.get(cid, "?")
+        if verdict == "unsupported":
+            out.append(
+                (
+                    "claim_unsupported",
+                    f"verifier: claim [c:{cid}] ({kind}) is unsupported ({reason})",
+                )
+            )
+        elif verdict == "cannot_tell" and kind == "pattern":
+            out.append(
+                (
+                    "pattern_cannot_tell",
+                    f"verifier: cannot tell whether pattern claim [c:{cid}] holds ({reason})",
+                )
+            )
+    return out
+
+
+def claims_with_verdicts(
+    check: CheckResult | Mapping[str, Any], ver: Mapping[str, Any] | None
+) -> list[dict[str, Any]]:
+    """The checked claims with the verifier's verdict merged in (report.json ``claims``)."""
+    verdicts = claim_verdicts(check, ver) if ver and ver.get("ok") else {}
+    out = []
+    for c in _part(check, "claims"):
+        v = verdicts.get(int(c["id"]))
+        out.append({**c, "verdict": v[0] if v else None, "verdict_reason": v[1] if v else None})
     return out

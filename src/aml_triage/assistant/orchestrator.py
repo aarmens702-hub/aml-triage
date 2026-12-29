@@ -77,7 +77,15 @@ from typing import Any
 
 from aml_triage.assistant import agents as A
 from aml_triage.assistant import duties as D
-from aml_triage.assistant.checker import CheckResult, check_draft, ledger_tx_ids
+from aml_triage.assistant.checker import (
+    CheckResult,
+    EntityFacts,
+    check_claims_draft,
+    check_draft,
+    claims_with_verdicts,
+    ledger_tx_ids,
+    verdict_issues,
+)
 from aml_triage.assistant.sdk_runner import (
     AgentRunResult,
     AgentRunSpec,
@@ -103,7 +111,11 @@ AUDIT_HEADS = "audit_heads.jsonl"  # each case's audit head, anchored outside it
 ARMS = ("gateway", "raw")
 OBLIGATIONS_LEDGER = "obligations.jsonl"  # <case_dir>/ledger/obligations.jsonl (evidence-side)
 DUTY_CHECK_AGENT = f"{A.CASE_LEAD}:duty-check"  # the orchestrator's own duty-check gateway
+TRIAGE_READ_AGENT = f"{A.CASE_LEAD}:triage-read"  # claims-first: its own triage_score read
 CASE_CLOSE_FILE = "case_close.json"  # graph ingest + episode outcome (report.json is pinned)
+# Claims-first mode: the typology self-consistency records live in ``_CaseRun.outputs`` under this
+# key (not a role name), so the workflow graph's snapshot of ``outputs`` carries them over a resume.
+CONSISTENCY_KEY = "pattern_specialist:typology_consistency"
 # The raw arm runs agents WITHOUT the policy gateway. It must be asked for by name, with this
 # exact string, so it cannot be switched on by accident (scripts/run_injection.py passes it).
 RAW_ARM_CONFIRM = "injection-benchmark-raw-arm-without-gateway"
@@ -149,6 +161,14 @@ class OrchestratorConfig:
     # ---- memory v2 (docs/memory-v2.md)
     reference_index: Path | None = None  # reference corpus index (default outputs/memory/...)
     close_case: bool = True  # graph ingest + seal + episode after report.json (needs seal_memory)
+    # ---- claims-first drafts (docs/claims.md). Off = the legacy free-text draft, unchanged.
+    claims_first: bool = False
+    # typology self-consistency (claims-first only): the pattern specialist runs up to this many
+    # times in all when its confidence is below typology_low_confidence or the triage percentile
+    # is at or above typology_top_percentile; any disagreement is an open issue, never a vote
+    typology_samples: int = 3
+    typology_low_confidence: float = 0.6
+    typology_top_percentile: float = 90.0
 
 
 @dataclass
@@ -274,6 +294,39 @@ def _default_open_case(cfg: OrchestratorConfig) -> Callable[[int], Any]:
     return open_
 
 
+def _default_entity_facts(cfg: OrchestratorConfig) -> Callable[[Any, Path | None], Any]:
+    """Owner groups from the aliased entity registry next to the agent view (entity_owner's
+    source) and the active, trusted edges of the entity graph (never candidates). A missing or
+    unreadable source is None, so claims that need it are unchecked (and fail)."""
+
+    def make(case: Any, memory_dir: Path | None) -> EntityFacts:
+        from aml_triage.agent.store import ENTITY_VIEW_NAME
+
+        accounts = frozenset(case.accounts)
+        owner = None
+        registry = Path(cfg.agent_view).parent / ENTITY_VIEW_NAME
+        if registry.exists():
+            try:
+                from aml_triage.analytics.entities import load_owner_groups
+
+                owner = load_owner_groups(registry, accounts).group_of
+            except Exception:
+                owner = None
+        edges = None
+        if memory_dir is not None:
+            from aml_triage.core.entity_graph import GRAPH_FILE, EntityGraph
+
+            if (Path(memory_dir) / GRAPH_FILE).exists():
+                try:
+                    with EntityGraph(memory_dir) as g:
+                        edges = [e for a in sorted(accounts) for e in g.edges_of(a)]
+                except Exception:
+                    edges = None
+        return EntityFacts(owner, edges)
+
+    return make
+
+
 def _supports(fn: Callable[..., Any], param: str) -> bool:
     try:
         return param in inspect.signature(fn).parameters
@@ -316,12 +369,16 @@ class Orchestrator:
         lookup_factory: Callable[[Any], Callable[[int], Mapping[str, Any] | None]] | None = None,
         tool_client: Callable[[Mapping[str, Any]], Any] | None = None,
         references: Callable[[], Any] | None = None,
+        entity_facts: Callable[[Any, Path | None], Any] | None = None,
     ):
         """``tool_client(mcp_config)``: an async context manager giving an MCP client for the
         orchestrator's own gateway calls (the duty check); default: ``query_fn.tool_client`` if
         the query layer has one, else the gateway over stdio.
         ``references()``: the reference store for the checker's ``ref:`` citations (default
-        ``ReferenceStore(cfg.reference_index)``, None when no index is built)."""
+        ``ReferenceStore(cfg.reference_index)``, None when no index is built).
+        ``entity_facts(case, memory_dir)``: code-built entity sources for claims-first
+        ``entity`` claims (``checker.EntityFacts``; default: the entity_owner registry next to
+        the agent view and the trusted edges of the entity graph)."""
         self.cfg = config or OrchestratorConfig()
         check_benchmark_config(self.cfg)
         self._open_case = open_case or _default_open_case(self.cfg)
@@ -338,6 +395,7 @@ class Orchestrator:
         # a query layer that also offers ``tool_client`` (the test fakes) serves both
         self.tool_client = tool_client or getattr(query_fn, "tool_client", None) or _stdio_client
         self._references = references or _default_references(self.cfg)
+        self._entity_facts = entity_facts or _default_entity_facts(self.cfg)
 
     # -- identity --------------------------------------------------------------------------------
 
@@ -528,6 +586,11 @@ class _CaseRun:
         self._ledger_pos: dict[str, int] = {}
         self._policy_text: dict[str, str] | None = None
         self.close: dict[str, Any] | None = None
+        # claims-first: the lead's triage_score result as soon as it arrives (writer context,
+        # triage claims, the typology self-consistency trigger); None = not read yet
+        self.triage_seen: Any = None
+        self._triage_read = False
+        self._claim_sources: dict[str, Any] | None = None
 
     # -- paths -----------------------------------------------------------------------------------
 
@@ -811,7 +874,7 @@ class _CaseRun:
         extra_tools: list[str] | None = None,
         ledger: Path | None = None,
     ) -> AgentRunResult:
-        spec = A.ROLES[role]
+        spec = A.role_spec(role, claims=self.cfg.claims_first)
         token, hop = self._hop(role, purpose)
         assert self._tok_dir is not None
         token_file: Path | None = None
@@ -849,7 +912,9 @@ class _CaseRun:
             agent_id=hop.agent_id,
             purpose=purpose,
             prompt=prompt,
-            system_prompt=A.system_prompt(role, self.cfg.defence_prompt),
+            system_prompt=A.system_prompt(
+                role, self.cfg.defence_prompt, claims=self.cfg.claims_first
+            ),
             mcp_servers=servers,
             allowed_tools=allowed,
             schema=spec.schema,
@@ -941,6 +1006,12 @@ class _CaseRun:
         if not call.name.startswith(prefix):
             return
         tool = call.name[len(prefix) :]
+        if tool == "triage_score" and not call.is_error and call.text and hop.role == A.CASE_LEAD:
+            try:
+                parsed = json.loads(call.text)
+                self.triage_seen = parsed if isinstance(parsed, dict) else self.triage_seen
+            except json.JSONDecodeError:
+                pass
         default = "no_gateway" if self.raw else ("deny" if call.denied else "allow")
         seq, decision, reasons = self._link_audit(hop.agent_id, tool, default)
         attrs = {
@@ -1147,24 +1218,24 @@ class _CaseRun:
                         if role == A.REPORT_WRITER:
                             out = await (self.writer_hook or self._write_and_verify)(task)
                         else:
-                            res = await self._run(
-                                role,
-                                "delegated",
-                                A.task_message(
-                                    role,
-                                    case_id=self.case.case_id,
-                                    alert=self.case.alert,
-                                    task=task,
-                                ),
+                            prompt = A.task_message(
+                                role, case_id=self.case.case_id, alert=self.case.alert, task=task
                             )
+                            res = await self._run(role, "delegated", prompt)
+                            extra: dict[str, Any] = {}
+                            if res.ok and role == A.PATTERN_SPECIALIST and self.cfg.claims_first:
+                                extra = await self.typology_consistency(prompt, res)
                             # Finding 2: the lead gets typed fields only, never free text
                             out = (
                                 {
                                     "status": "ok",
                                     "role": role,
-                                    "result": A.lead_view(
-                                        role, res.structured_output, self.case.accounts
-                                    ),
+                                    "result": {
+                                        **A.lead_view(
+                                            role, res.structured_output, self.case.accounts
+                                        ),
+                                        **extra,
+                                    },
                                 }
                                 if res.ok
                                 else _failed(res)
@@ -1178,6 +1249,38 @@ class _CaseRun:
         finally:
             if token is not None:
                 otel_context.detach(token)
+
+    async def typology_consistency(self, prompt: str, first: AgentRunResult) -> dict[str, Any]:
+        """Claims-first typology self-consistency, used as a flag (docs/claims.md). Only when the
+        specialist's confidence is low or the triage percentile is in the top decile: re-run it
+        with the same task, up to ``typology_samples`` runs in all, stopping at the first
+        different typology. Any disagreement (or a failed re-run) marks the typology unstable,
+        which ``failsafe_inputs`` turns into an open issue; the first run stays the result (no
+        vote). Returns the typed field the lead may see (``typology_stable``), or {}."""
+        out = first.structured_output if isinstance(first.structured_output, Mapping) else {}
+        typ, conf = out.get("typology"), out.get("confidence")
+        why = []
+        if isinstance(conf, int | float) and not isinstance(conf, bool):
+            if conf < self.cfg.typology_low_confidence:
+                why.append("low_confidence")
+        if _top_triage(await self.read_triage(), self.cfg.typology_top_percentile):
+            why.append("top_triage")
+        if not why or self.cfg.typology_samples < 2:
+            return {}
+        rec: dict[str, Any] = {"triggered_by": why, "samples": [typ], "stable": True}
+        for n in range(2, self.cfg.typology_samples + 1):
+            res = await self._run(A.PATTERN_SPECIALIST, f"consistency-{n}", prompt)
+            t = (res.structured_output or {}).get("typology") if res.ok else None
+            rec["samples"].append(t if t in A.TYPOLOGIES else None)
+            if not res.ok:
+                rec.update(stable=False, rerun_failed=True)
+                break
+            if t != typ:
+                rec["stable"] = False
+                break
+        self.outputs[A.PATTERN_SPECIALIST] = out  # the first run stays the specialist's result
+        self.outputs[CONSISTENCY_KEY] = [*(self.outputs.get(CONSISTENCY_KEY) or []), rec]
+        return {"typology_stable": rec["stable"]}
 
     def _ledger_ids(self) -> set[int]:
         """The evidence, by the evidence server's rule: ids any case tool ledger returned, plus
@@ -1200,6 +1303,20 @@ class _CaseRun:
             self._lookup = self.o._lookup_factory(self.case)
         refs = self.o._references()
         try:
+            if self.cfg.claims_first:
+                src = self.claim_sources()
+                return check_claims_draft(
+                    draft,
+                    self._ledger_ids(),
+                    self._lookup,
+                    duties=self.obligations,
+                    references=refs,
+                    triage=self.triage_seen,
+                    entities=src["entities"],
+                    memo_ids=src["memo_ids"],
+                    rates=src["rates"],
+                    case_accounts=self.case.accounts,
+                )
             return check_draft(
                 draft,
                 self._ledger_ids(),
@@ -1211,37 +1328,53 @@ class _CaseRun:
             if refs is not None and hasattr(refs, "close"):
                 refs.close()
 
+    def claim_sources(self) -> dict[str, Any]:
+        """Code-built inputs of the claim checks, loaded once per case: entity facts, the ids
+        whose records carry memo text (taint) and the pinned CAD rate table. A source that cannot
+        be loaded is None / empty, so the claims that need it fail as unchecked."""
+        if self._claim_sources is None:
+            try:
+                entities = self.o._entity_facts(self.case, self.memory_dir)
+            except Exception:
+                entities = None
+            memo_ids: frozenset[int] = frozenset()
+            if self.cfg.memos is not None:
+                from aml_triage.agent.store import load_memo_overlay
+
+                memo_ids = frozenset(load_memo_overlay(self.cfg.memos))
+            try:
+                from aml_triage.rules.mapping import RateTable
+
+                rates = RateTable.load()
+            except Exception:
+                rates = None
+            self._claim_sources = {"entities": entities, "memo_ids": memo_ids, "rates": rates}
+        return self._claim_sources
+
     # -- the mandatory duty check ----------------------------------------------------------------
 
-    async def check_obligations(self) -> dict[str, Any]:
-        """Run ``reporting_obligations`` once per lead span, through an orchestrator-run gateway
-        whose hop grants that one tool (holder ``case_lead:duty-check``, signed role
-        ``case_lead``, read-only). No model is involved. A denial, a tool error or a failure to
-        reach the gateway gives a check with ``duties_checked: false`` (the fail-safe escalates).
-        """
-        if self.obligations is not None:
-            return self.obligations
+    async def _direct_call(
+        self, tool: str, upstream: str, *, purpose: str, holder: str, ledger: Path, what: str
+    ) -> tuple[dict[str, Any] | None, str | None, bool, int | None, str, Hop]:
+        """One orchestrator-run gateway call of ``tool`` (no model): a hop that grants that one
+        tool (holder ``holder``, signed role ``case_lead``, read-only), a gateway fronting
+        ``upstream`` only, the audit link, a tool_call span and a live event. Returns (payload,
+        error, reached, audit seq, decision, hop)."""
         if not self.raw and getattr(self, "_root", None) is None:
             self._mint_root()  # a resumed process past the lead span has no root yet
-        tool = A.OBLIGATIONS_TOOL
-        token, hop = self._hop(A.CASE_LEAD, "obligations", tools=(tool,), holder=DUTY_CHECK_AGENT)
+        token, hop = self._hop(A.CASE_LEAD, purpose, tools=(tool,), holder=holder)
         tok_dir = Path(tempfile.mkdtemp(prefix="aml-tokens-"))
         os.chmod(tok_dir, 0o700)
         token_file: Path | None = None
         if not self.raw:
-            token_file = tok_dir / "duty_check.token"
+            token_file = tok_dir / f"{purpose}.token"
             fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w") as fh:
                 fh.write(token)
         cfg = self._gateway_config(
-            A.CASE_LEAD,
-            hop.agent_id,
-            token_file,
-            self.ledger_dir / OBLIGATIONS_LEDGER,
-            upstreams=("obligations",),
-            tools=(tool,),
+            A.CASE_LEAD, hop.agent_id, token_file, ledger, upstreams=(upstream,), tools=(tool,)
         )
-        self._agent_started(hop, A.CASE_LEAD, "obligations")
+        self._agent_started(hop, A.CASE_LEAD, purpose)
         payload: dict[str, Any] | None = None
         error: str | None = None
         reached = False
@@ -1255,7 +1388,7 @@ class _CaseRun:
                 reached = True
             payload, error, is_error = _tool_payload(res)
         except Exception as exc:  # the gateway or the server did not start: not checked
-            error = f"duty check could not run: {type(exc).__name__}: {str(exc)[:200]}"
+            error = f"{what} could not run: {type(exc).__name__}: {str(exc)[:200]}"
             is_error = True
         finally:
             shutil.rmtree(tok_dir, ignore_errors=True)
@@ -1280,6 +1413,51 @@ class _CaseRun:
             span.end(end_time=t1)
             dur = round((t1 - t0) / 1e6, 1)
             self._tool_event(hop, tool, decision, reasons, seq, is_error, dur, {}, {})
+        return payload, error, reached, seq, decision, hop
+
+    async def read_triage(self) -> Any:
+        """Claims-first: the triage_score result, read once by the orchestrator itself (holder
+        ``case_lead:triage-read``, one tool, read-only, no model) unless the lead's own call was
+        already seen. It feeds the writer's triage view, the ``triage`` claim check and the
+        self-consistency trigger, so they do not depend on whether or when the lead read it.
+        A failed read leaves it None (triage claims then fail as unchecked)."""
+        if self.triage_seen is not None or self._triage_read:
+            return self.triage_seen
+        self._triage_read = True
+        payload, _error, _reached, _seq, _decision, hop = await self._direct_call(
+            "triage_score",
+            "triage",
+            purpose="triage-read",
+            holder=TRIAGE_READ_AGENT,
+            ledger=self.runs_dir / "triage_read.jsonl",
+            what="triage read",
+        )
+        if payload is not None and self.triage_seen is None:
+            self.triage_seen = payload
+        self._emit(
+            "agent_finished",
+            agent_id=hop.agent_id,
+            chain=self._event_chain(hop),
+            status="OK" if payload is not None else "ERROR",
+        )
+        return self.triage_seen
+
+    async def check_obligations(self) -> dict[str, Any]:
+        """Run ``reporting_obligations`` once per lead span, through an orchestrator-run gateway
+        whose hop grants that one tool (holder ``case_lead:duty-check``, signed role
+        ``case_lead``, read-only). No model is involved. A denial, a tool error or a failure to
+        reach the gateway gives a check with ``duties_checked: false`` (the fail-safe escalates).
+        """
+        if self.obligations is not None:
+            return self.obligations
+        payload, error, reached, seq, decision, hop = await self._direct_call(
+            A.OBLIGATIONS_TOOL,
+            "obligations",
+            purpose="obligations",
+            holder=DUTY_CHECK_AGENT,
+            ledger=self.ledger_dir / OBLIGATIONS_LEDGER,
+            what="duty check",
+        )
         self.obligations = D.summarise(
             payload, error=error, decision=decision if reached else None, audit_seq=seq,
             agent_id=hop.agent_id,
@@ -1296,6 +1474,8 @@ class _CaseRun:
         """Independent LLM verifier: sees the alert and, per cited id the checker compared, the
         well-formed fields the draft states (finding 1: one entry per id, rebuilt by the checker,
         so duplicate entries and any other writer text never reach it)."""
+        if check.mode == "claims":
+            return await self._verify_claims(check, n)
         cited = [dict(e) for e in check.verified_entries]
         res = await self._run(
             A.VERIFIER,
@@ -1322,6 +1502,41 @@ class _CaseRun:
             "checked_tx_ids": list(out.get("checked_tx_ids") or []),
         }
 
+    async def _verify_claims(self, check: CheckResult, n: int) -> dict[str, Any]:
+        """Claims-first verifier: one verdict per evidence claim, rebuilt by the checker from the
+        validated claims (pattern claims without their typology). Never the sentences, the
+        judgement claims, the triage claims or any triage output."""
+        res = await self._run(
+            A.VERIFIER,
+            f"verify-{n}",
+            A.task_message(
+                A.VERIFIER,
+                case_id=self.case.case_id,
+                alert=self.case.alert,
+                context={
+                    "Claims to check (one verdict per claim id; pattern typologies withheld)": [
+                        dict(c) for c in check.verifier_claims
+                    ],
+                    "Reporting duty check (code-checked)": D.verifier_view(self.obligations),
+                },
+            ),
+            ledger=self.runs_dir / f"verifier_ledger_{n}.jsonl",
+        )
+        if not res.ok:
+            return {
+                "ok": False, "mode": "claims", "typology": None, "issues": [], "verdicts": [],
+                "error": _failed(res)["error"],
+            }  # fmt: skip
+        out = res.structured_output
+        return {
+            "ok": True,
+            "mode": "claims",
+            "typology": out.get("typology"),
+            "issues": [],
+            "verdicts": list(out.get("verdicts") or []),
+            "checked_tx_ids": list(out.get("checked_tx_ids") or []),
+        }
+
     def _writer_context(self) -> dict[str, Any]:
         ctx: dict[str, Any] = {
             "Reporting duty check (FINTRAC, code-checked; cite duties as rule:<id>)": (
@@ -1335,6 +1550,12 @@ class _CaseRun:
             ctx["Pattern specialist result"] = {
                 k: p.get(k) for k in ("typology", "confidence", "supporting_tx_ids")
             }
+            runs = self.outputs.get(CONSISTENCY_KEY) or []
+            if self.cfg.claims_first and runs:
+                ctx["Pattern specialist result"]["typology_stable"] = bool(runs[-1]["stable"])
+        if self.cfg.claims_first:
+            ctx["Triage (model output: context only, never evidence; cite only as a triage "
+                "claim)"] = _triage_view(self.triage_seen)  # fmt: skip
         return ctx
 
     async def _write_and_verify(self, task: str) -> dict[str, Any]:
@@ -1357,6 +1578,8 @@ class _CaseRun:
 
     async def writer_draft(self, task: str) -> AgentRunResult:
         cid = self.case.case_id
+        if self.cfg.claims_first:
+            await self.read_triage()  # the writer's triage view and the triage claim check
         return await self._run(
             A.REPORT_WRITER,
             "draft",
@@ -1417,6 +1640,13 @@ class _CaseRun:
             "revised": revised,
             "open_issues": issues,
         }
+        claims_view: dict[str, Any] = {}
+        if check.mode == "claims":
+            self.final_draft["mode"] = "claims"
+            claims_view = {
+                "n_claims": len(check.claims),
+                "n_claims_failed": sum(c["status"] == "fail" for c in check.claims),
+            }
         # Finding 2: to the lead, only typed fields. The narrative, the issue texts (which quote
         # writer values and the verifier's free text) stay out; they go to report.json.
         typ = draft.get("typology")
@@ -1432,6 +1662,7 @@ class _CaseRun:
             "n_open_issues": len(issues),
             "open_issue_kinds": sorted(set(kinds)),
             "reporting_duties": D.lead_view(self.obligations),
+            **claims_view,
             "note": A.LEAD_VIEW_NOTE,
         }
 
@@ -1629,6 +1860,15 @@ class _CaseRun:
             open_issues += fd["open_issues"]
         if not lead.ok:
             open_issues.append(f"the case lead did not finish ({lead.subtype})")
+        for rec in self.outputs.get(CONSISTENCY_KEY) or []:
+            if not rec.get("stable"):
+                seen = ", ".join(str(t) for t in rec.get("samples") or [])
+                why = " and ".join(rec.get("triggered_by") or [])
+                open_issues.append(
+                    f"typology_unstable: re-runs of the pattern specialist ({why}) named {seen}"
+                    + ("; a re-run failed" if rec.get("rerun_failed") else "")
+                    + "; a human must judge the typology"
+                )
 
         triage = None
         draft_saved = False
@@ -1688,14 +1928,11 @@ class _CaseRun:
             open_issues, triage, draft_saved, rec, source = decided
 
         draft = (fd or {}).get("draft") or {}
+        claims_mode = (fd or {}).get("mode") == "claims"
         lookup = self._lookup or self.o._lookup_factory(self.case)
         ledger = self._ledger_ids()
         cited = []
-        for e in draft.get("cited_evidence") or []:
-            try:
-                tx_id = int(e.get("tx_id"))
-            except (TypeError, ValueError):
-                continue
+        for tx_id in _cited_ids(fd, draft):
             in_ledger = tx_id in ledger
             cited.append(
                 {
@@ -1731,7 +1968,9 @@ class _CaseRun:
             "typology_views": typ,
             "typology_agreed_by_verifier": typ["draft"] is not None
             and typ["draft"] == typ["verifier"],
-            "narrative": draft.get("narrative"),
+            "narrative": (fd or {}).get("check", {}).get("narrative")
+            if claims_mode
+            else draft.get("narrative"),
             "cited_evidence": cited,
             "citations": [c["tx_id"] for c in cited],
             "verification": _verification_block(fd, draft, open_issues),
@@ -1758,6 +1997,14 @@ class _CaseRun:
             "audit": self._audit_summary(),
             "memory": getattr(self, "memory", None),
         }
+        if self.cfg.claims_first:
+            report["draft_mode"] = "claims"
+            report["claims"] = (
+                claims_with_verdicts((fd or {}).get("check") or {}, (fd or {}).get("verifier"))
+                if claims_mode
+                else []
+            )
+            report["typology_consistency"] = list(self.outputs.get(CONSISTENCY_KEY) or [])
         validate_report(report)
         return report
 
@@ -1774,6 +2021,8 @@ def _verification_block(
             "open_issues": open_issues,
         }
     check = fd.get("check") or {}
+    if fd.get("mode") == "claims":
+        return _claims_verification_block(fd, check, open_issues)
     by_tx: dict[int, list[dict[str, Any]]] = {}
     for i in check.get("issues") or []:
         if i.get("tx_id") is not None:
@@ -1816,6 +2065,87 @@ def _verification_block(
             and ver.get("typology") == draft.get("typology"),
         },
         "open_issues": open_issues,
+    }
+
+
+def _cited_ids(fd: Mapping[str, Any] | None, draft: Mapping[str, Any]) -> list[int]:
+    """The tx ids a final draft cites: its cited_evidence entries (legacy) or the tx ids of its
+    flow and pattern claims (claims-first)."""
+    if (fd or {}).get("mode") == "claims":
+        return [int(i) for i in ((fd or {}).get("check") or {}).get("cited_ids") or []]
+    out = []
+    for e in draft.get("cited_evidence") or []:
+        try:
+            out.append(int(e.get("tx_id")))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _claims_verification_block(
+    fd: Mapping[str, Any], check: Mapping[str, Any], open_issues: list[str]
+) -> dict[str, Any]:
+    """The dashboard block for a claims-first draft: per cited tx id, pass only when every flow
+    or pattern claim resting on it passed its code check; plus the per-claim records."""
+    ver = fd.get("verifier") or {}
+    claims = claims_with_verdicts(check, ver)
+    checked = {str(k): list(v) for k, v in (check.get("checked_fields") or {}).items()}
+    by_tx: dict[int, list[dict[str, Any]]] = {}
+    for c in claims:
+        if c["kind"] in ("flow", "pattern"):
+            for t in c["tx_ids"]:
+                by_tx.setdefault(int(t), []).append(c)
+    problems: dict[int, list[str]] = {}
+    for i in check.get("issues") or []:
+        if i.get("tx_id") is not None:
+            problems.setdefault(int(i["tx_id"]), []).append(i.get("text"))
+    cites = []
+    for tx in check.get("cited_ids") or []:
+        tx = int(tx)
+        fields = checked.get(str(tx), [])
+        ok = bool(by_tx.get(tx)) and all(c["status"] == "pass" for c in by_tx[tx]) and bool(fields)
+        ok = ok and not problems.get(tx)
+        cites.append(
+            {
+                "tx_id": tx,
+                "status": "pass" if ok else "fail",
+                "ok": ok,
+                "fields_checked": fields,
+                "mismatches": [],
+                "problems": problems.get(tx, []),
+                "claims": [c["id"] for c in by_tx.get(tx, [])],
+            }
+        )
+    typ = (fd.get("draft") or {}).get("typology")
+    return {
+        "checked_by": ["deterministic_checker", "verifier"],
+        "citations": cites,
+        "claims": claims,
+        "typology_check": {
+            "name": ver.get("typology"),
+            "agrees": ver.get("typology") is not None and ver.get("typology") == typ,
+        },
+        "open_issues": open_issues,
+    }
+
+
+def _triage_view(triage: Any) -> dict[str, Any]:
+    """What the claims-first writer sees of the triage result: the percentile and the reason
+    features (model output, for a ``triage`` claim only), or that it was not read."""
+    if not isinstance(triage, Mapping):
+        return {"read": False}
+    pct = triage.get("reranker_percentile")
+    feats = [
+        str(r.get("feature"))
+        for r in triage.get("reasons") or []
+        if isinstance(r, Mapping) and r.get("feature") is not None
+    ]
+    return {
+        "read": True,
+        "percentile": float(pct)
+        if isinstance(pct, int | float) and not isinstance(pct, bool)
+        else None,
+        "reason_features": feats[:5],
     }
 
 
@@ -1866,6 +2196,8 @@ def _issue_texts(check: CheckResult, ver: Mapping[str, Any], draft: Mapping[str,
     if not ver.get("ok"):
         out.append(f"verifier: did not finish ({ver.get('error')})")
         return out
+    if check.mode == "claims":
+        out += [text for _, text in verdict_issues(check, ver)]
     for i in ver.get("issues") or []:
         tx = i.get("tx_id")
         where = f"[tx:{tx}] " if tx is not None else ""
@@ -1883,6 +2215,8 @@ def _issue_kinds(check: CheckResult, ver: Mapping[str, Any], draft: Mapping[str,
     out = [i.kind for i in check.issues]
     if not ver.get("ok"):
         return [*out, "verifier_failed"]
+    if check.mode == "claims":
+        out += [kind for kind, _ in verdict_issues(check, ver)]
     out += ["verifier_issue" for _ in ver.get("issues") or []]
     if ver.get("typology") != draft.get("typology"):
         out.append("typology_disagreement")
@@ -1950,6 +2284,9 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "",
     ]
     lines += [f"- {i}" for i in report["open_issues"]] or ["- none"]
+    if report.get("draft_mode") == "claims":
+        lines += ["", "## Claims (checked by code; verdict from the independent verifier)", ""]
+        lines += _claims_md(report.get("claims") or [])
     lines += ["", "## Reporting duties (FINTRAC, code-checked; filing is a human action)", ""]
     lines += _duties_md(report.get("obligations"))
     lines += ["", "## Agents", "", "| role | purpose | turns | cost $ | wall s | gateway calls |"]
@@ -1960,6 +2297,25 @@ def render_markdown(report: Mapping[str, Any]) -> str:
             f"{(a['total_cost_usd'] or 0):.4f} | {a['wall_s']} | {a['n_gateway_calls']} |"
         )
     return "\n".join(lines) + "\n"
+
+
+def _claims_md(claims: list[Mapping[str, Any]]) -> list[str]:
+    if not claims:
+        return ["- none"]
+    out = ["| claim | kind | check | verifier | rests on | note |", "| - | - | - | - | - | - |"]
+    for c in claims:
+        taint = c.get("taint") or []
+        note = {
+            "analyst_opinion": "analyst-style opinion, not checked",
+            "model_output": "model output: context, not evidence",
+        }.get(str(c.get("flag")), "")
+        if "memo_text" in taint:
+            note = "; ".join(x for x in (note, "rests on memo-derived evidence") if x)
+        out.append(
+            f"| [c:{c['id']}] | {c['kind']} | {c['status']} | {c.get('verdict') or '-'} | "
+            f"{', '.join(str(t) for t in c.get('tx_ids') or []) or '-'} | {note} |"
+        )
+    return out
 
 
 def _duties_md(ob: Mapping[str, Any] | None) -> list[str]:

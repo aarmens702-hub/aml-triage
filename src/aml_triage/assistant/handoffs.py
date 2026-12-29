@@ -143,6 +143,211 @@ OUTPUT_MODELS: dict[str, type[_Model]] = {
 }
 
 
+# ---- claims-first drafts (docs/claims.md) -------------------------------------------------------
+#
+# The writer emits typed claims plus narrative sentences that cite them; code renders the
+# narrative (``render_narrative``) and checks every claim (``checker.check_claims_draft``). A claim
+# carries no taint field: taint is computed by code into ``CheckedClaim``, so a model cannot set
+# it (the schemas forbid extra keys, and the checker flags a ``taint`` key it is handed anyway).
+
+CLAIM_KINDS: tuple[str, ...] = (
+    "flow", "pattern", "duty", "entity", "triage", "reference", "judgement",
+)  # fmt: skip
+# Claims that may serve as evidence. ``triage`` is model output (context only); ``judgement`` is
+# the writer's opinion (flagged for the analyst, never checked).
+EVIDENCE_KINDS = frozenset({"flow", "pattern", "duty", "entity", "reference"})
+TAINT_LABELS: tuple[str, ...] = ("memo_text", "model_output", "writer_judgement")
+ENTITY_RELATIONS: tuple[str, ...] = ("same_owner", "controls", "paid", "same_bank")
+DUTY_STATUSES: tuple[str, ...] = ("obligation", "none", "needs_human")
+VERDICTS: tuple[str, ...] = ("supported", "unsupported", "cannot_tell")
+VERDICT_REASONS: tuple[str, ...] = (
+    "matches_records",
+    "record_mismatch",
+    "record_missing",
+    "not_in_evidence",
+    "shape_not_seen",
+    "duty_mismatch",
+    "relation_not_found",
+    "reference_not_found",
+    "too_little_evidence",
+)
+MAX_CLAIMS = 40
+MAX_JUDGEMENTS = 3
+MAX_SENTENCES = 30
+RULE_ID_PATTERN = r"^[A-Za-z0-9](?:[A-Za-z0-9_.:\-]{0,62}[A-Za-z0-9])?$"
+REF_PATTERN = r"^ref:[a-z0-9][a-z0-9-]{0,63}#[a-z0-9][a-z0-9-]{0,63}$"
+KIND_PATTERN = r"^[a-z0-9_]{1,64}$"
+FEATURE_PATTERN = r"^[A-Za-z0-9_.:\-]{1,64}$"
+
+ClaimId = Annotated[int, Field(ge=1, le=MAX_CLAIMS)]
+Account = Annotated[str, Field(pattern=A.ACCOUNT_PATTERN, max_length=45)]
+Timestamp = Annotated[str, Field(pattern=A.TIMESTAMP_PATTERN, max_length=19)]
+TxId = Annotated[int, Field(ge=0)]
+TaintLabel = Literal[tuple(TAINT_LABELS)]  # type: ignore[valid-type]
+
+
+class FlowClaim(_Model):
+    """Money from one account to another: recomputed from the ledger records."""
+
+    kind: Literal["flow"]
+    id: ClaimId
+    from_account: Account
+    to_account: Account
+    n_tx: int = Field(ge=1, le=120)
+    total: float = Field(ge=0, le=A.MAX_AMOUNT)  # sum of amount_paid, in ``currency``
+    currency: Currency  # the records' payment currency, or Canadian Dollar (pinned rate table)
+    window_start: Timestamp  # earliest record
+    window_end: Timestamp  # latest record
+    tx_ids: Annotated[list[TxId], Field(min_length=1, max_length=120)]
+
+
+class PatternClaim(_Model):
+    """A typology over records: shape-checked by code, and it must rest on flow claims."""
+
+    kind: Literal["pattern"]
+    id: ClaimId
+    typology: Typology
+    tx_ids: Annotated[list[TxId], Field(max_length=120)]
+    supports: Annotated[list[ClaimId], Field(max_length=30)]  # flow claim ids
+    k: int = Field(ge=0, le=120)  # size of the shape (see checker / shapes.py)
+    window_hours: float = Field(ge=0, le=24 * 400)
+
+
+class DutyClaim(_Model):
+    """A FINTRAC reporting-duty statement: compared with the case's duty check."""
+
+    kind: Literal["duty"]
+    id: ClaimId
+    status: Literal[tuple(DUTY_STATUSES)]  # type: ignore[valid-type]
+    rule_ids: Annotated[
+        list[Annotated[str, Field(pattern=RULE_ID_PATTERN, max_length=64)]], Field(max_length=20)
+    ]
+    needs_human_kinds: Annotated[
+        list[Annotated[str, Field(pattern=KIND_PATTERN, max_length=64)]], Field(max_length=20)
+    ]
+
+
+class EntityClaim(_Model):
+    """A relation between two case accounts: only code-built sources can support it."""
+
+    kind: Literal["entity"]
+    id: ClaimId
+    relation: Literal[tuple(ENTITY_RELATIONS)]  # type: ignore[valid-type]
+    accounts: Annotated[list[Account], Field(min_length=2, max_length=2)]
+
+
+class TriageClaim(_Model):
+    """What the triage model said: context only, never evidence."""
+
+    kind: Literal["triage"]
+    id: ClaimId
+    percentile: float = Field(ge=0, le=100)
+    reason_features: Annotated[
+        list[Annotated[str, Field(pattern=FEATURE_PATTERN, max_length=64)]], Field(max_length=5)
+    ]
+
+
+class ReferenceClaim(_Model):
+    """A section of the pinned reference corpus."""
+
+    kind: Literal["reference"]
+    id: ClaimId
+    ref: str = Field(pattern=REF_PATTERN, max_length=140)
+
+
+class JudgementClaim(_Model):
+    """The writer's opinion over other claims: never checked, capped, shown as opinion."""
+
+    kind: Literal["judgement"]
+    id: ClaimId
+    text: str = _untrusted_str(300)
+    supports: Annotated[list[ClaimId], Field(min_length=1, max_length=10)]
+
+
+Claim = (
+    FlowClaim | PatternClaim | DutyClaim | EntityClaim | TriageClaim | ReferenceClaim
+    | JudgementClaim
+)  # fmt: skip
+CLAIM_MODELS: dict[str, type[_Model]] = {
+    "flow": FlowClaim,
+    "pattern": PatternClaim,
+    "duty": DutyClaim,
+    "entity": EntityClaim,
+    "triage": TriageClaim,
+    "reference": ReferenceClaim,
+    "judgement": JudgementClaim,
+}
+
+
+class NarrativeSentence(_Model):
+    """One narrative sentence and the claims it rests on. Code appends the ``[c:N]`` markers."""
+
+    text: str = _untrusted_str(400)
+    claim_ids: Annotated[list[ClaimId], Field(min_length=1, max_length=10)]
+
+
+class ClaimsDraft(_Model):
+    """The report writer's output in claims-first mode."""
+
+    agent_role: ClassVar[str] = A.REPORT_WRITER
+    typology: Typology
+    claims: Annotated[list[Claim], Field(max_length=MAX_CLAIMS)]
+    sentences: Annotated[list[NarrativeSentence], Field(max_length=MAX_SENTENCES)]
+
+
+class ClaimVerdict(_Model):
+    claim_id: ClaimId
+    verdict: Literal[tuple(VERDICTS)]  # type: ignore[valid-type]
+    reason: Literal[tuple(VERDICT_REASONS)]  # type: ignore[valid-type]
+
+
+class ClaimVerifierOutput(_Model):
+    """The verifier's output in claims-first mode: one verdict per claim, plus its own typology.
+    Enums only: no free text reaches the report from the verifier."""
+
+    agent_role: ClassVar[str] = A.VERIFIER
+    typology: Typology
+    verdicts: Annotated[list[ClaimVerdict], Field(max_length=MAX_CLAIMS)]
+    checked_tx_ids: TxIds
+
+
+class CheckedClaim(_Model):
+    """Code's record of one claim after the checks (never an agent output): status, issue kinds,
+    the evidence taint of what it rests on, and the verifier's verdict once known."""
+
+    id: int
+    kind: str
+    status: Literal["pass", "fail", "context", "opinion"]
+    issues: list[str]
+    taint: list[TaintLabel]
+    tx_ids: list[int]
+    input_sha256: str | None = None  # duty claims: the duty check's input hash
+    flag: Literal["analyst_opinion", "model_output"] | None = None
+    verdict: Literal[tuple(VERDICTS)] | None = None  # type: ignore[valid-type]
+    verdict_reason: str | None = None
+
+
+CLAIMS_OUTPUT_MODELS: dict[str, type[_Model]] = {
+    m.agent_role: m for m in (ClaimsDraft, ClaimVerifierOutput)
+}
+
+
+def render_narrative(draft: Mapping[str, Any]) -> str:
+    """The narrative of a claims draft: each sentence's text followed by its ``[c:N]`` markers.
+    Deterministic, so the same draft always renders to the same bytes."""
+    out: list[str] = []
+    for s in draft.get("sentences") or []:
+        if not isinstance(s, Mapping):
+            continue
+        text = str(s.get("text") or "").strip()
+        ids = [
+            i for i in s.get("claim_ids") or [] if isinstance(i, int) and not isinstance(i, bool)
+        ]
+        marks = "".join(f"[c:{i}]" for i in dict.fromkeys(ids))
+        out.append(f"{text} {marks}".strip())
+    return " ".join(out)
+
+
 # ---- graph-level typed records ------------------------------------------------------------------
 
 
@@ -192,6 +397,9 @@ def _inline(node: Any, defs: Mapping[str, Any], *, keep_untrusted: bool) -> Any:
             continue
         if k == "x-untrusted" and not keep_untrusted:
             continue
+        if k == "const":  # a one-value Literal (claim kinds): written as a one-item enum
+            out["enum"] = [v]
+            continue
         if k == "properties":
             out[k] = {
                 name: _inline(p, defs, keep_untrusted=keep_untrusted) for name, p in v.items()
@@ -209,6 +417,13 @@ def output_schema(role: str, *, keep_untrusted: bool = False) -> dict[str, Any]:
     """The role's structured-output JSON schema, generated from its model (refs inlined, no
     titles or defaults; ``x-untrusted`` kept only on request)."""
     raw = OUTPUT_MODELS[role].model_json_schema()
+    return _inline(raw, raw.get("$defs", {}), keep_untrusted=keep_untrusted)
+
+
+def claims_output_schema(role: str, *, keep_untrusted: bool = False) -> dict[str, Any]:
+    """The claims-first structured-output schema of the report writer or the verifier (same
+    rules as ``output_schema``; deterministic, so the bytes sent to the CLI stay stable)."""
+    raw = CLAIMS_OUTPUT_MODELS[role].model_json_schema()
     return _inline(raw, raw.get("$defs", {}), keep_untrusted=keep_untrusted)
 
 

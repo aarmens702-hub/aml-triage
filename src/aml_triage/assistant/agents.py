@@ -396,11 +396,36 @@ ONE_CALL_AT_A_TIME = (
 )
 
 
-def system_prompt(role: str, appendix: str | None = None) -> str:
+# Claims-first drafts (docs/claims.md): the writer and the verifier get their own prompt and
+# schema (generated from handoffs.ClaimsDraft / ClaimVerifierOutput); every other role, and every
+# role with claims off, is byte-identical to the legacy spec (prompt caching).
+CLAIMS_PROMPTS = {REPORT_WRITER: "report_writer_claims.md", VERIFIER: "verifier_claims.md"}
+_CLAIMS_SPECS: dict[str, RoleSpec] = {}
+
+
+def role_spec(role: str, *, claims: bool = False) -> RoleSpec:
+    """The role's spec; with ``claims`` the writer and verifier use the claims-first prompt and
+    schema (same tools, upstreams and turn budget)."""
+    spec = ROLES[role]
+    if not claims or role not in CLAIMS_PROMPTS:
+        return spec
+    if role not in _CLAIMS_SPECS:
+        from dataclasses import replace
+
+        from aml_triage.assistant import handoffs as H  # handoffs imports this module
+
+        _CLAIMS_SPECS[role] = replace(
+            spec, prompt_file=CLAIMS_PROMPTS[role], schema=H.claims_output_schema(role)
+        )
+    return _CLAIMS_SPECS[role]
+
+
+def system_prompt(role: str, appendix: str | None = None, *, claims: bool = False) -> str:
     """The role's system prompt plus the shared typology definitions. ``appendix`` is appended
     verbatim at the end (the injection benchmark's ``gateway_defence`` arm passes
-    ``evals.injection.attacks.DEFENCE_PROMPT``; nothing else does)."""
-    spec = ROLES[role]
+    ``evals.injection.attacks.DEFENCE_PROMPT``; nothing else does). ``claims``: the claims-first
+    prompt for the writer and the verifier."""
+    spec = role_spec(role, claims=claims)
     body = (PROMPT_DIR / spec.prompt_file).read_text(encoding="utf-8").strip()
     typ = (PROMPT_DIR / "typologies.md").read_text(encoding="utf-8").strip()
     parts = [body, ONE_CALL_AT_A_TIME]
