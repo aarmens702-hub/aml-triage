@@ -434,8 +434,6 @@ credential into a JWT the other domain accepts. That is the job of `auth_server.
 
 ## Open items
 
-- `screen()` uses the shared audit digest key (`load_or_create_digest_key()`). When P's
-  per-case digest keys land (`core/audit.py`), pass the case's key as `digest_key=`.
 - The vendor's `jti` cache makes each token single-use, so a transport retry needs a new
   exchange. `screen()` exchanges once per call and does not retry.
 - The a2a-sdk logs a deprecation warning for its legacy tracing. Set

@@ -100,8 +100,9 @@ Behaviour:
 - **Errors.** Bad names or file paths are `invalid_argument` with the example call; traversal
   such as `../x` never matches the file pattern.
 
-**Manifest status.** `skills/MANIFEST.json` is pinned by `unreviewed-draft`, the same
-placeholder the reference corpus uses until Aarmen reviews it. After review:
+**Manifest status.** `skills/MANIFEST.json` is pinned by `lead-review` (2026-12-29): a review
+pass found and fixed 15 of 19 files (FINTRAC wording, tool facts, chain typology, alias examples).
+That is not Aarmen's attestation; after Aarmen reviews them:
 `python -m aml_triage.agent.skills_server --pin-by aarmen`. An agent id is refused as approver.
 
 ### Playbook hook (`--playbooks`)
