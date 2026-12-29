@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Bundle, Duty } from "../bundle";
 import { pretty, shortAcct } from "../format";
+import { Row, SummaryList } from "./gov";
 
 const SHOW = 8;
 
@@ -8,24 +9,25 @@ const cad = (v: number | null): string =>
   v == null ? "–" : `CAD ${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 
 function DutyRow({ d, onSelectAccount }: { d: Duty; onSelectAccount: (id: string) => void }) {
+  const cell = "govuk-table__cell";
   return (
-    <tr>
-      <td title={d.cite ?? ""}>{d.duty ?? "?"}</td>
-      <td>
+    <tr className="govuk-table__row">
+      <td className={cell} title={d.cite ?? ""}>{d.duty ?? "?"}</td>
+      <td className={cell}>
         {d.party ? (
-          <button className="linkish mono" title={d.party} onClick={() => onSelectAccount(d.party as string)}>
+          <button type="button" className="app-link-button" title={d.party} onClick={() => onSelectAccount(d.party as string)}>
             {shortAcct(d.party)}
           </button>
-        ) : <span className="muted">–</span>}
-        {d.party_role ? <span className="faint"> {pretty(d.party_role)}</span> : null}
+        ) : <span className="app-secondary">–</span>}
+        {d.party_role ? <span className="app-secondary"> {pretty(d.party_role)}</span> : null}
       </td>
-      <td>
-        {d.alert_party ? "Alert party" : <span className="muted">Other case account</span>}
-        {d.covers_alert ? <span className="muted">, includes the alert</span> : null}
+      <td className={cell}>
+        {d.alert_party ? "Alert party" : <span className="app-secondary">Other case account</span>}
+        {d.covers_alert ? <span className="app-secondary">, includes the alert</span> : null}
       </td>
-      <td className="num" title={d.transaction_ids.map((t) => `tx:${t}`).join(" ")}>{d.n_tx}</td>
-      <td className="num strong">{cad(d.total_cad)}</td>
-      <td className="nowrap">{d.deadline ?? "–"}</td>
+      <td className={`${cell} app-num`} title={d.transaction_ids.map((t) => `tx:${t}`).join(" ")}>{d.n_tx}</td>
+      <td className={`${cell} app-num`}>{cad(d.total_cad)}</td>
+      <td className={`${cell} app-nowrap`}>{d.deadline ?? "–"}</td>
     </tr>
   );
 }
@@ -39,58 +41,57 @@ export function ObligationsPanel({ bundle, onSelectAccount }: {
   const [all, setAll] = useState(false);
   const duties = o?.duties ?? [];
   const shown = all ? duties : duties.slice(0, SHOW);
-  const head = (
-    <div className="section-h">
-      <h2>Reporting duties</h2>
-    </div>
-  );
+  const head = <h2 className="govuk-heading-l govuk-!-margin-top-6">Reporting duties</h2>;
   if (!o) {
-    return <section className="section">{head}<p className="muted" style={{ margin: 0 }}>Not checked in this case file (recorded before the duty check was part of the workflow).</p></section>;
+    return <>{head}<p className="govuk-body app-secondary">Not checked in this case file (recorded before the duty check was part of the workflow).</p></>;
   }
   return (
-    <section className="section">
+    <>
       {head}
-      {o.error ? <p className="bad" style={{ marginTop: 0 }}>The duty check failed: {o.error}</p> : null}
-      {!o.duties_checked ? <p className="bad" style={{ marginTop: 0 }}>Duties were not checked.</p> : null}
-      <dl className="kv" style={{ marginBottom: 16 }}>
-        <dt>Alert's parties</dt>
-        <dd>{o.open_duties ?? 0} open, {o.needs_human_count ?? 0} to review</dd>
-        {o.case_set_open_duties != null ? <>
-          <dt>Other accounts</dt>
-          <dd className="muted">{o.case_set_open_duties} open, {o.case_set_needs_human ?? 0} to review (routine, not part of this decision)</dd>
-        </> : null}
-        {o.n_data_warnings ? <><dt>Data warnings</dt><dd>{o.n_data_warnings}</dd></> : null}
-      </dl>
+      {o.error ? <p className="govuk-body app-error">The duty check failed: {o.error}</p> : null}
+      {!o.duties_checked ? <p className="govuk-body app-error">Duties were not checked.</p> : null}
+      <SummaryList>
+        <Row k="Alert's parties">{o.open_duties ?? 0} open, {o.needs_human_count ?? 0} to review</Row>
+        {o.case_set_open_duties != null ? (
+          <Row k="Other accounts">{o.case_set_open_duties} open, {o.case_set_needs_human ?? 0} to review <span className="app-secondary">(routine, not part of this decision)</span></Row>
+        ) : null}
+        {o.n_data_warnings ? <Row k="Data warnings">{o.n_data_warnings}</Row> : null}
+      </SummaryList>
       {duties.length ? (
         <>
-          <div className="table-wrap">
-            <table className="table compact duties">
-              <thead>
-                <tr><th>Duty</th><th>Party</th><th>Whose</th><th className="num">Payments</th><th className="num">Total</th><th>Due</th></tr>
+          <div className="app-table-wrap" style={{ marginBottom: 8 }}>
+            <table className="govuk-table govuk-!-font-size-16">
+              <thead className="govuk-table__head">
+                <tr className="govuk-table__row">
+                  {["Duty", "Party", "Whose", "Payments", "Total", "Due"].map((h) => (
+                    <th key={h} scope="col" className={`govuk-table__header${h === "Payments" || h === "Total" ? " app-num" : ""}`}>{h}</th>
+                  ))}
+                </tr>
               </thead>
-              <tbody>
+              <tbody className="govuk-table__body">
                 {shown.map((d, i) => <DutyRow key={`${d.cite ?? ""}-${i}`} d={d} onSelectAccount={onSelectAccount} />)}
               </tbody>
             </table>
           </div>
           {duties.length > SHOW ? (
-            <button className="btn small" style={{ marginTop: 10 }} onClick={() => setAll((v) => !v)}>
-              {all ? "Show fewer" : `Show all ${duties.length}${duties.length < (o.open_duties ?? 0) ? ` of ${o.open_duties}` : ""}`}
-            </button>
+            <p className="govuk-body">
+              <button type="button" className="app-link-button" onClick={() => setAll((v) => !v)}>
+                {all ? "Show fewer duties" : `Show all ${duties.length}${duties.length < (o.open_duties ?? 0) ? ` of ${o.open_duties}` : ""} duties`}
+              </button>
+            </p>
           ) : null}
         </>
       ) : null}
       {o.needs_human?.length ? (
         <>
-          <div className="sources-h">Needs review</div>
-          <ul className="issues">
+          <h3 className="govuk-heading-s">Needs review</h3>
+          <ul className="govuk-list govuk-list--bullet">
             {o.needs_human.map((g, i) => (
-              <li key={i} className="issue">
-                <div style={{ color: "var(--fg)" }}><span className="strong">{pretty(g.kind) || "Item"}.</span> {g.reason ?? ""}</div>
-                <div className="faint small">
-                  {g.n_items} item{g.n_items === 1 ? "" : "s"}, {g.n_tx} payment{g.n_tx === 1 ? "" : "s"}
-                  {g.covers_alert ? ", includes the alert" : ""}
-                </div>
+              <li key={i}>
+                <strong>{pretty(g.kind) || "Item"}.</strong> {g.reason ?? ""}{" "}
+                <span className="app-secondary">
+                  ({g.n_items} item{g.n_items === 1 ? "" : "s"}, {g.n_tx} payment{g.n_tx === 1 ? "" : "s"}{g.covers_alert ? ", includes the alert" : ""})
+                </span>
               </li>
             ))}
           </ul>
@@ -98,21 +99,21 @@ export function ObligationsPanel({ bundle, onSelectAccount }: {
       ) : null}
       {o.data_warnings?.length ? (
         <>
-          <div className="sources-h">Data warnings</div>
-          <ul className="plain">
+          <h3 className="govuk-heading-s">Data warnings</h3>
+          <ul className="govuk-list govuk-list--bullet">
             {o.data_warnings.map((w, i) => (
               <li key={i}>
                 {pretty(w.kind) || "Warning"}
-                {w.reason ? <span className="muted">: {pretty(w.reason)}</span> : null}
-                {w.n_tx ? <span className="faint"> ({w.n_tx} payment{w.n_tx === 1 ? "" : "s"})</span> : null}
+                {w.reason ? <span className="app-secondary">: {pretty(w.reason)}</span> : null}
+                {w.n_tx ? <span className="app-secondary"> ({w.n_tx} payment{w.n_tx === 1 ? "" : "s"})</span> : null}
               </li>
             ))}
           </ul>
         </>
       ) : null}
       {o.not_evaluated?.length ? (
-        <p className="faint small">Not evaluated: {o.not_evaluated.map(pretty).join(", ")}.</p>
+        <p className="govuk-body-s app-secondary">Not evaluated: {o.not_evaluated.map(pretty).join(", ")}.</p>
       ) : null}
-    </section>
+    </>
   );
 }

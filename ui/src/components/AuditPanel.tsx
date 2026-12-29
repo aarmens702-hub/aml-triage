@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Audit } from "../bundle";
+import { Row, SummaryList } from "./gov";
 
 export function AuditPanel({ audit, live = false }: { audit: Audit; live?: boolean }) {
   const [copied, setCopied] = useState(false);
@@ -19,39 +20,34 @@ export function AuditPanel({ audit, live = false }: { audit: Audit; live?: boole
   };
 
   return (
-    <section className="section">
-      <div className="section-h"><h2>Audit log</h2></div>
+    <>
+      <h2 className="govuk-heading-m">Audit log</h2>
       {live ? (
-        <p className="muted" style={{ margin: 0 }}>Checked when the investigation finishes.</p>
+        <p className="govuk-body app-secondary">Checked when the investigation finishes.</p>
       ) : (
-        <dl className="kv">
-          <dt>Hash chain</dt>
-          <dd>
+        <SummaryList compact>
+          <Row k="Hash chain">
             {audit.verified ? "Verified"
-              : <span className="bad">{audit.present ? "Not verified" : "No audit log"}</span>}
+              : <strong className="app-error">{audit.present ? "Not verified" : "No audit log"}</strong>}
             {!audit.verified && audit.reason ? (
-              <div className="bad small">{audit.first_bad_seq != null ? `Record ${audit.first_bad_seq}: ` : ""}{audit.reason}</div>
+              <div className="app-error">{audit.first_bad_seq != null ? `Record ${audit.first_bad_seq}: ` : ""}{audit.reason}</div>
             ) : null}
-          </dd>
-          <dt>Records</dt>
-          <dd>{audit.n_events}</dd>
-          <dt>Denied calls</dt>
-          <dd className={audit.n_deny ? "bad" : ""}>{audit.n_deny}</dd>
-          <dt>Anchored head</dt>
-          <dd>
-            {audit.expected_head == null ? <span className="muted">None stored</span>
-              : headMatches ? "Matches" : <span className="bad">Differs</span>}
-          </dd>
-          <dt>Head</dt>
-          <dd>
+          </Row>
+          <Row k="Records">{audit.n_events}</Row>
+          <Row k="Denied calls">{audit.n_deny ? <strong className="app-error">{audit.n_deny}</strong> : audit.n_deny}</Row>
+          <Row k="Anchored head">
+            {audit.expected_head == null ? <span className="app-secondary">None stored</span>
+              : headMatches ? "Matches" : <strong className="app-error">Differs</strong>}
+          </Row>
+          <Row k="Head">
             {audit.head_hash ? (
-              <button className="linkish mono" style={{ fontSize: 12 }} onClick={copy} title={`${audit.head_hash}\nClick to copy`}>
+              <button type="button" className="app-link-button" onClick={copy} title={`${audit.head_hash}\nSelect to copy`}>
                 {copied ? "Copied" : `${audit.head_hash.slice(0, 12)}…`}
               </button>
-            ) : <span className="muted">–</span>}
-          </dd>
-        </dl>
+            ) : <span className="app-secondary">–</span>}
+          </Row>
+        </SummaryList>
       )}
-    </section>
+    </>
   );
 }

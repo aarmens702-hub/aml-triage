@@ -1,18 +1,44 @@
 import type { ReactNode } from "react";
 import { roundsText, type Bundle } from "../bundle";
-import { DECISION_LABEL, REC_LABEL, ccy, longDate, pretty, score, shortAcct, topShare } from "../format";
+import { DECISION_LABEL, REC_LABEL, amountText, longDate, pretty, score, shortAcct, topShare } from "../format";
+import { Crumbs, Row, SummaryList, Tag } from "./gov";
 
-const amountText = (v: number | null) =>
-  v == null ? "–" : v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-/** The page title: the alert's amount and the case's status, the analyst's actions on the
- *  right, then a row of the facts an analyst reads first. */
-export function CaseHeader({ bundle, crumbs, actions, decided, onSelectTx, onSelectAccount }: {
+/** Page header: breadcrumbs, the alert as caption, its amount as the title, the case status,
+ *  and the analyst's buttons on the right (MOJ page header actions). */
+export function CaseHeader({ bundle, crumbs, actions, decided, assignee }: {
   bundle: Bundle;
-  crumbs?: ReactNode;
+  crumbs?: { label: string; href?: string }[];
   actions?: ReactNode;
   /** the analyst's decision, if made */
   decided?: string | null;
+  assignee?: string | null;
+}) {
+  const a = bundle.case.alert;
+  return (
+    <>
+      {crumbs ? <Crumbs items={crumbs} /> : null}
+      <div className="moj-page-header-actions app-case-header">
+        <div className="moj-page-header-actions__title">
+          <span className="govuk-caption-l">
+            Alert {a.tx_id ?? "–"}, {a.payment_format ?? "payment"}, {longDate(a.timestamp)}
+          </span>
+          <h1 className="govuk-heading-xl">{amountText(a.amount, a.currency)}</h1>
+          <p className="govuk-body govuk-!-margin-bottom-0">
+            <Tag colour={decided === "escalate" ? "orange" : decided ? "grey" : "blue"}>
+              {decided ? DECISION_LABEL[decided] : "Awaiting decision"}
+            </Tag>
+            {assignee ? <span className="app-secondary"> Assigned to {assignee}</span> : null}
+          </p>
+        </div>
+        {actions ? <div className="moj-page-header-actions__actions">{actions}</div> : null}
+      </div>
+    </>
+  );
+}
+
+/** The facts an analyst reads first, as a summary list. */
+export function CaseFacts({ bundle, onSelectTx, onSelectAccount }: {
+  bundle: Bundle;
   onSelectTx: (txId: number) => void;
   onSelectAccount: (id: string) => void;
 }) {
@@ -23,64 +49,38 @@ export function CaseHeader({ bundle, crumbs, actions, decided, onSelectTx, onSel
   const o = c.obligations;
   const nCites = v.n_pass + v.n_fail + v.n_unchecked;
   const acct = (id: string | null) => (
-    <button className="linkish mono" title={id ?? ""} onClick={() => id && onSelectAccount(id)}>{shortAcct(id)}</button>
+    <button type="button" className="app-link-button" title={id ?? ""} onClick={() => id && onSelectAccount(id)}>{shortAcct(id)}</button>
   );
-
   return (
-    <header className="case-header">
-      {crumbs ? <div className="crumbs">{crumbs}</div> : null}
-      <div className="title-row">
-        <h1 className="page-title">
-          {amountText(a.amount)} <span className="faint" style={{ fontWeight: 400 }}>{ccy(a.currency)}</span>
-        </h1>
-        <span className={`badge ${decided === "escalate" ? "warn" : decided ? "" : "info"}`}>
-          {decided ? DECISION_LABEL[decided] : "Awaiting decision"}
-        </span>
-        {actions ? <div className="push">{actions}</div> : null}
-      </div>
-      <div className="title-sub">
-        {a.payment_format ?? "Payment"} on {longDate(a.timestamp)}, alert{" "}
-        {a.tx_id != null ? <button className="linkish" onClick={() => onSelectTx(a.tx_id as number)}>{a.tx_id}</button> : "–"}
-      </div>
-      <div className="facts">
-        <div className="fact"><div className="k">From</div><div className="v">{acct(a.from_account)}</div></div>
-        <div className="fact"><div className="k">To</div><div className="v">{acct(a.to_account)}</div></div>
-        <div className="fact">
-          <div className="k">Agents recommend</div>
-          <div className={`v ${c.recommendation === "escalate_for_review" ? "warn" : ""}`}>{REC_LABEL[c.recommendation]}</div>
-        </div>
-        <div className="fact">
-          <div className="k">Typology</div>
-          <div className="v">
-            {typ.name ? pretty(typ.name) : <span className="muted">Not named</span>}
-            {typ.verifier_agrees === false ? <span className="warn"> (disputed)</span> : null}
-          </div>
-        </div>
-        <div className="fact">
-          <div className="k">Model risk</div>
-          <div className="v">{topShare(c.triage.percentile)}</div>
-        </div>
-        <div className="fact">
-          <div className="k">Citations</div>
-          <div className="v">
-            {nCites === 0 ? <span className="muted">None</span>
-              : v.n_fail ? <span className="bad">{v.n_fail} of {nCites} wrong</span>
-              : `All ${nCites} correct`}
-          </div>
-        </div>
-        <div className="fact">
-          <div className="k">Reporting duties</div>
-          <div className={`v ${o?.open_duties ? "warn" : ""}`}>
-            {!o ? <span className="muted">Not checked</span>
-              : o.open_duties ? `${o.open_duties} open` : o.needs_human_count ? `${o.needs_human_count} to review` : "None"}
-          </div>
-        </div>
-      </div>
-    </header>
+    <SummaryList>
+      <Row k="Payment">
+        {a.tx_id != null ? <button type="button" className="app-link-button" onClick={() => onSelectTx(a.tx_id as number)}>{a.tx_id}</button> : "–"}
+        {" "}from {acct(a.from_account)} to {acct(a.to_account)}
+      </Row>
+      <Row k="Agents recommend">
+        {c.recommendation === "escalate_for_review" ? <strong>{REC_LABEL[c.recommendation]}</strong> : REC_LABEL[c.recommendation]}
+      </Row>
+      <Row k="Typology">
+        {typ.name ? pretty(typ.name) : <span className="app-secondary">Not named</span>}
+        {typ.verifier_agrees === false ? <span className="app-error">, disputed by the blind re-check ({pretty(typ.verifier_name) || "other"})</span> : null}
+      </Row>
+      <Row k="Model risk">{topShare(c.triage.percentile)} of alerts</Row>
+      <Row k="Citations">
+        {nCites === 0 ? <span className="app-secondary">None</span>
+          : v.n_fail ? <strong className="app-error">{v.n_fail} of {nCites} do not match the ledger</strong>
+          : `All ${nCites} match the ledger`}
+      </Row>
+      <Row k="Reporting duties">
+        {!o ? <span className="app-secondary">Not checked</span>
+          : o.open_duties ? `${o.open_duties} open for the alert's parties` : o.needs_human_count ? `${o.needs_human_count} to review` : "None"}
+      </Row>
+    </SummaryList>
   );
 }
 
-const SEV_CLASS: Record<string, string> = { high: "bad", medium: "warn", low: "muted" };
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
+const SEV_TAG = { high: "red", medium: "orange", low: "grey" } as const;
 
 /** The Summary tab's right column: open issues, then where the case came from. */
 export function CaseSide({ bundle, source }: { bundle: Bundle; source?: string }) {
@@ -88,34 +88,30 @@ export function CaseSide({ bundle, source }: { bundle: Bundle; source?: string }
   const run = c.run;
   return (
     <>
-      <section className="section">
-        <div className="section-h"><h2>Open issues</h2>{c.open_issues.length ? <span className="muted">{c.open_issues.length}</span> : null}</div>
-        {c.open_issues.length === 0 ? <p className="muted" style={{ margin: 0 }}>None.</p> : (
-          <ul className="issues">
-            {c.open_issues.map((i) => (
-              <li key={i.id} className="issue">
-                <div style={{ color: "var(--fg)" }}>
-                  <span className={SEV_CLASS[i.severity] ?? ""} style={{ fontWeight: 600 }}>
-                    {i.severity[0]?.toUpperCase()}{i.severity.slice(1)}:
-                  </span>{" "}
-                  {i.text}
-                </div>
-                <div className="faint small">Raised by {i.raised_by ? pretty(i.raised_by) : "the checks"}{i.rounds?.length ? `, ${roundsText(i.rounds)}` : ""}</div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <h2 className="govuk-heading-m">Open issues</h2>
+      {c.open_issues.length === 0 ? <p className="govuk-body app-secondary">None.</p> : (
+        <ul className="app-issues">
+          {c.open_issues.map((i) => (
+            <li key={i.id}>
+              <p className="govuk-body govuk-!-margin-bottom-1">
+                <Tag colour={SEV_TAG[i.severity as keyof typeof SEV_TAG] ?? "grey"}>{i.severity.charAt(0).toUpperCase() + i.severity.slice(1)}</Tag>{" "}
+                {i.text}
+              </p>
+              <p className="govuk-body-s app-secondary govuk-!-margin-bottom-0">
+                Raised by {i.raised_by ? pretty(i.raised_by) : "the checks"}{i.rounds?.length ? `, ${roundsText(i.rounds)}` : ""}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
 
-      <section className="section">
-        <div className="section-h"><h2>Details</h2></div>
-        <dl className="kv">
-          <dt>Case</dt><dd className="mono" style={{ fontSize: 12 }}>{c.case_id}</dd>
-          {source ? <><dt>Source</dt><dd>{source}</dd></> : null}
-          <dt>Accounts</dt><dd>{c.accounts.length} in the case set</dd>
-          {run.wall_s ? <><dt>Investigation</dt><dd>{Math.round(run.wall_s / 60)} min{run.model ? `, ${run.model}` : ""}</dd></> : null}
-        </dl>
-      </section>
+      <h2 className="govuk-heading-m">Case details</h2>
+      <SummaryList compact>
+        <Row k="Case">{c.case_id}</Row>
+        {source ? <Row k="Source">{source}</Row> : null}
+        <Row k="Accounts">{c.accounts.length} in the case set</Row>
+        {run.wall_s ? <Row k="Investigation">{Math.round(run.wall_s / 60)} min{run.model ? `, ${run.model}` : ""}</Row> : null}
+      </SummaryList>
     </>
   );
 }
@@ -127,24 +123,23 @@ export function TypologyVotes({ bundle }: { bundle: Bundle }) {
   const typ = c.typology;
   const views = Object.entries(typ.views);
   return (
-    <section className="section">
-      <div className="section-h"><h2>Typology and scores</h2></div>
-      <dl className="kv">
+    <>
+      <h2 className="govuk-heading-m">Typology and scores</h2>
+      <SummaryList compact>
         {views.map(([who, name]) => (
-          <span key={who} style={{ display: "contents" }}>
-            <dt>{pretty(who)}</dt>
-            <dd className={name === typ.name ? "" : "warn"}>{pretty(name)}</dd>
-          </span>
+          <Row key={who} k={cap(pretty(who))}>
+            {name === typ.name ? pretty(name) : <span className="app-error">{pretty(name)}</span>}
+          </Row>
         ))}
-        <dt>Blind re-check</dt>
-        <dd className={typ.verifier_agrees === false ? "warn" : ""}>
-          {typ.verifier_agrees == null ? "Not run" : typ.verifier_agrees ? "Agrees" : `Disagrees: ${pretty(typ.verifier_name) || "other"}`}
-        </dd>
-        {typ.confidence != null ? <><dt>Confidence</dt><dd>{Math.round(typ.confidence * 100)}%</dd></> : null}
-        <dt>Re-ranker</dt><dd>{score(t.reranker_score)}, percentile {t.percentile == null ? "–" : t.percentile.toFixed(1)}</dd>
-        <dt>Detector</dt><dd>{score(t.detector_score)}</dd>
-        {t.rank != null && t.of != null ? <><dt>Rank</dt><dd>{t.rank.toLocaleString()} of {t.of.toLocaleString()}</dd></> : null}
-      </dl>
-    </section>
+        <Row k="Blind re-check">
+          {typ.verifier_agrees == null ? "Not run" : typ.verifier_agrees ? "Agrees"
+            : <span className="app-error">Disagrees: {pretty(typ.verifier_name) || "other"}</span>}
+        </Row>
+        {typ.confidence != null ? <Row k="Confidence">{Math.round(typ.confidence * 100)}%</Row> : null}
+        <Row k="Re-ranker">{score(t.reranker_score)}, percentile {t.percentile == null ? "–" : t.percentile.toFixed(1)}</Row>
+        <Row k="Detector">{score(t.detector_score)}</Row>
+        {t.rank != null && t.of != null ? <Row k="Rank">{t.rank.toLocaleString()} of {t.of.toLocaleString()}</Row> : null}
+      </SummaryList>
+    </>
   );
 }

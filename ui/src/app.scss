@@ -1,0 +1,133 @@
+// Mailo workspace on the GOV.UK Design System (GOV.UK Frontend) and its caseworking extension,
+// the MOJ Design System (MOJ Frontend). Mailo is not a GOV.UK service: no crown, no GDS Transport
+// font (Arial instead, as the design system asks of non-GOV.UK services), the generic header.
+@use "pkg:govuk-frontend" as * with (
+  $govuk-font-family: (arial, sans-serif),
+  $govuk-page-width: 1200px
+);
+
+@use "../node_modules/@ministryofjustice/frontend/moj/objects/button-group";
+@use "../node_modules/@ministryofjustice/frontend/moj/components/page-header-actions/page-header-actions";
+@use "../node_modules/@ministryofjustice/frontend/moj/components/sub-navigation/sub-navigation";
+@use "../node_modules/@ministryofjustice/frontend/moj/components/ticket-panel/ticket-panel";
+@use "../node_modules/@ministryofjustice/frontend/moj/components/timeline/timeline";
+
+// Colours the money-flow graph reads (Cytoscape draws on a canvas, so it needs values).
+:root {
+  --fg: #{govuk-functional-colour(text)};
+  --muted: #{govuk-functional-colour(secondary-text)};
+  --bg: #{govuk-colour("white")};
+  --node-in: #{govuk-colour("black", $variant: "tint-95")};
+  --border-strong: #{govuk-colour("black", $variant: "tint-50")};
+  --edge: #{govuk-colour("black", $variant: "tint-50")};
+  --accent: #{govuk-functional-colour(link)};
+  --alert: #{govuk-colour("red")};
+  --focus: #{govuk-functional-colour(focus)};
+}
+
+// ---- page frame ----
+.app-main { padding-top: govuk-spacing(6); }
+
+// Buttons that act like links (a POST, or a control on this page)
+.app-link-button {
+  @include govuk-font($size: false);
+  @include govuk-link-common;
+  @include govuk-link-style-default;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+  font-size: inherit;
+  line-height: inherit;
+}
+.app-link-button:disabled { color: govuk-functional-colour(secondary-text); text-decoration: none; cursor: not-allowed; }
+.app-link-button--plain { text-decoration: none; color: inherit; }
+.app-link-button--plain:hover { text-decoration: underline; }
+
+.app-secondary { color: govuk-functional-colour(secondary-text); }
+.app-error { color: govuk-functional-colour(error); }
+.app-nowrap { white-space: nowrap; }
+.app-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+// ---- tables ----
+// position: relative keeps visually hidden labels (absolutely placed) inside the scroll box
+.app-table-wrap { position: relative; overflow-x: auto; margin-bottom: govuk-spacing(6); }
+.app-table-wrap .govuk-table { margin-bottom: 0; }
+.govuk-table__row--selected .govuk-table__cell { background: govuk-colour("yellow", $variant: "tint-50"); }
+.govuk-table__row--error .govuk-table__cell { box-shadow: inset 5px 0 0 govuk-functional-colour(error); padding-left: govuk-spacing(2); }
+.app-queue .govuk-table__cell { vertical-align: top; }
+.app-queue .govuk-tag { white-space: nowrap; }
+.govuk-table .govuk-tag { font-size: 1rem; }
+
+// ---- case header ----
+.app-case-header { margin-bottom: govuk-spacing(4); }
+.app-case-header .govuk-heading-xl { margin-bottom: govuk-spacing(2); }
+.app-case-header .govuk-tag { vertical-align: middle; }
+.moj-page-header-actions__actions .govuk-button { margin-bottom: govuk-spacing(2); }
+.app-decision-form { margin-bottom: govuk-spacing(6); }
+.app-decision-form .moj-ticket-panel__content { padding-bottom: govuk-spacing(2); }
+
+// ---- report ----
+.app-report { max-width: 40em; }
+.app-report p, .app-report li { @include govuk-font($size: 19); }
+.app-report h3, .app-report h4, .app-report h5 { @include govuk-font($size: 19, $weight: bold); margin: govuk-spacing(4) 0 govuk-spacing(2); }
+.app-ref {
+  @include govuk-link-common;
+  @include govuk-link-style-default;
+  @include govuk-font($size: 16);
+  vertical-align: super;
+  line-height: 0;
+  padding: 0 1px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.app-ref--fail { color: govuk-functional-colour(error); font-weight: 700; }
+.app-ref--unchecked { color: govuk-functional-colour(secondary-text); }
+.app-ref--selected { background: govuk-functional-colour(focus); color: govuk-functional-colour(focus-text); text-decoration: none; }
+.app-acct { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.15em; text-decoration-style: dotted; }
+.app-acct:hover { color: govuk-functional-colour(link-hover); text-decoration-style: solid; }
+
+// ---- money flow ----
+.app-graph { position: relative; height: 460px; border: 1px solid govuk-functional-colour(border); margin-bottom: govuk-spacing(2); }
+.app-graph__canvas { position: absolute; inset: 0; }
+.app-graph__error { position: absolute; inset: 0; display: grid; place-items: center; color: govuk-functional-colour(error); }
+.app-graph-links { margin-bottom: govuk-spacing(2); }
+.app-graph-links > * + * { margin-left: govuk-spacing(4); }
+.app-legend { @include govuk-font($size: 16); color: govuk-functional-colour(secondary-text); margin: 0 0 govuk-spacing(4); padding: 0; list-style: none; }
+.app-legend li { display: inline-flex; align-items: center; gap: 6px; margin-right: govuk-spacing(4); }
+.app-key-line { display: inline-block; width: 20px; border-top: 3px solid var(--edge); }
+.app-key-line--alert { border-top-color: var(--alert); }
+.app-key-line--cited { border-top-color: var(--accent); }
+.app-key-line--counterparty { border-top: 2px dashed var(--edge); }
+.app-key-box { display: inline-block; width: 16px; height: 11px; border: 3px solid var(--alert); background: var(--node-in); }
+
+// ---- investigation log ----
+.app-player { display: flex; align-items: center; flex-wrap: wrap; gap: govuk-spacing(2) govuk-spacing(3); margin-bottom: govuk-spacing(4); }
+.app-player .govuk-button { margin-bottom: 0; }
+.app-player__range { flex: 1; min-width: 160px; accent-color: govuk-functional-colour(link); }
+.app-player .govuk-select { min-width: 0; }
+.app-log { max-height: 640px; overflow-y: auto; padding-right: govuk-spacing(2); }
+.app-log .moj-timeline__item { cursor: pointer; padding-bottom: govuk-spacing(3); }
+.app-log .moj-timeline__title { @include govuk-font($size: 16, $weight: bold); }
+.app-log .moj-timeline__description { @include govuk-font($size: 16); overflow-wrap: anywhere; }
+.app-log .moj-timeline__date { @include govuk-font($size: 16); }
+.app-log__current { background: govuk-colour("yellow", $variant: "tint-50"); box-shadow: -4px 0 0 govuk-colour("yellow", $variant: "tint-50"), 4px 0 0 govuk-colour("yellow", $variant: "tint-50"); }
+.app-log__denied .moj-timeline__title { color: govuk-functional-colour(error); }
+.app-log code, .app-report code { font-family: inherit; }
+
+// ---- side column lists ----
+.app-issues { list-style: none; padding: 0; margin: 0 0 govuk-spacing(6); }
+.app-issues li { margin-bottom: govuk-spacing(3); }
+.govuk-summary-list--compact .govuk-summary-list__key,
+.govuk-summary-list--compact .govuk-summary-list__value { @include govuk-font($size: 16); }
+.govuk-summary-list--compact .govuk-summary-list__key { font-weight: 700; }
+.govuk-summary-list__value .app-error,
+.govuk-summary-list__value .app-secondary { display: inline; }
+
+// ---- review form (human review gate) ----
+.app-picker { display: flex; flex-wrap: wrap; align-items: flex-end; gap: govuk-spacing(2) govuk-spacing(4); margin-bottom: govuk-spacing(6); }
+.app-picker .govuk-form-group { margin-bottom: 0; }
+
+.app-loading { @include govuk-font($size: 19); color: govuk-functional-colour(secondary-text); padding: govuk-spacing(6) 0; }

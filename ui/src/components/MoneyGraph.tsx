@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Core, ElementDefinition, StylesheetJson } from "cytoscape";
 import type { Bundle, CitationCheck, Tx } from "../bundle";
-import { compactMoney, shortAcct, txAmount, txReceived } from "../format";
+import { compactMoney, shortAcct, shortDate, txAmount, txReceived } from "../format";
 
 export type Selection =
   | { type: "tx"; id: number }
@@ -49,14 +49,14 @@ function buildStyle(): StylesheetJson {
     edge: cssVar("--edge"), cite: cssVar("--accent"), alert: cssVar("--alert"),
     sel: cssVar("--focus"), fresh: cssVar("--accent"),
   };
-  const mono = "ui-monospace, SFMono-Regular, Menlo, monospace";
+  const font = "arial, sans-serif";
   return [
     {
       selector: "node",
       style: {
-        shape: "round-rectangle", width: NODE_W, height: 22, "background-color": v.node,
+        shape: "rectangle", width: NODE_W, height: 22, "background-color": v.node,
         "border-color": v.border, "border-width": 1, label: "data(label)",
-        "font-family": mono, color: v.fg, "text-valign": "center", "text-halign": "center", "font-size": 11,
+        "font-family": font, color: v.fg, "text-valign": "center", "text-halign": "center", "font-size": 11,
         "min-zoomed-font-size": 6,
       },
     },
@@ -69,7 +69,7 @@ function buildStyle(): StylesheetJson {
         width: "data(w)", "line-color": v.edge, "target-arrow-color": v.edge,
         "target-arrow-shape": "triangle", "arrow-scale": 0.7, "curve-style": "taxi",
         "taxi-direction": "horizontal", "taxi-turn": "50%", "taxi-turn-min-distance": 8,
-        "font-size": 10, "font-family": mono, color: v.fg,
+        "font-size": 10, "font-family": font, color: v.fg,
         "text-background-color": v.panel, "text-background-opacity": 1, "text-background-padding": "2px",
         "min-zoomed-font-size": 7, "source-endpoint": "outside-to-node", "target-endpoint": "outside-to-node",
       },
@@ -94,8 +94,9 @@ function buildStyle(): StylesheetJson {
     },
     { selector: "edge.fresh", style: { "overlay-color": v.fresh, "overlay-opacity": 0.2, "overlay-padding": 4 } },
     { selector: ".hidden", style: { display: "none" } },
-    { selector: "node.sel", style: { "border-color": v.sel, "border-width": 3 } },
-    { selector: "edge.sel", style: { label: "data(label)", "line-color": v.sel, "target-arrow-color": v.sel, "z-index": 20 } },
+    // selection in the GOV.UK focus style: yellow fill, black outline
+    { selector: "node.sel", style: { "background-color": v.sel, "border-color": v.fg, "border-width": 3 } },
+    { selector: "edge.sel", style: { label: "data(label)", "line-color": v.fg, "target-arrow-color": v.fg, width: 3, "text-background-color": v.sel, "z-index": 20 } },
     { selector: ".faded", style: { opacity: 0.25 } },
   ];
 }
@@ -410,17 +411,15 @@ export function MoneyGraph(p: Props) {
 
   return (
     <>
-      <div className="section-h">
-        <h2>Money flow</h2>
-      </div>
-      <div className="graph-box">
-        <div ref={box} className="graph" role="img"
+      <h2 className="govuk-heading-l govuk-!-margin-top-6">Money flow</h2>
+      <p className="govuk-body app-graph-links">
+        <button type="button" className="app-link-button" onClick={focusAlert}>Zoom to the alert</button>
+        <button type="button" className="app-link-button" onClick={fit}>Show every account</button>
+      </p>
+      <div className="app-graph">
+        <div ref={box} className="app-graph__canvas" role="img"
           aria-label="Graph of case accounts and the payments agents retrieved" />
-        <div className="graph-tools">
-          <button className="btn small" onClick={focusAlert} title="Zoom to the alert's accounts">Alert</button>
-          <button className="btn small" onClick={fit} title="Zoom to everything shown">Fit all</button>
-        </div>
-        {error ? <div className="graph-error">Graph failed to load: {error}</div> : null}
+        {error ? <div className="app-graph__error">Graph failed to load: {error}</div> : null}
       </div>
       <Legend hasLinks={links.length > 0} />
       <Details bundle={bundle} selection={selection} txById={txById} pairs={pairs} pairOfTx={pairOfTx}
@@ -431,12 +430,12 @@ export function MoneyGraph(p: Props) {
 
 function Legend({ hasLinks }: { hasLinks: boolean }) {
   return (
-    <div className="legend">
-      <span><i className="sw sw-alert" /> Alert payment</span>
-      <span><i className="sw sw-cite" /> Cited in the report</span>
-      <span><i className="sw-box alert" /> Alert party</span>
-      {hasLinks ? <span><i className="sw sw-cp" /> Counterparty only</span> : null}
-    </div>
+    <ul className="app-legend">
+      <li><i className="app-key-line app-key-line--alert" /> Alert payment</li>
+      <li><i className="app-key-line app-key-line--cited" /> Cited in the report</li>
+      <li><i className="app-key-box" /> Alert party</li>
+      {hasLinks ? <li><i className="app-key-line app-key-line--counterparty" /> Counterparty only</li> : null}
+    </ul>
   );
 }
 
@@ -444,43 +443,50 @@ function checkFor(bundle: Bundle, txId: number): CitationCheck | undefined {
   return bundle.report.checks.find((c) => c.tx_id === txId);
 }
 
-function TxTable({ txs, bundle, visibleTx, selected, account, onSelect }: {
+function TxTable({ txs, bundle, visibleTx, selected, account, onSelect, caption }: {
   txs: Tx[]; bundle: Bundle; visibleTx: Set<number>; selected?: number; account?: string;
-  onSelect: (s: Selection) => void;
+  onSelect: (s: Selection) => void; caption: ReactNode;
 }) {
+  const cell = "govuk-table__cell";
+  const heads = ["Payment", "Time", ...(account ? ["Direction"] : []), "Amount", "Method", "In the report"];
   return (
-    <table className="table compact">
-      <thead>
-        <tr><th>Tx</th><th>Time</th>{account ? <th>Direction</th> : null}<th className="num">Amount</th><th>Format</th><th>Cited</th></tr>
-      </thead>
-      <tbody>
-        {txs.map((t) => {
-          const chk = checkFor(bundle, t.tx_id);
-          const other = account ? (t.from === account ? t.to : t.from) : null;
-          return (
-            <tr key={t.tx_id} className={t.tx_id === selected ? "row-sel" : ""}>
-              <td><button className="linkish mono" onClick={() => onSelect({ type: "tx", id: t.tx_id })}>{t.tx_id}</button>
-                {t.is_alert ? <span className="warn"> (alert)</span> : null}</td>
-              <td className="faint nowrap">{t.timestamp ?? "?"}</td>
-              {account ? (
-                <td className="mono">
-                  {t.from === account ? "out → " : "in ← "}
-                  <button className="linkish" title={other ?? ""} onClick={() => other && onSelect({ type: "account", id: other })}>{shortAcct(other)}</button>
+    <div className="app-table-wrap">
+      <table className="govuk-table govuk-!-font-size-16">
+        <caption className="govuk-table__caption govuk-table__caption--m">{caption}</caption>
+        <thead className="govuk-table__head">
+          <tr className="govuk-table__row">
+            {heads.map((h) => <th key={h} scope="col" className={`govuk-table__header${h === "Amount" ? " app-num" : ""}`}>{h}</th>)}
+          </tr>
+        </thead>
+        <tbody className="govuk-table__body">
+          {txs.map((t) => {
+            const chk = checkFor(bundle, t.tx_id);
+            const other = account ? (t.from === account ? t.to : t.from) : null;
+            return (
+              <tr key={t.tx_id} className={`govuk-table__row${t.tx_id === selected ? " govuk-table__row--selected" : ""}`}>
+                <td className={cell}><button type="button" className="app-link-button" onClick={() => onSelect({ type: "tx", id: t.tx_id })}>{t.tx_id}</button>
+                  {t.is_alert ? <strong> (alert)</strong> : null}</td>
+                <td className={`${cell} app-nowrap`}>{shortDate(t.timestamp) || "?"}</td>
+                {account ? (
+                  <td className={`${cell} app-nowrap`}>
+                    {t.from === account ? "Paid to " : "Received from "}
+                    <button type="button" className="app-link-button" title={other ?? ""} onClick={() => other && onSelect({ type: "account", id: other })}>{shortAcct(other)}</button>
+                  </td>
+                ) : null}
+                <td className={`${cell} app-num`}>{txAmount(t)}{txReceived(t) ? <span className="app-secondary"> ({txReceived(t)})</span> : null}</td>
+                <td className={cell}>{t.payment_format ?? ""}</td>
+                <td className={cell}>
+                  {!visibleTx.has(t.tx_id) ? <span className="app-secondary">Not yet retrieved</span>
+                    : !t.cited ? <span className="app-secondary">No</span>
+                    : chk?.status === "fail" ? <strong className="app-error">Cited wrongly</strong>
+                    : "Cited"}
                 </td>
-              ) : null}
-              <td className="num strong">{txAmount(t)}{txReceived(t) ? <span className="faint"> ({txReceived(t)})</span> : null}</td>
-              <td className="faint">{t.payment_format ?? ""}</td>
-              <td>
-                {!visibleTx.has(t.tx_id) ? <span className="faint">later</span>
-                  : !t.cited ? <span className="faint">–</span>
-                  : chk?.status === "fail" ? <span className="bad">Cited, wrong</span>
-                  : "Cited"}
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -498,21 +504,18 @@ function Details({ bundle, selection, txById, pairs, pairOfTx, visibleTx, onSele
     return null;
   }
   const acctLink = (id: string) => (
-    <button className="linkish mono" title={id} onClick={() => onSelect({ type: "account", id })}>{shortAcct(id)}</button>
+    <button type="button" className="app-link-button" title={id} onClick={() => onSelect({ type: "account", id })}>{shortAcct(id)}</button>
   );
   if (selection.type === "link") {
     const l = bundle.graph.links.find((x) => x.id === selection.id);
-    if (!l) return <div className="details faint">Link not in this case file.</div>;
+    if (!l) return <p className="govuk-body app-secondary">Link not in this case file.</p>;
     return (
-      <div className="details">
-        <div className="details-title">
-          <span className="strong">Counterparty</span>{acctLink(l.from)} lists {acctLink(l.to)}
-          <span className="faint">(no payments retrieved)</span>
-          {l.first_seen_event != null ? (
-            <button className="linkish" onClick={() => onJumpToEvent(l.first_seen_event as number)}>step {l.first_seen_event + 1}</button>
-          ) : null}
-        </div>
-      </div>
+      <p className="govuk-body">
+        <strong>Counterparty:</strong> {acctLink(l.from)} lists {acctLink(l.to)}. No payments were retrieved.{" "}
+        {l.first_seen_event != null ? (
+          <button type="button" className="app-link-button" onClick={() => onJumpToEvent(l.first_seen_event as number)}>Found at step {l.first_seen_event + 1}</button>
+        ) : null}
+      </p>
     );
   }
   if (selection.type === "pair" || selection.type === "tx") {
@@ -520,27 +523,22 @@ function Details({ bundle, selection, txById, pairs, pairOfTx, visibleTx, onSele
     const pr = pid ? pairs.get(pid) : undefined;
     const t = selection.type === "tx" ? txById.get(selection.id) : undefined;
     if (!pr) {
-      return <div className="details faint">{t ? `tx ${t.tx_id} has no account fields.` : "Not in this case file."}</div>;
+      return <p className="govuk-body app-secondary">{t ? `Payment ${t.tx_id} has no account fields.` : "Not in this case file."}</p>;
     }
     const chk = t ? checkFor(bundle, t.tx_id) : undefined;
     return (
-      <div className="details">
-        <div className="details-title">
-          <span className="strong">Payments</span>{acctLink(pr.from)} → {acctLink(pr.to)}
-          <span className="faint">{pairLabel(pr.txs)}</span>
-          {t?.first_seen_event != null ? (
-            <button className="linkish" onClick={() => onJumpToEvent(t.first_seen_event as number)}>
-              retrieved at step {t.first_seen_event + 1}
-            </button>
-          ) : null}
-        </div>
+      <>
         {chk?.mismatches.length ? (
-          <div className="bad" style={{ marginBottom: 6 }}>
-            tx {t?.tx_id}: {chk.mismatches.map((m) => `${m.field} cited ${m.cited ?? "?"}, record ${m.record ?? "?"}`).join("; ")}
-          </div>
+          <p className="govuk-body app-error">
+            Payment {t?.tx_id}: {chk.mismatches.map((m) => `${(m.field ?? "field").replaceAll("_", " ")} cited as ${m.cited ?? "?"}, ledger says ${m.record ?? "?"}`).join("; ")}
+          </p>
         ) : null}
-        <TxTable txs={pr.txs} bundle={bundle} visibleTx={visibleTx} selected={t?.tx_id} onSelect={onSelect} />
-      </div>
+        <TxTable txs={pr.txs} bundle={bundle} visibleTx={visibleTx} selected={t?.tx_id} onSelect={onSelect}
+          caption={<>Payments from {acctLink(pr.from)} to {acctLink(pr.to)}{" "}
+            <span className="govuk-body-s app-secondary">{pairLabel(pr.txs)}
+              {t?.first_seen_event != null ? <>, <button type="button" className="app-link-button" onClick={() => onJumpToEvent(t.first_seen_event as number)}>retrieved at step {t.first_seen_event + 1}</button></> : null}
+            </span></>} />
+      </>
     );
   }
   const acct = bundle.graph.accounts.find((a) => a.id === selection.id);
@@ -548,18 +546,9 @@ function Details({ bundle, selection, txById, pairs, pairOfTx, visibleTx, onSele
     .filter((t) => t.from === selection.id || t.to === selection.id)
     .sort((a, b) => (a.timestamp ?? "").localeCompare(b.timestamp ?? ""));
   const inSum = txs.filter((t) => t.to === selection.id).length;
-  return (
-    <div className="details">
-      <div className="details-title">
-        <span className="strong">Account</span><span className="mono">{selection.id}</span>
-        <span className="faint">
-          {acct?.in_case ? "in the case set" : "outside the case set"}
-          {acct?.alert_party ? ", alert party" : ""}. {inSum} in, {txs.length - inSum} out.
-        </span>
-      </div>
-      {txs.length ? (
-        <TxTable txs={txs} bundle={bundle} visibleTx={visibleTx} account={selection.id} onSelect={onSelect} />
-      ) : <div className="faint">No retrieved payments.</div>}
-    </div>
-  );
+  const about = `${acct?.in_case ? "In the case set" : "Outside the case set"}${acct?.alert_party ? ", alert party" : ""}. ${inSum} received, ${txs.length - inSum} paid.`;
+  return txs.length ? (
+    <TxTable txs={txs} bundle={bundle} visibleTx={visibleTx} account={selection.id} onSelect={onSelect}
+      caption={<>Account {selection.id} <span className="govuk-body-s app-secondary">{about}</span></>} />
+  ) : <p className="govuk-body"><strong>Account {selection.id}.</strong> {about} No retrieved payments.</p>;
 }

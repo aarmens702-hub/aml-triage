@@ -45,8 +45,7 @@ itself.
 
 **URL parameters** (for demo links and GIF recording): `?case=<case_id>` picks a case from the
 index, `?step=<n>` opens the replay at step n, `?speed=0.5|1|2|4|8` sets the replay speed,
-`?guide=0|1` hides or shows the "How to read this" strip, and `?theme=light|dark` overrides the
-system theme. Keyboard: space plays or pauses, and the left and right arrow keys step.
+and `?guide` and `?theme` are ignored (the GOV.UK styles have one theme and no guide strip). Keyboard: space plays or pauses, and the left and right arrow keys step.
 
 ## Shipped cases
 
@@ -276,9 +275,8 @@ lists recorded runs before the fixture.
 - **Audit log:** chain verified ✓ or ✗ (with the bad record and the reason), the number of
   events with allowed and denied counts, the head seq and hash (copyable), and whether the
   stored head matches.
-- Light and dark themes (system by default, with a toggle that is remembered when storage is
-  allowed). The layout has 3 columns from 1140px, 2 from 760px and 1 on phones (checked at
-  390px).
+- GOV.UK Design System styles, one light theme (docs/workspace-app.md, UI). Two-thirds and
+  one-third columns on desktop, one column on phones (checked at 390px).
 
 ## Dependencies (exact versions, `ui/package.json` + `package-lock.json`, `.npmrc save-exact`)
 

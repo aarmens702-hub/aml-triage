@@ -149,21 +149,27 @@ The built `ui/dist/` still works as the static replay page (GitHub Pages): with 
 
 ## UI
 
-Layout conventions follow the Stripe Dashboard (the screen Stripe's own fraud reviewers use): a
-left sidebar, list pages with one row per object, a detail page titled by the amount with one
-status badge, a facts row, a main column and a right column of label/value rows. The system font,
-one dark-blue accent, sentence-case headings, no explanatory captions.
+Built on the GOV.UK Design System (`govuk-frontend` 6.6.0) and its caseworking extension, the
+MOJ Design System (`@ministryofjustice/frontend` 13.1.0), compiled from their Sass in
+`ui/src/app.scss`. Mailo is not a GOV.UK service, so it uses the generic header (no crown) and
+Arial instead of the GDS Transport font, as the design system asks of other services. Pages use
+its components as written: service navigation, breadcrumbs, summary lists, tables, tags, buttons,
+notification banners, the error summary, details, warning text and pagination; from MOJ, page
+header actions (the decision buttons), sub-navigation (the case tabs), the ticket panel (the
+decision form) and the timeline (agent activity and decision history). One light theme.
 
-- **Alerts** (`#/queue`, the start page when the backend is up): amount, status (the analyst's
-  decision when there is one), alert and method, parties, date, model risk as "Top n%", the main
-  model signal (the full SHAP list is the cell's tooltip), owner (only when someone took a case),
-  and Investigate / Watch / View case. Polls every 3 s while something is active.
+- **Alerts** (`#/queue`, the start page when the backend is up): alert and method, amount (the
+  model scores are its tooltip), parties, date, the main model signal (the full SHAP list is the
+  cell's tooltip), status (the analyst's decision when there is one), owner (only when someone
+  took a case), and Investigate / Watch / View case links. Polls every 3 s while something is active.
 - **Case page** (`#/case/<id>`, `#/runs/<run_id>` while it runs, `#/replay` for recorded runs):
-  the amount and case status ("Awaiting decision", "Escalated", "No further action"), the
-  analyst's actions top right (Assign to me, Add note, No further action, Escalate; then Change
-  decision and Next case), and a facts row (from, to, the agents' recommendation, typology,
-  model risk, citations, reporting duties). Two tabs:
-  - **Summary:** the agents' draft report with numbered citations (a citation the checker found
+  the alert as caption, the amount as title, the case status tag ("Awaiting decision",
+  "Escalated", "No further action"), and the analyst's actions top right (Escalate, No further
+  action, then Change decision and Next case; Assign to me and add a note as links). A decision
+  opens a form under the header (analyst ID, reason; GOV.UK error messages) and ends on a success
+  banner. Two tabs:
+  - **Summary:** a summary list (payment and parties, the agents' recommendation, typology,
+    model risk, citations, reporting duties), the agents' draft report with numbered citations (a citation the checker found
     wrong is red; the source list is folded under the report), the money-flow graph (one box per
     account and one edge per account pair, in columns that follow the money; it opens on the
     alert's accounts; clicking an account or edge lists its payments), the reporting duties, and
@@ -180,8 +186,9 @@ one dark-blue accent, sentence-case headings, no explanatory captions.
 The UI never says a case is cleared or closed (`test_ui_never_says_cleared_or_closed`); the
 analyst's own call is "No further action".
 
-Checked with Playwright (Chrome for Testing) on 2026-12-29: queue, case page, Escalate with a
-reason, Investigation log, case list, dark mode, 390 px width (no horizontal scroll); no console
+Checked with Playwright (Chrome for Testing) on 2026-12-29: queue, Investigate to a finished
+run, the decision form's errors, No further action with a reason, the success banner and
+decision history, Investigation log, case list, 390 px width (no horizontal scroll); no console
 errors.
 
 ## Tests (`tests/test_service.py`, 24)

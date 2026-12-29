@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from "react";
 import type { Bundle, CitationCheck, Claim, Tx } from "../bundle";
-import { money, pretty, shortAcct } from "../format";
+import { money, pretty, shortAcct, shortDate } from "../format";
 
 interface Props {
   bundle: Bundle;
@@ -42,7 +42,7 @@ function Inline({ text, ctx }: { text: string; ctx: Ctx }) {
           const status = chk?.status ?? "unchecked";
           const why = chk?.mismatches.map((m) => `${m.field}: cited ${m.cited}, record ${m.record}`).join("; ");
           return (
-            <button key={i} className={`ref ref-${status}${ctx.selectedTx === id ? " ref-sel" : ""}`}
+            <button key={i} type="button" className={`app-ref app-ref--${status}${ctx.selectedTx === id ? " app-ref--selected" : ""}`}
               onClick={() => ctx.onCite(id)}
               title={`[${ctx.refNo.get(id)}] tx ${id}: ${status === "pass" ? "matches the ledger" : status === "fail" ? `does not match the ledger (${why})` : "not checked"}`}>
               [{ctx.refNo.get(id)}]
@@ -50,7 +50,7 @@ function Inline({ text, ctx }: { text: string; ctx: Ctx }) {
           );
         }
         if (/^\d{3,}:acct[0-9a-f]{6,}$/.test(p)) {
-          return <button key={i} className="acct" title={p} onClick={() => ctx.onAccount(p)}>{shortAcct(p)}</button>;
+          return <button key={i} type="button" className="app-acct" title={p} onClick={() => ctx.onAccount(p)}>{shortAcct(p)}</button>;
         }
         if (p.startsWith("**") && p.endsWith("**")) return <strong key={i}>{p.slice(2, -2)}</strong>;
         if (p.startsWith("`") && p.endsWith("`")) return <code key={i}>{p.slice(1, -1)}</code>;
@@ -64,8 +64,8 @@ function Inline({ text, ctx }: { text: string; ctx: Ctx }) {
 /** A paragraph that opens with a short label ("Receiver:", "Typology:") reads as a lead-in. */
 function Para({ text, ctx }: { text: string; ctx: Ctx }) {
   const m = /^([A-Z][A-Za-z' -]{1,28}):\s+(.*)$/s.exec(text);
-  if (m) return <p><span className="lead">{m[1]}:</span> <Inline text={m[2] ?? ""} ctx={ctx} /></p>;
-  return <p><Inline text={text} ctx={ctx} /></p>;
+  if (m) return <p className="govuk-body"><strong>{m[1]}:</strong> <Inline text={m[2] ?? ""} ctx={ctx} /></p>;
+  return <p className="govuk-body"><Inline text={text} ctx={ctx} /></p>;
 }
 
 /** A small Markdown subset (headings, paragraphs, lists, bold/italic/code, [tx:ID] cites). */
@@ -80,7 +80,7 @@ function Narrative({ md, ctx }: { md: string; ctx: Ctx }) {
     }
     if (list.length) {
       blocks.push(
-        <ul key={blocks.length}>
+        <ul key={blocks.length} className="govuk-list govuk-list--bullet">
           {list.map((li, i) => <li key={i}><Inline text={li} ctx={ctx} /></li>)}
         </ul>,
       );
@@ -108,21 +108,21 @@ function Narrative({ md, ctx }: { md: string; ctx: Ctx }) {
     }
   }
   flush();
-  return <div className="doc">{blocks}</div>;
+  return <div className="app-report">{blocks}</div>;
 }
 
 function ClaimNotes({ c }: { c: Claim }) {
   const notes = [];
   if (c.taint.includes("memo_text")) {
-    notes.push(<span key="memo" className="warn" title="at least one record this claim rests on carries memo text">rests on memo-derived evidence</span>);
+    notes.push(<span key="memo" className="app-error" title="at least one record this claim rests on carries memo text">rests on memo-derived evidence</span>);
   }
   if (c.kind === "judgement" || c.flag === "analyst_opinion" || c.taint.includes("writer_judgement")) {
-    notes.push(<span key="op" className="muted" title="the writer's judgement, not a checked fact">opinion</span>);
+    notes.push(<span key="op" className="app-secondary" title="the writer's judgement, not a checked fact">opinion</span>);
   }
   if (c.flag === "model_output" || c.taint.includes("model_output")) {
-    notes.push(<span key="mo" className="muted" title="a model's score, not evidence">model output</span>);
+    notes.push(<span key="mo" className="app-secondary" title="a model's score, not evidence">model output</span>);
   }
-  return notes.length ? <span style={{ display: "inline-flex", gap: 8 }}>{notes}</span> : <span className="muted">–</span>;
+  return notes.length ? <span style={{ display: "inline-flex", gap: 8 }}>{notes}</span> : <span className="app-secondary">–</span>;
 }
 
 /** Claims-first drafts (docs/claims.md): each typed claim's code check and the verifier's
@@ -130,43 +130,41 @@ function ClaimNotes({ c }: { c: Claim }) {
 function Claims({ claims, onCite }: { claims: Claim[]; onCite: (id: number) => void }) {
   const nPass = claims.filter((c) => c.status === "pass").length;
   return (
-    <>
-      <div className="sources-h">Claims <span className="muted" style={{ fontWeight: 400 }}>{nPass} of {claims.length} pass the code check</span></div>
-      <div className="table-wrap">
-        <table className="table claims">
-          <thead>
-            <tr><th>#</th><th>Kind</th><th>Code check</th><th>Verifier</th><th>Notes</th><th>Records</th></tr>
-          </thead>
-          <tbody>
-            {claims.map((c) => (
-              <tr key={c.id} className={c.status === "pass" ? "" : "row-bad"}>
-                <td className="mono">{c.id}</td>
-                <td>{pretty(c.kind) || "–"}</td>
-                <td>
-                  <span className={c.status === "pass" ? "ok" : "bad"} title={c.issues.map(pretty).join(", ")}>
-                    {c.status === "pass" ? "✓ pass" : `✗ ${pretty(c.status)}`}
-                  </span>
-                </td>
-                <td className="small" title={c.verdict_reason ?? ""}>
-                  {c.verdict ? (
-                    <span className={c.verdict === "supported" ? "ok" : c.verdict === "unsupported" ? "bad" : "warn"}>
-                      {pretty(c.verdict)}
-                    </span>
-                  ) : <span className="muted">no verdict</span>}
-                  {c.verdict_reason ? <span className="muted"> ({pretty(c.verdict_reason)})</span> : null}
-                </td>
-                <td><ClaimNotes c={c} /></td>
-                <td className="small">
-                  {c.tx_ids.length ? c.tx_ids.map((t, i) => (
-                    <span key={t}>{i ? " " : ""}<button className="linkish mono" onClick={() => onCite(t)}>tx:{t}</button></span>
-                  )) : <span className="muted">–</span>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </>
+    <div className="app-table-wrap">
+      <table className="govuk-table govuk-!-font-size-16">
+        <caption className="govuk-table__caption govuk-table__caption--s">Claims: {nPass} of {claims.length} pass the code check</caption>
+        <thead className="govuk-table__head">
+          <tr className="govuk-table__row">
+            {["#", "Kind", "Code check", "Verifier", "Notes", "Records"].map((h) => <th key={h} scope="col" className="govuk-table__header">{h}</th>)}
+          </tr>
+        </thead>
+        <tbody className="govuk-table__body">
+          {claims.map((c) => (
+            <tr key={c.id} className={`govuk-table__row${c.status === "pass" ? "" : " govuk-table__row--error"}`}>
+              <td className="govuk-table__cell">{c.id}</td>
+              <td className="govuk-table__cell">{pretty(c.kind) || "–"}</td>
+              <td className="govuk-table__cell">
+                <span className={c.status === "pass" ? "" : "app-error"} title={c.issues.map(pretty).join(", ")}>
+                  {c.status === "pass" ? "Pass" : pretty(c.status)}
+                </span>
+              </td>
+              <td className="govuk-table__cell" title={c.verdict_reason ?? ""}>
+                {c.verdict ? (
+                  <span className={c.verdict === "unsupported" ? "app-error" : ""}>{pretty(c.verdict)}</span>
+                ) : <span className="app-secondary">No verdict</span>}
+                {c.verdict_reason ? <span className="app-secondary"> ({pretty(c.verdict_reason)})</span> : null}
+              </td>
+              <td className="govuk-table__cell"><ClaimNotes c={c} /></td>
+              <td className="govuk-table__cell">
+                {c.tx_ids.length ? c.tx_ids.map((t, i) => (
+                  <span key={t}>{i ? ", " : ""}<button type="button" className="app-link-button" onClick={() => onCite(t)}>{t}</button></span>
+                )) : <span className="app-secondary">–</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -175,21 +173,22 @@ function SourceRow({ n, id, t, chk, selected, onCite }: {
   onCite: (id: number) => void;
 }) {
   const status = chk?.status ?? "unchecked";
+  const cell = "govuk-table__cell";
   return (
-    <tr className={status === "fail" ? "row-bad" : selected ? "row-sel" : ""}>
-      <td className="src-n">[{n}]</td>
-      <td><button className="linkish mono" onClick={() => onCite(id)}>{id}</button></td>
-      <td className="faint nowrap">{t?.timestamp?.slice(0, 16) ?? ""}</td>
-      <td className="mono nowrap" title={`${t?.from ?? "?"} → ${t?.to ?? "?"}`}>{shortAcct(t?.from)} → {shortAcct(t?.to)}</td>
-      <td className="num strong">{t ? money(t.amount_paid, t.payment_currency) : ""}</td>
-      <td className="faint">{t?.payment_format ?? ""}</td>
-      <td>
-        {status === "pass" ? "Correct"
+    <tr className={`govuk-table__row${status === "fail" ? " govuk-table__row--error" : selected ? " govuk-table__row--selected" : ""}`}>
+      <td className={cell}>[{n}]</td>
+      <td className={cell}><button type="button" className="app-link-button" onClick={() => onCite(id)}>{id}</button></td>
+      <td className={`${cell} app-nowrap`}>{shortDate(t?.timestamp)}</td>
+      <td className={`${cell} app-nowrap`} title={`${t?.from ?? "?"} to ${t?.to ?? "?"}`}>{shortAcct(t?.from)} to {shortAcct(t?.to)}</td>
+      <td className={`${cell} app-num`}>{t ? money(t.amount_paid, t.payment_currency) : ""}</td>
+      <td className={cell}>{t?.payment_format ?? ""}</td>
+      <td className={cell}>
+        {status === "pass" ? "Matches"
           : status === "fail" ? (
-            <span className="bad" title={chk?.mismatches.map((m) => `${m.field}: cited ${m.cited}, record ${m.record}`).join("\n")}>
+            <strong className="app-error" title={chk?.mismatches.map((m) => `${m.field}: cited ${m.cited}, record ${m.record}`).join("\n")}>
               Wrong {chk?.mismatches.map((m) => (m.field ?? "field").replaceAll("_", " ")).join(", ") || "field"}
-            </span>
-          ) : <span className="muted">Not checked</span>}
+            </strong>
+          ) : <span className="app-secondary">Not checked</span>}
       </td>
     </tr>
   );
@@ -205,20 +204,35 @@ export function ReportView({ bundle, onCite, onAccount, selectedTx }: Props) {
   const v = bundle.report.verifier;
   const ctx: Ctx = { checks, refNo, onCite, onAccount, selectedTx };
   return (
-    <section className="section">
-      <div className="section-h">
-        <h2>Agents' draft report</h2>
-        {v.n_fail ? <span className="bad">{v.n_fail} citation{v.n_fail === 1 ? "" : "s"} wrong</span> : null}
-      </div>
-      <div>
-        {md ? <Narrative md={md} ctx={ctx} /> : <p className="muted">No narrative in this case file.</p>}
-        {bundle.report.claims?.length ? <Claims claims={bundle.report.claims} onCite={onCite} /> : null}
-        {refNo.size ? (
-          <details>
-            <summary className="sources-h" style={{ cursor: "pointer" }}>Sources ({refNo.size})</summary>
-            <div className="table-wrap">
-              <table className="table compact">
-                <tbody>
+    <>
+      <h2 className="govuk-heading-l govuk-!-margin-top-6">Agents' draft report</h2>
+      {v.n_fail ? (
+        <div className="govuk-warning-text">
+          <span className="govuk-warning-text__icon" aria-hidden="true">!</span>
+          <strong className="govuk-warning-text__text">
+            <span className="govuk-visually-hidden">Warning</span>
+            {v.n_fail} citation{v.n_fail === 1 ? " does" : "s do"} not match the ledger.
+          </strong>
+        </div>
+      ) : null}
+      {md ? <Narrative md={md} ctx={ctx} /> : <p className="govuk-body app-secondary">No narrative in this case file.</p>}
+      {bundle.report.claims?.length ? <Claims claims={bundle.report.claims} onCite={onCite} /> : null}
+      {refNo.size ? (
+        <details className="govuk-details">
+          <summary className="govuk-details__summary">
+            <span className="govuk-details__summary-text">Sources ({refNo.size} payments)</span>
+          </summary>
+          <div className="govuk-details__text">
+            <div className="app-table-wrap">
+              <table className="govuk-table govuk-!-font-size-16">
+                <thead className="govuk-table__head">
+                  <tr className="govuk-table__row">
+                    {["Ref", "Payment", "Date", "Accounts", "Amount", "Method", "Ledger check"].map((h) => (
+                      <th key={h} scope="col" className={`govuk-table__header${h === "Amount" ? " app-num" : ""}`}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="govuk-table__body">
                   {[...refNo].map(([id, n]) => (
                     <SourceRow key={id} n={n} id={id} t={txById.get(id)} chk={checks.get(id)}
                       selected={selectedTx === id} onCite={onCite} />
@@ -226,9 +240,9 @@ export function ReportView({ bundle, onCite, onAccount, selectedTx }: Props) {
                 </tbody>
               </table>
             </div>
-          </details>
-        ) : null}
-      </div>
-    </section>
+          </div>
+        </details>
+      ) : null}
+    </>
   );
 }

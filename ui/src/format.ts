@@ -65,20 +65,27 @@ export function topShare(pctl: number | null | undefined): string {
   return share < 1 ? "Top 1%" : `Top ${Math.ceil(share)}%`;
 }
 
-/** "2022-09-10 00:52" -> "Sep 10, 00:52" */
+/** "2022-09-10 00:52" -> "10 Sep 2022, 00:52" (GOV.UK style: day first, short month in tables) */
 export function shortDate(ts: string | null | undefined): string {
   if (!ts) return "";
   const d = new Date(ts.replace(" ", "T"));
   if (Number.isNaN(d.getTime())) return ts;
-  return `${d.toLocaleString("en-US", { month: "short", day: "numeric" })}, ${ts.slice(11, 16)}`;
+  return `${d.toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric" })}, ${ts.slice(11, 16)}`;
 }
 
-/** "2022-09-10 00:52" -> "Sep 10, 2022, 00:52" */
+/** "2022-09-10 00:52" -> "10 September 2022, 00:52" */
 export function longDate(ts: string | null | undefined): string {
   if (!ts) return "";
   const d = new Date(ts.replace(" ", "T"));
   if (Number.isNaN(d.getTime())) return ts;
-  return `${d.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric" })}, ${ts.slice(11, 16)}`;
+  return `${d.toLocaleString("en-GB", { day: "numeric", month: "long", year: "numeric" })}, ${ts.slice(11, 16)}`;
+}
+
+/** An amount with its currency code first: "USD 17,108.43". */
+export function amountText(v: number | null | undefined, currency?: string | null): string {
+  if (v == null) return "–";
+  const n = v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${ccy(currency)} ${n}`.trim();
 }
 
 export const DECISION_LABEL: Record<string, string> = {
