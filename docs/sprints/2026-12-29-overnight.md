@@ -106,7 +106,7 @@ docs/workspace.md, docs/skills.md, docs/a2a.md Integration sections.
   rule ids / revisions keep the typology (6971e92). Next: health run haiku-v2 to check them.
 - Full suite after the merge: 1712 passed, 1 failed (the injection harness expected low priority
   in the gateway arm after the agents read planted memos; now escalate, as intended).
-- **Open decision for Aarmen: should a memo read anywhere in a case block low priority?** Default
+- **Decided (kept on, see below): should a memo read anywhere in a case block low priority?** Default
   now yes (`OrchestratorConfig.taint_blocks_low_priority = True`): it closes the ASI01 path where
   a planted memo steers the lead to low priority. Cost: with real bank data, where payment memos
   are common, most cases would read one, so low priority would become rare. The IBM data has no
@@ -122,3 +122,5 @@ docs/workspace.md, docs/skills.md, docs/a2a.md Integration sections.
   prompt further on this sample, to avoid fitting it; a fresh sample checks it instead.
 - Merged checker-fp 6a13c25 (analyst fetches the records behind each flow). Next: haiku-v3 on
   sample-s30 (paired with v2, measures evidence recall), then a holdout sample excluding s30.
+- **Decision (Aarmen, 2026-12-29): memo taint stays on.** `taint_blocks_low_priority = True`
+  is the default: a case where any agent read untrusted text cannot be marked low priority.
