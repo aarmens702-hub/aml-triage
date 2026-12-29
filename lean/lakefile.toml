@@ -1,5 +1,14 @@
 name = "AmlPolicy"
-defaultTargets = ["AmlPolicy"]
+defaultTargets = ["AmlPolicy", "AmlRules", "amlrules"]
 
 [[lean_lib]]
 name = "AmlPolicy"
+
+# FINTRAC reporting rules and their theorems (docs/fintrac-rules.md).
+# AmlRules/Pending.lean is not imported by AmlRules.lean, so it is not built.
+[[lean_lib]]
+name = "AmlRules"
+
+[[lean_exe]]
+name = "amlrules"
+root = "AmlRulesMain"
