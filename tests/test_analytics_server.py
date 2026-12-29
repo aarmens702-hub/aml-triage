@@ -225,7 +225,8 @@ def test_real_pipeline_case(tmp_path):
 
 def test_parse_args_defaults(tmp_path):
     ns = srv.parse_args(["--case-dir", str(tmp_path)])
-    assert ns.registry.name == "HI-Small_accounts.csv" and ns.rates.name == "rates_cad.json"
+    # tool servers read the aliased entity view, never the raw registry CSV (agent/store.py)
+    assert ns.registry.name == "agent_entities.parquet" and ns.rates.name == "rates_cad.json"
     assert not ns.no_entity_owner
 
 

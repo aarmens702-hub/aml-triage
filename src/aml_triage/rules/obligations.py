@@ -1,5 +1,11 @@
 """``reporting_obligations`` for one case: past-only, case-scoped transactions -> AmlRules checker
--> duties, ``needs_human`` items and coverage notes.
+-> duties, ``needs_human`` items, ``data_warnings`` and coverage notes.
+
+``needs_human`` (decision 1, docs/sprints/2026-12-29-wiring.md) holds only judgement items that
+can change a duty: the checker's ``window_straddle``, ``exemption_relied_on`` and
+``directive_high_risk``. They block ``low_priority_for_review``. Missing-data items
+(``eftr_international_unknown``: HI-Small has no countries; ``scope_incomplete``: cash or Bitcoin
+across the case boundary) go to ``data_warnings``: stated in the report, never blocking.
 
 Scope matches the gateway's case filter (``core/gateway.py``, ``filter_payload``): a transaction
 is checked only when **both** its accounts are in the case, and only when its timestamp is at or
@@ -319,14 +325,16 @@ def reporting_obligations(
     duties = [_duty_out(ob, theorems) for ob in out["obligations"]]
     duties.sort(key=lambda d: (d["duty"], (d["window"] or {}).get("start_minute", 0), d["id"]))
     needs = [_needs_out(i) for i in out["needs_human"]]
-    for extra in (_eftr_unavailable(ct.records, txns), _scope_incomplete(ct.excluded_cash_vc)):
-        if extra:
-            needs.append(extra)
+    warnings = [
+        w
+        for w in (_eftr_unavailable(ct.records, txns), _scope_incomplete(ct.excluded_cash_vc))
+        if w
+    ]
 
     cited: set[int] = set()
     for d in duties:
         cited.update(d["transaction_ids"])
-    for n in needs:
+    for n in needs + warnings:
         cited.update(n["transaction_ids"])
     by_id = {r["tx_id"]: r for r in ct.records}
     records = [_record_out(by_id[i], txns[i]) for i in sorted(cited)]
@@ -340,8 +348,10 @@ def reporting_obligations(
         "duties_checked": True,
         "open_duties": len(duties),
         "needs_human_count": len(needs),
+        "data_warnings_count": len(warnings),
         "duties": duties,
         "needs_human": needs,
+        "data_warnings": warnings,
         "not_evaluated": [dict(x) for x in NOT_EVALUATED],
         "scope": {
             "rule": "both accounts in the case, timestamp at or before the alert time",

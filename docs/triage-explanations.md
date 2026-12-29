@@ -162,6 +162,13 @@ bands are < 0.1 stable, 0.1–0.25 moderate and ≥ 0.25 major. No labels are us
 
 ### 1. `src/aml_triage/agent/triage_server.py` (agent B)
 
+**Applied 2026-12-29 (wiring round W2)** as below, with two hardening details: `reasons` keep
+only `rank, family, feature, level, direction, text, source, contribution` (the raw feature
+`value` is dropped; `source` is forced to `model_output`), and a `similar_id` that is not
+`sa-<16 hex>` is dropped, so nothing but an opaque id can leave the server. The result also
+carries `kind: "model_output"`. Tests: `tests/test_triage_server.py` (capped p, labelled
+reasons, opaque ids, old four-column files unchanged).
+
 Read the new columns only when they are present, so old files and B's existing tests keep
 working. Add:
 

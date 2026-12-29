@@ -14,6 +14,13 @@ reranker_percentile``:
 - ``reranker_percentile``: share of the precomputed alerts (in %) whose re-ranker score is at or
   below this one.
 
+When the parquet also has agent H's columns (``scripts/precompute_triage.py``,
+docs/triage-explanations.md), the tool adds them, all labelled ``kind: model_output``:
+``p_laundering`` (isotonic-calibrated on validation alerts, shown capped at 0.97 because the
+map's top bin is a plateau at 1.0), ``reasons`` (top 5 TreeSHAP contributions as fixed text,
+each ``source: model_output``) and ``similar_alerts`` (opaque ``sa-`` ids + similarity only;
+the ``similar_id -> alert_id`` map stays server-side). Old four-column files give the old answer.
+
 The server is started for one case's alert and offers one read-only tool, ``triage_score()``.
 
 Run:  python -m aml_triage.agent.triage_server --alert-id 4550049 \\
@@ -24,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import resource
 import sys
 import time
@@ -38,6 +46,10 @@ DEFAULT_TX = REPO_ROOT / "data" / "processed" / "transactions.parquet"
 DEFAULT_SPLIT = REPO_ROOT / "data" / "processed" / "split.parquet"
 DEFAULT_BEFORE = "2022-09-11"
 SCORE_COLUMNS = ("alert_id", "detector_score", "reranker_score", "reranker_percentile")
+EXPLAIN_COLUMNS = ("p_laundering", "reasons", "similar_alerts")
+P_CAP = 0.97  # isotonic top plateau (observed 0.971 in the top val bin): show 0.97, never 1.0
+REASON_KEYS = ("rank", "family", "feature", "level", "direction", "text", "source")
+SIMILAR_ID_RE = re.compile(r"^sa-[0-9a-f]{16}$")
 SERVER_NAME = "aml-triage"
 
 
@@ -171,6 +183,41 @@ def _band(pct: float) -> str:
     return "below the median alert"
 
 
+def _explain_fields(scores: Path, alert_id: int) -> dict[str, Any]:
+    """H's explanation columns for one alert, when the file has them ({} otherwise)."""
+    import polars as pl
+
+    lf = pl.scan_parquet(scores)
+    have = [c for c in EXPLAIN_COLUMNS if c in lf.collect_schema().names()]
+    if not have:
+        return {}
+    r = lf.filter(pl.col("alert_id") == int(alert_id)).select(have).collect()
+    if r.height == 0:
+        return {}
+    r = r.row(0, named=True)
+    out: dict[str, Any] = {"kind": "model_output"}
+    if r.get("p_laundering") is not None:
+        out["p_laundering"] = round(min(float(r["p_laundering"]), P_CAP), 3)
+    if r.get("reasons") is not None:
+        out["reasons"] = [
+            {k: x.get(k) for k in REASON_KEYS}
+            | {
+                "contribution": round(float(x["contribution"]), 3),
+                "source": "model_output",
+            }
+            for x in r["reasons"]
+        ]
+    if r.get("similar_alerts") is not None:
+        sims = []
+        for x in r["similar_alerts"]:
+            sid = str(x.get("similar_id"))
+            if not SIMILAR_ID_RE.match(sid):  # only opaque ids ever leave the server
+                continue
+            sims.append({"similar_id": sid, "similarity": round(float(x["similarity"]), 4)})
+        out["similar_alerts"] = sims
+    return out
+
+
 def triage_record(scores: Path, alert_id: int, threshold: float | None = None) -> dict[str, Any]:
     """The tool's answer for one alert (read from the precomputed parquet)."""
     import polars as pl
@@ -194,7 +241,7 @@ def triage_record(scores: Path, alert_id: int, threshold: float | None = None) -
     r = row.row(0, named=True)
     det, rr, pct = r["detector_score"], r["reranker_score"], r["reranker_percentile"]
     thr = f" (alert threshold {threshold:.3f})" if threshold is not None else ""
-    return {
+    rec = {
         "found": True,
         "alert_id": int(alert_id),
         "detector_score": round(float(det), 4),
@@ -206,13 +253,30 @@ def triage_record(scores: Path, alert_id: int, threshold: float | None = None) -
             f"{pct:.0f}% of alerts ({_band(pct)}); higher means more likely to be laundering."
         ),
     }
+    extra = _explain_fields(scores, alert_id)
+    rec.update(extra)
+    if "p_laundering" in extra:
+        rec["explanation"] += (
+            f" Calibrated on validation alerts, that is about a {extra['p_laundering']:.0%} "
+            "chance (97% or more is shown as 97%)."
+        )
+    if "reasons" in extra:
+        rec["explanation"] += (
+            " The reasons are the model's top feature contributions: leads to check, not evidence."
+        )
+    return rec
 
 
 TRIAGE_EXAMPLE = "triage_score()"
 TRIAGE_DESCRIPTION = (
     "The ML triage scores for this case's alert: the detector score, the re-ranker score, the "
-    "re-ranker percentile among alerts, and a one-line plain explanation. Takes no arguments; "
-    "the alert is fixed when the server starts. found=false means no score was precomputed."
+    "re-ranker percentile among alerts, and a one-line plain explanation; plus, when "
+    "available, p_laundering (probability calibrated on validation alerts, capped at 0.97), "
+    "reasons (the top 5 feature contributions as plain text, labelled model_output: leads to "
+    "check, not evidence) and similar_alerts (opaque ids of the 5 most similar earlier alerts, "
+    "with similarity). All of it is model output; never cite it as evidence. Takes no "
+    "arguments; the alert is fixed when the server starts. found=false means no score was "
+    "precomputed."
 )
 
 

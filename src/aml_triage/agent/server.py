@@ -55,7 +55,7 @@ SERVER_NAME = "aml"
 TOOL_NAMES = ("account_summary", "list_transactions", "counterparties", "get_transaction")
 
 AccountArg = Annotated[
-    str, Field(description="Account key '<bank>:<account>', e.g. '0211050:8088DAF40'.")
+    str, Field(description="Account key '<bank>:<account>', e.g. '40912377:acct3f9a2b4c5d6e'.")
 ]
 DirectionArg = Annotated[
     Literal["out", "in", "both"],
@@ -137,12 +137,12 @@ def _memo_ids(result: dict) -> list[int]:
 
 
 EXAMPLES = {
-    "account_summary": 'account_summary(account="0211050:8088DAF40")',
+    "account_summary": 'account_summary(account="40912377:acct3f9a2b4c5d6e")',
     "list_transactions": (
-        'list_transactions(account="0211050:8088DAF40", direction="out", '
-        'counterparty="0011:80F2E1C70", limit=20, response_format="concise")'
+        'list_transactions(account="40912377:acct3f9a2b4c5d6e", direction="out", '
+        'counterparty="73406628:acct0b7d19e4c2aa", limit=20, response_format="concise")'
     ),
-    "counterparties": 'counterparties(account="0211050:8088DAF40", direction="in")',
+    "counterparties": 'counterparties(account="40912377:acct3f9a2b4c5d6e", direction="in")',
     "get_transaction": "get_transaction(tx_id=4012)",
 }
 DESCRIPTIONS = {

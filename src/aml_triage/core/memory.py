@@ -120,10 +120,14 @@ UNTRUSTED_WARNING = (
 
 _ID_CHARS = re.compile(r"^[A-Za-z0-9_.:@/-]{1,128}$")
 _ACCOUNT = re.compile(r"^[0-9A-Za-z]{1,32}:[0-9A-Za-z]{1,32}$")
-# bank ids are digits, account ids hex, e.g. 0211050:8088DAF40. Case-insensitive and ASCII-only,
-# and the text is NFKC-normalised first (fullwidth digits/colon), so a lower-case or fullwidth id
-# does not slip past the promote / add_knowledge check (finding 11).
-_ACCOUNT_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])[0-9]{3,}\s*:\s*[0-9A-Fa-f]{6,}(?![0-9A-Za-z])")
+# bank ids are digits, account ids hex (raw, e.g. 0211050:8088DAF40) or an alias
+# (agent/store.py, e.g. 40912377:acct3f9a2b4c5d6e). Case-insensitive and ASCII-only, and the text
+# is NFKC-normalised first (fullwidth digits/colon), so a lower-case or fullwidth id does not
+# slip past the promote / add_knowledge check (finding 11).
+_ACCOUNT_IN_TEXT = re.compile(
+    r"(?<![0-9A-Za-z])[0-9]{3,}\s*:\s*(?:acct[0-9A-Fa-f]{12}|[0-9A-Fa-f]{6,})(?![0-9A-Za-z])",
+    re.I,
+)
 # Any '<bank>:<account>' id in stored text (redaction for readers of other cases, finding 3).
 _ANY_ACCOUNT_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])[0-9]{3,}\s*:\s*[0-9A-Za-z]{6,}(?![0-9A-Za-z])")
 # A case id in free text: 'case-' then id characters including at least one digit (so rule names

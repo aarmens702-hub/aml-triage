@@ -38,6 +38,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from aml_triage.agent.store import round_amount
 from aml_triage.core.memory import (
     DEFAULT_DIR,
     HISTORY_SQL,
@@ -224,13 +225,13 @@ def _record(
         raise ValueError(f"tx {tx_id}: no timestamp")
     ts = norm_ts(rec["timestamp"])
     amount = rec.get("amount_paid")
-    if amount is not None:
-        if isinstance(amount, bool) or not isinstance(amount, int | float):
-            raise ValueError(f"tx {tx_id}: bad amount")
-        amount = round(float(amount), 2)
     cur = rec.get("payment_currency")
     if cur is not None and not _CURRENCY.match(str(cur)):
         raise ValueError(f"tx {tx_id}: bad currency")
+    if amount is not None:
+        if isinstance(amount, bool) or not isinstance(amount, int | float):
+            raise ValueError(f"tx {tx_id}: bad amount")
+        amount = round_amount(amount, None if cur is None else str(cur))  # 8 dp for Bitcoin
     fmt = rec.get("payment_format")
     if fmt is not None and not _FORMAT.match(str(fmt)):
         raise ValueError(f"tx {tx_id}: bad payment format")
@@ -350,7 +351,7 @@ class EntityGraph:
             (src, dst),
         ).fetchone()
         totals = {
-            (r[0] or "unknown"): round(r[1] or 0.0, 2)
+            (r[0] or "unknown"): round_amount(r[1] or 0.0, r[0])
             for r in self.con.execute(
                 "SELECT currency, sum(amount) FROM graph_tx WHERE src = ? AND dst = ? "
                 "GROUP BY currency ORDER BY currency",
@@ -815,7 +816,7 @@ class EntityGraph:
             ).fetchone()
             if n:
                 totals = {
-                    (c or "unknown"): round(t or 0.0, 2)
+                    (c or "unknown"): round_amount(t or 0.0, c)
                     for c, t in self.con.execute(
                         f"SELECT currency, sum(amount) FROM graph_tx WHERE {where} "
                         "GROUP BY currency ORDER BY currency",

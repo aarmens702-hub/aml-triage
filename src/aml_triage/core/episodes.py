@@ -259,7 +259,9 @@ def build_episode(
     accounts = sorted(map(str, case.get("accounts") or []))
     return {
         "case_id": case_id,
-        "alert_id": None if report.get("alert_id") is None else str(report["alert_id"]),
+        # never the alert id: it is the raw edge_id, whose row order leaks labels
+        # (docs/agent-harness.md); the column stays for schema compatibility, always NULL
+        "alert_id": None,
         "label": UNTRUSTED if reasons else TRUSTED,
         "label_reasons": reasons,
         "typology": report.get("typology"),

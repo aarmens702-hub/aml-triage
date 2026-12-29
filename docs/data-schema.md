@@ -101,6 +101,18 @@ order, sorted by score descending:
 - `val_at` / `test_at`: for each threshold, alerts / tp / fp / fn / precision / recall / f1.
 - `alerts_files`: `test` and `val` entries with path, threshold, rows, true/false positives.
 
+## data/processed/agent_tx.parquet and its private maps (agent view)
+
+Built by `python -m aml_triage.agent.store` (`build_agent_view`). Columns `tx_id, timestamp,
+from_bank, from_account, to_bank, to_account, amount_paid, payment_currency, amount_received,
+receiving_currency, payment_format`, where the bank and account columns hold **aliases**: bank =
+8-digit alias, account = `acct` + 12 hex (docs/agent-harness.md, "Account aliases"). No label,
+`edge_id` or numeric id. Private siblings: `agent_tx_map.parquet` (`tx_id, edge_id`) and
+`agent_account_map.parquet` (`alias, bank_alias, account_alias, bank, account`, mode 0600).
+`agent_entities.parquet` (`account, owner, owner_type`) feeds `entity_owner`. `agent_tx.json`
+records the alias scheme and key fingerprint. Amounts shown to agents are rounded to 8 decimals
+for Bitcoin and 2 for fiat (`store.round_amount`); rules and CAD conversion use the raw values.
+
 ## Past-only rule for agent tools
 
 Graph features use only transactions with `ts` strictly less than the alert's `ts` (same-minute

@@ -12,7 +12,8 @@ example call in the description, text + ``structuredContent`` on every result,
 ``response_format`` concise/detailed, and errors that say what to do next.
 
 Run:  python -m aml_triage.agent.analytics_server --case-dir outputs/cases/<case_id> \\
-          [--tx data/processed/agent_tx.parquet] [--registry data/raw/HI-Small_accounts.csv] \\
+          [--tx data/processed/agent_tx.parquet] \\
+          [--registry data/processed/agent_entities.parquet] \\
           [--rates src/aml_triage/rules/rates_cad.json] [--no-entity-owner]
 """
 
@@ -61,7 +62,7 @@ TOOL_NAMES = (
 _RO = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 
 AccountArg = Annotated[
-    str, Field(description="Case account key '<bank>:<account>', e.g. '0211050:8088DAF40'.")
+    str, Field(description="Case account key '<bank>:<account>', e.g. '40912377:acct3f9a2b4c5d6e'.")
 ]
 OptAccountArg = Annotated[
     str | None,
@@ -82,14 +83,17 @@ FormatArg = Annotated[
 ]
 
 EXAMPLES = {
-    "case_timeline": 'case_timeline(account="0211050:8088DAF40", bucket="hour", window_days=2)',
-    "flow_summary": 'flow_summary(source="0211050:8088DAF40", direction="out", depth=3)',
-    "counterparty_risk": 'counterparty_risk(account="0211050:8088DAF40", top=10)',
+    "case_timeline": (
+        'case_timeline(account="40912377:acct3f9a2b4c5d6e", bucket="hour", window_days=2)'
+    ),
+    "flow_summary": 'flow_summary(source="40912377:acct3f9a2b4c5d6e", direction="out", depth=3)',
+    "counterparty_risk": 'counterparty_risk(account="40912377:acct3f9a2b4c5d6e", top=10)',
     "normalise_amounts": 'normalise_amounts(tx_ids=[4012, 4013], to="CAD")',
     "structuring_scan": (
-        'structuring_scan(account="0211050:8088DAF40", direction="in", payment_format="Cash")'
+        'structuring_scan(account="40912377:acct3f9a2b4c5d6e", direction="in", '
+        'payment_format="Cash")'
     ),
-    "entity_owner": 'entity_owner(account="0211050:8088DAF40")',
+    "entity_owner": 'entity_owner(account="40912377:acct3f9a2b4c5d6e")',
 }
 DESCRIPTIONS = {
     "case_timeline": (
@@ -213,7 +217,7 @@ def build_server(
         if "g" not in groups:
             try:
                 groups["g"] = load_owner_groups(registry or DEFAULT_REGISTRY, scope.accounts)
-            except FileNotFoundError as exc:
+            except (FileNotFoundError, ValueError) as exc:
                 raise ContractError(REFUSED, str(exc)) from exc
         return groups["g"]
 
@@ -335,7 +339,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="AML investigation analytics MCP server (stdio).")
     p.add_argument("--case-dir", required=True, type=Path, help="case directory with case.json")
     p.add_argument("--tx", type=Path, help="agent_tx.parquet (default: the case's tx_view)")
-    p.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY, help="HI-Small_accounts.csv")
+    p.add_argument(
+        "--registry",
+        type=Path,
+        default=DEFAULT_REGISTRY,
+        help="aliased entity view agent_entities.parquet (raw HI-Small_accounts.csv only for "
+        "raw-keyed test views)",
+    )
     p.add_argument("--rates", type=Path, default=DEFAULT_RATES, help="pinned CAD rate table")
     p.add_argument("--no-entity-owner", action="store_true", help="entity_owner answers 'refused'")
     p.add_argument("--memory", default="512MB", help="DuckDB memory limit")

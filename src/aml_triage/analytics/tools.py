@@ -19,6 +19,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any
 
+from aml_triage.agent.store import round_amount
 from aml_triage.analytics.scope import NOT_FOUND, CaseScope, Tx, cad, ts_str
 
 MAX_ITEMS = 50  # list length cap in any result
@@ -443,11 +444,11 @@ def normalise_amounts(scope: CaseScope, tx_ids: list[int], to: str = "CAD") -> d
                 "tx_id": t.tx_id,
                 "from_account": t.src,
                 "to_account": t.dst,
-                "amount_paid": round(t.amount_paid, 2),
+                "amount_paid": round_amount(t.amount_paid, t.payment_currency),
                 "payment_currency": t.payment_currency,
                 "paid_cad_cents": t.paid_cents,
                 "paid_cad": cad(t.paid_cents),
-                "amount_received": round(t.amount_received, 2),
+                "amount_received": round_amount(t.amount_received, t.receiving_currency),
                 "receiving_currency": t.receiving_currency,
                 "received_cad_cents": t.received_cents,
                 "received_cad": cad(t.received_cents),

@@ -51,7 +51,8 @@ Assumptions to state wherever results are shown:
 - **EFTR is not evaluated.** Without countries the international condition is unknown. `Wire`
   maps to `eft` (as in D's interface) with `international` left at `false`, so the checker can't
   return an EFTR. That alone would read as a silent "no EFTR", so the tool also emits a
-  `needs_human` item `eftr_international_unknown` with reason `data_unavailable`. It lists every
+  `data_warnings` item (before 2026-12-29: a `needs_human` item) `eftr_international_unknown`
+  with reason `data_unavailable`. It lists every
   in-case `Wire` and `ACH` transfer (largest CAD amount first, at most 50 ids, with a count). ACH
   is domestic clearing in practice and stays `other`, but it is still an EFT, so it is listed too.
   Once an overlay supplies a real or synthetic `international` flag, set it in `map_record`.
@@ -72,8 +73,9 @@ values are about mid-2020 market levels, e.g. USD/CAD 1.3193 and 1 BTC ≈ USD 1
 - CAD = amount ÷ `units_per_usd[currency]` × `units_per_usd["Canadian Dollar"]`. The arithmetic
   is decimal (no binary floats). A float is read through `repr`, which is its CSV text. The result
   is rounded to whole cents with ROUND_HALF_UP.
-- The tool reads **raw** amounts from the past-only view. The agent-facing records round amounts
-  to 2 decimals, which turns a small Bitcoin amount into 0.00.
+- The tool reads **raw** amounts from the past-only view. (Agent-facing records now keep 8
+  decimals for Bitcoin and 2 for fiat; before 2026-12-29 they rounded everything to 2, which
+  showed about 24k small Bitcoin amounts as 0.00.)
 - The output carries the table id and SHA-256, so a verifier's `flow`/`duty` claim checks can
   use the same table. The `normalise_amounts` tool planned in component-upgrades.md §6 should
   load this file too, so all of them share one table.
@@ -107,8 +109,8 @@ argument, so an agent can't point it at another case.
   different one.
 - **Case-scoped.** A transaction is checked only when both accounts are in the case, which is the
   gateway's `filter_payload` rule. Cash/Bitcoin transactions with exactly one in-case side are
-  counted, never listed, and raise a `scope_incomplete` `needs_human` item. A duty on an in-case
-  account could rest on them.
+  counted, never listed, and raise a `scope_incomplete` `data_warnings` item. A duty on an
+  in-case account could rest on them.
 - **The rules run in Lean.** Python maps, converts, calls the binary over JSON stdin/stdout and
   then **re-checks the certificates**: each obligation's `total_cents` is the sum of its
   transactions, every id was in the input, the window is 1,440 minutes at the policy offset and
@@ -133,8 +135,10 @@ Result (detailed). Text and `structuredContent` are the same JSON (tool contract
 | - | - |
 | `status` | `obligations_found` or `no_obligation_found`. The second is **not** "no duty" when `needs_human` is non-empty |
 | `duties_checked`, `open_duties`, `needs_human_count` | The case facts for Cedar context (see Integration) |
+| `data_warnings_count` | Number of `data_warnings` (never blocks) |
 | `duties[]` | `id`, `cite` (`rule:<id>`), `duty` (LCTR/LVCTR), `transaction_ids`, `total_cents`, `total_cad`, `single_transaction`, `aggregation` (`basis:party` keys), `window` (`start`, `end_exclusive`, minutes), `receipt_date`, `deadline`, `deadline_rule`, `rule_refs` (FINTRAC URL + `docs/fintrac-rules.md`), `theorems` |
-| `needs_human[]` | From Lean: `window_straddle` (also `directive_high_risk` and `exemption_relied_on`, which can't fire on HI-Small). From the tool: `eftr_international_unknown`, `scope_incomplete`. Each has `kind`, `reason`, `transaction_ids`, `rule_refs` and `source` (`amlrules` / `tool`) |
+| `needs_human[]` | Judgement items only (decision 1, 2026-12-29), from Lean: `window_straddle` (also `directive_high_risk` and `exemption_relied_on`, which can't fire on HI-Small). Each has `kind`, `reason`, `transaction_ids`, `rule_refs` and `source: amlrules`. They block `low_priority_for_review` |
+| `data_warnings[]` | Missing-data items from the tool: `eftr_international_unknown`, `scope_incomplete`. Same fields, `source: tool`. Stated in the report, **never block** |
 | `not_evaluated[]` | `IRAN_DIRECTIVE` (`data_unavailable`), `STR` (`judgement`) |
 | `scope` | Accounts, transactions checked, counts by kind (`cash`, `virtual_currency`, `eft`, `other`) and by format, rows sent to the checker, excluded one-sided cash/Bitcoin count |
 | `transactions[]` | Every cited transaction with both accounts, the raw amount, `kind` and CAD. The gateway's case filter can check these |
@@ -142,12 +146,12 @@ Result (detailed). Text and `structuredContent` are the same JSON (tool contract
 | `disclaimer` | The synthetic-data / illustrative-rates / human-files statement |
 
 Concise mode trims duties to `id, cite, duty, transaction_ids, total_cad, window, deadline`,
-`needs_human` to `kind, reason, transaction_ids, n_transactions`, transactions to
+`needs_human` and `data_warnings` to `kind, reason, transaction_ids, n_transactions`, transactions to
 `tx_id, timestamp, from_account, to_account, cad`, and provenance to the version and two hashes.
 Ids and both accounts are always kept.
 
 Ledger (`--log`): one JSONL line per call with `duties_checked`, `status`, `open_duties`,
-`needs_human`, `duty_ids`, `needs_human_kinds`, `returned_tx_ids`, `input_sha256` and
+`needs_human`, `data_warnings`, `duty_ids`, `needs_human_kinds`, `data_warning_kinds`, `returned_tx_ids`, `input_sha256` and
 `checker_sha256`, or with `error` and `duties_checked: false` on failure.
 
 ## Tests
@@ -226,10 +230,11 @@ never an agent, and sets `context.case`:
 - `open_duties` = `open_duties`;
 - `needs_human` = `needs_human_count`.
 
-`duty-blocks-low-priority` and `duties-must-be-checked` then work as specified. Expect
-`needs_human > 0` on most HI-Small cases: any in-case Wire/ACH raises
-`eftr_international_unknown`, and truncated neighbourhoods raise `scope_incomplete`. That is the
-honest answer given the missing data.
+`duty-blocks-low-priority` and `duties-must-be-checked` then work as specified. Since the
+2026-12-29 split, `needs_human` counts judgement items only, so missing data
+(`eftr_international_unknown` on any in-case Wire/ACH, `scope_incomplete` on truncated
+neighbourhoods) no longer blocks a low-priority recommendation; it is in `data_warnings` and
+must be stated in the report.
 
 **4. Orchestrator / workflow graph** (agent C). `reporting_obligations` is a mandatory node, not
 a model choice. Launch the server with `--case-dir <case dir>` and

@@ -162,3 +162,78 @@ def test_cli_args(scores):
         ts.parse_args([])
     assert ts._threshold(scores) == pytest.approx(0.0167)
     assert ts._threshold(scores.with_name("nope.parquet")) is None
+
+
+@pytest.fixture()
+def explained(tmp_path):
+    """A scores file with agent H's explanation columns (p_laundering, reasons, similar)."""
+    p = tmp_path / "triage_scores.parquet"
+    reason = {
+        "rank": 1,
+        "feature": "u_in_usd_3d",
+        "family": "amount",
+        "value": 66610.04,
+        "level": "high",
+        "contribution": 0.976655,
+        "direction": "raises",
+        "text": "sender money received in last 3 d: $66,610 (high); raises the score",
+        "source": "model_output",
+    }
+    pl.DataFrame(
+        {
+            "alert_id": [11, 22],
+            "detector_score": [0.02, 0.97],
+            "reranker_score": [0.01, 0.93],
+            "reranker_percentile": [50.0, 100.0],
+            "p_laundering": [0.031, 1.0],
+            "shap_base": [-2.0, -2.0],
+            "reasons": [[reason], [reason, {**reason, "rank": 2, "direction": "lowers"}]],
+            "similar_alerts": [
+                [{"similar_id": "sa-" + "a" * 16, "similarity": 0.91234}],
+                [
+                    {"similar_id": "sa-" + "b" * 16, "similarity": 0.8},
+                    {"similar_id": "11", "similarity": 0.7},  # never an edge id out
+                ],
+            ],
+        }
+    ).write_parquet(p)
+    return p
+
+
+def test_explain_fields_capped_labelled_and_opaque(explained):
+    r = ts.triage_record(explained, 22)
+    assert r["kind"] == "model_output"
+    assert r["p_laundering"] == 0.97  # the isotonic plateau at 1.0 is shown capped
+    assert "97%" in r["explanation"] and "not evidence" in r["explanation"]
+    assert len(r["reasons"]) == 2
+    for x in r["reasons"]:
+        assert x["source"] == "model_output" and "value" not in x
+        assert set(x) == {*ts.REASON_KEYS, "contribution"}
+    assert r["reasons"][0]["contribution"] == 0.977
+    assert [s["similar_id"] for s in r["similar_alerts"]] == ["sa-" + "b" * 16]
+    low = ts.triage_record(explained, 11)
+    assert low["p_laundering"] == 0.031 and "3%" in low["explanation"]
+    assert low["similar_alerts"][0]["similarity"] == 0.9123
+
+
+def test_explain_fields_absent_columns_keep_old_answer(scores):
+    assert ts._explain_fields(scores, 22) == {}
+    r = ts.triage_record(scores, 22)
+    assert "kind" not in r and "p_laundering" not in r and "reasons" not in r
+
+
+def test_server_output_with_explanations_has_no_alert_or_edge_ids(explained):
+    server = ts.build_server(explained, 22)
+
+    async def go():
+        async with Client(server) as c:
+            return await c.call_tool("triage_score", {})
+
+    res = anyio.run(go)
+    sc = res.structured_content
+    assert not res.is_error and "alert_id" not in sc
+    assert json.loads(res.content[0].text) == sc
+    assert {"p_laundering", "reasons", "similar_alerts", "kind"} <= set(sc)
+    edge_ids = {"11", "22"}
+    assert not edge_ids & {s["similar_id"] for s in sc["similar_alerts"]}
+    assert "shap_base" not in sc

@@ -189,7 +189,16 @@ each entity id with `owner-<k>` at load time, numbering groups by their smallest
 key, which agents already see. The raw id, name, number, row and bank name never leave the
 loader. A test checks that none of them appear in any output.
 
-**Side finding, outside this brief: the account hex leaks too.** The hex account number in every
+**Update 2026-12-29 (wiring round W2): fixed.** Agents now see opaque HMAC account aliases,
+and `entity_owner` reads the aliased `data/processed/agent_entities.parquet` (`account` alias,
+keyed-hash `owner`, `owner_type`) instead of the raw CSV; the CSV is refused for aliased
+accounts so it can't silently match nothing. `--registry` defaults to the entity view. Owner
+groups are still numbered by smallest member key, which is now an alias (random order). See
+docs/agent-harness.md, "Account aliases", for the design and the leakage check (bank and
+account aliases at AUC 0.50). Amount fields in records keep 8 decimals for Bitcoin, and
+`counterparty_risk`'s CAD volume is converted from unrounded totals.
+
+**Side finding (2026-12-28, now fixed): the account hex leaks too.** The hex account number in every
 `"<bank>:<account>"` key agents already see has AUC 0.41, and 0.414 after controlling for
 activity. AMLworld appears to number accounts in generation order. An LLM is unlikely to exploit
 it, but it is the same kind of channel as `edge_id`. It is worth a note in
@@ -292,8 +301,9 @@ an_up = shlex.join([py, "-m", "aml_triage.agent.analytics_server",
 ```
 
 Add `--no-entity-owner` to turn that tool off (it then answers `refused`). If
-`data/raw/HI-Small_accounts.csv` is missing, `entity_owner` answers `refused` with
-"fetch it with scripts/download.sh --accounts". The other five tools are unaffected.
+`data/processed/agent_entities.parquet` is missing, `entity_owner` answers `refused` with the
+build command (`python -m aml_triage.agent.store --registry data/raw/HI-Small_accounts.csv`).
+The other five tools are unaffected.
 
 **4. Evidence.** The analytics server writes no ledger. Its `tx_id`s become evidence only after
 the agent fetches them with `get_transaction` or `list_transactions`, as the server's

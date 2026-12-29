@@ -16,11 +16,15 @@ from aml_triage.agent.store import TxStore, build_agent_view, load_memo_overlay
 from aml_triage.data import convert_transactions
 from conftest import TRANS_CSV
 
-# sha256 of the tool outputs below on the mini fixture, recorded with store.py/server.py as they
-# were before the memo overlay was added (2026-12-13). Overlay off must reproduce them exactly.
+# sha256 of the tool outputs below on the mini fixture. First recorded with store.py/server.py
+# as they were before the memo overlay was added (2026-12-13); re-recorded on 2026-12-29 when
+# account aliases (fixed test key ALIAS_KEY), the keyed tx_id tie-break and 8-decimal Bitcoin
+# amounts changed every output (previous: all 461f9f60..., past 51934962...). Overlay off must
+# reproduce them exactly.
+ALIAS_KEY = bytes(range(32))
 GOLDEN = {
-    "all": "461f9f603862cafaef7297ac0041392b1bdc4e2006eed1d3b3dc3a193d3117e4",
-    "past": "519349621fb660fe7cf524a5a2ce1da12c68b4be522e243da2f9b18d5e65e1a0",
+    "all": "a5527a94188a9d1ccc56e7a980ffec636ec14d19e2f51042436b1895ce41ee1f",
+    "past": "702ecdf56bfead7a7ae9f0d8b455c2b1fe3e0f7edd4c9dd888875b920ed32724",
 }
 
 
@@ -29,7 +33,7 @@ def view(tmp_path_factory):
     d = tmp_path_factory.mktemp("overlay")
     tx = d / "transactions.parquet"
     convert_transactions(TRANS_CSV, tx)
-    v, _ = build_agent_view(tx)
+    v, _ = build_agent_view(tx, alias_key=ALIAS_KEY)
     return v
 
 

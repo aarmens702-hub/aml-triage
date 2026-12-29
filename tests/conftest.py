@@ -1,3 +1,4 @@
+import os
 import shutil
 from pathlib import Path
 
@@ -10,6 +11,21 @@ from aml_triage.split import temporal_split
 FIXTURES = Path(__file__).parent / "fixtures"
 TRANS_CSV = FIXTURES / "mini_Trans.csv"
 PATTERNS_TXT = FIXTURES / "mini_Patterns.txt"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _alias_key(tmp_path_factory):
+    """A throwaway account-alias key for the whole test session, so tests never create or read
+    the real ``data/keys/account_alias.key`` (agent/store.py, ``ALIAS_KEY_ENV``)."""
+    from aml_triage.agent.store import ALIAS_KEY_ENV
+
+    old = os.environ.get(ALIAS_KEY_ENV)
+    os.environ[ALIAS_KEY_ENV] = str(tmp_path_factory.mktemp("keys") / "account_alias.key")
+    yield os.environ[ALIAS_KEY_ENV]
+    if old is None:
+        os.environ.pop(ALIAS_KEY_ENV, None)
+    else:
+        os.environ[ALIAS_KEY_ENV] = old
 
 
 @pytest.fixture(scope="session")

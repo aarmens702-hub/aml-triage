@@ -69,9 +69,12 @@ DESCRIPTION = (
     "large virtual currency (LVCTR, Bitcoin format), single or 24-hour aggregate, $10,000 or "
     "more in CAD. Each duty has its transaction ids, CAD total, 24-hour window, deadline, "
     "FINTRAC rule reference and a citation id ('rule:<id>'); cite it for any statement that "
-    "something is reportable. needs_human lists judgement items (possible structuring across a "
-    "window boundary, EFTR with unknown international status, out-of-case counterparties); "
-    "they are never verdicts. 'no_obligation_found' with needs_human items is not 'no duty'. "
+    "something is reportable. needs_human lists judgement items a person must decide "
+    "(possible structuring across a 24-hour window boundary, an exemption relied on, a "
+    "directive country); they are never verdicts and 'no_obligation_found' with needs_human "
+    "items is not 'no duty'. data_warnings lists missing data (EFTR not evaluated because the "
+    "data has no countries, cash or Bitcoin with an out-of-case counterparty): state them in "
+    "the report; they do not block a low-priority recommendation. "
     "Takes no case argument: the case is fixed. response_format='concise' drops the full "
     "transaction records and rule details."
 )
@@ -98,6 +101,10 @@ def shape(out: dict[str, Any], response_format: str) -> dict[str, Any]:
         "needs_human": [
             {k: n[k] for k in ("kind", "reason", "transaction_ids", "n_transactions") if k in n}
             for n in out["needs_human"]
+        ],
+        "data_warnings": [
+            {k: n[k] for k in ("kind", "reason", "transaction_ids", "n_transactions") if k in n}
+            for n in out.get("data_warnings", [])
         ],
         "transactions": [{k: t[k] for k in _CONCISE_TX} for t in out["transactions"]],
         "provenance": {
@@ -195,8 +202,10 @@ def build_server(
             status=out["status"],
             open_duties=out["open_duties"],
             needs_human=out["needs_human_count"],
+            data_warnings=out["data_warnings_count"],
             duty_ids=[d["id"] for d in out["duties"]],
             needs_human_kinds=[n["kind"] for n in out["needs_human"]],
+            data_warning_kinds=[n["kind"] for n in out["data_warnings"]],
             returned_tx_ids=[t["tx_id"] for t in out["transactions"]],
             input_sha256=out["provenance"]["input_sha256"],
             checker_sha256=out["provenance"]["checker_sha256"],

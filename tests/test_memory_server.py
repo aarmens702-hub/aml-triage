@@ -9,7 +9,12 @@ import anyio
 import pytest
 from mcp import Client, StdioServerParameters
 
-from aml_triage.agent.memory_server import TOOL_NAMES, build_server, parse_args, read_accounts
+from aml_triage.agent.memory_server import (
+    ALL_TOOL_NAMES,
+    build_server,
+    parse_args,
+    read_accounts,
+)
 from aml_triage.core.memory import TRUSTED, UNTRUSTED, MemoryStore, Scope
 
 CASE = "case-7"
@@ -53,7 +58,7 @@ def test_tools_listed_with_annotations(store):
         return (await c.list_tools()).tools
 
     tools = {t.name: t for t in _run(store, _scope(), calls)}
-    assert set(tools) == set(TOOL_NAMES)
+    assert set(tools) == set(ALL_TOOL_NAMES)  # v1 + memory v2 (test_memory_server_v2.py)
     assert tools["memory_search"].annotations.read_only_hint
     assert tools["memory_get"].annotations.read_only_hint
     assert not tools["memory_write"].annotations.read_only_hint

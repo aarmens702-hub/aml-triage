@@ -267,16 +267,20 @@ def test_round_trip_with_fake_checker(case, store, rates, calendar, fake_checker
     # Fri 9 are days 1-4, Mon 12 Sep is day 5
     assert lv["deadline"] == "2022-09-12"
 
+    # decision 1: judgement items block (needs_human); missing-data items never do
     kinds = {n["kind"]: n for n in out["needs_human"]}
-    assert set(kinds) == {"window_straddle", "eftr_international_unknown", "scope_incomplete"}
+    assert set(kinds) == {"window_straddle"}
     assert kinds["window_straddle"]["transaction_ids"] == [5, 6]
-    assert kinds["eftr_international_unknown"]["reason"] == "data_unavailable"
-    assert kinds["eftr_international_unknown"]["transaction_ids"] == [7]
-    assert kinds["scope_incomplete"]["n_transactions"] == 1
-    assert kinds["scope_incomplete"]["transaction_ids"] == []
+    warns = {n["kind"]: n for n in out["data_warnings"]}
+    assert set(warns) == {"eftr_international_unknown", "scope_incomplete"}
+    assert warns["eftr_international_unknown"]["reason"] == "data_unavailable"
+    assert warns["eftr_international_unknown"]["transaction_ids"] == [7]
+    assert warns["scope_incomplete"]["n_transactions"] == 1
+    assert warns["scope_incomplete"]["transaction_ids"] == []
     assert {x["duty"] for x in out["not_evaluated"]} == {"IRAN_DIRECTIVE", "STR"}
 
-    assert out["open_duties"] == 2 and out["needs_human_count"] == 3
+    assert out["open_duties"] == 2 and out["needs_human_count"] == 1
+    assert out["data_warnings_count"] == 2
     assert out["scope"]["transactions_checked"] == 9
     assert out["scope"]["by_kind"] == {CASH: 5, VIRTUAL_CURRENCY: 2, EFT: 1, OTHER: 1}
     assert out["scope"]["sent_to_checker"] == 8  # the Cheque (other) is not sent
@@ -440,6 +444,9 @@ def test_mcp_tool_contract_and_ledger(case, store, fake_checker, tmp_path):
     assert line["tool"] == osrv.TOOL_NAME and line["duties_checked"]
     assert line["returned_tx_ids"] == [1, 2, 4, 5, 6, 7]
     assert line["input_sha256"] == sc["provenance"]["input_sha256"]
+    assert line["needs_human"] == 1 and line["needs_human_kinds"] == ["window_straddle"]
+    assert line["data_warnings"] == 2
+    assert set(line["data_warning_kinds"]) == {"eftr_international_unknown", "scope_incomplete"}
 
 
 def test_mcp_concise_keeps_ids_and_accounts(case, store, fake_checker):
@@ -451,6 +458,44 @@ def test_mcp_concise_keeps_ids_and_accounts(case, store, fake_checker):
         assert {"id", "cite", "duty", "transaction_ids", "deadline"} <= set(d)
     for r in sc["transactions"]:
         assert {"tx_id", "from_account", "to_account"} <= set(r)
+    assert [n["kind"] for n in sc["needs_human"]] == ["window_straddle"]
+    assert {n["kind"] for n in sc["data_warnings"]} == {
+        "eftr_international_unknown",
+        "scope_incomplete",
+    }
+    assert sc["needs_human_count"] == 1 and sc["data_warnings_count"] == 2
+
+
+def test_data_warnings_alone_never_count_as_needs_human(tmp_path, rates, calendar, fake_checker):
+    """Decision 1: a case whose only items are missing data (EFTR unknown, scope incomplete)
+    has needs_human_count 0, so it does not block low_priority_for_review."""
+    rows = [
+        (1, "2022-09-01 10:00", A, C, 50000.0, "US Dollar", "Wire"),  # EFTR unknown
+        (2, "2022-09-01 11:00", X, B, 20000.0, "US Dollar", "Cash"),  # one side out of case
+        (3, "2022-09-01 12:00", A, B, 100.0, "US Dollar", "Cash"),  # small: no duty
+    ]
+    view = _write_view(tmp_path / "agent_tx.parquet", rows)
+    c = Case(
+        case_id="case-test-0002",
+        alert_id=3,
+        alert={"tx_id": 3},
+        accounts=frozenset({A, B, C}),
+        cutoff=CUTOFF,
+        tx_view=str(view),
+    )
+    st = TxStore(view, CUTOFF, memory_limit="256MB", threads=1)
+    try:
+        out = reporting_obligations(c, st, rates, calendar, checker=fake_checker)
+    finally:
+        st.close()
+    assert out["status"] == "no_obligation_found" and out["open_duties"] == 0
+    assert out["needs_human"] == [] and out["needs_human_count"] == 0
+    assert {w["kind"] for w in out["data_warnings"]} == {
+        "eftr_international_unknown",
+        "scope_incomplete",
+    }
+    assert out["data_warnings_count"] == 2
+    assert {r["tx_id"] for r in out["transactions"]} == {1}  # listed EFT ids are returned
 
 
 def test_mcp_missing_checker_says_duties_not_checked(case, store, tmp_path):

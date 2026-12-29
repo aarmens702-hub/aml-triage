@@ -12,8 +12,20 @@ Why an opaque ``tx_id`` instead of ``edge_id``: ``edge_id`` is the raw CSV row i
 HI-Small the laundering rows sit out of place in the file (within a minute they rank 0.27 on
 average vs 0.50 for normal rows; their row gaps to the time-neighbouring row are huge). The numeric
 ``from_id``/``to_id`` follow first appearance in that same row order. Both would be label leakage
-channels, so the agent sees ``tx_id`` = rank by (timestamp, then the transaction's own fields), and
-accounts as ``"<bank>:<account>"`` strings taken from the raw data.
+channels, so the agent sees ``tx_id`` = rank by (timestamp, then the aliased transaction fields).
+
+**Opaque account aliases** (docs/agent-harness.md, "Account aliases"). The raw bank code and the
+raw hex account number are numbered in generation order too (laundering-linked accounts have
+lower ones: AUC 0.37 for the bank code, 0.41 for the account hex), so neither reaches an agent.
+The view holds aliases instead, derived by keyed HMAC-SHA256 (key in
+``data/keys/account_alias.key``, mode 0600): ``from_bank`` / ``to_bank`` are an 8-digit bank
+alias and ``from_account`` / ``to_account`` are ``acct`` + 12 hex, so every account key the
+tools return reads ``"<bank alias>:<account alias>"``, e.g. ``"40912377:acct3f9a2b4c5d6e"``.
+Aliases are stable for one key, reveal nothing about order or labels without the key, and keep
+the ``<digits>:<alnum>`` shape the gateway's account-id detector and the memory redaction match.
+Same-bank grouping survives (one bank alias per bank). The raw ids live only in the
+orchestrator-private ``agent_account_map.parquet`` (``alias, bank, account``), which no tool
+server opens.
 
 Past-only: :class:`TxStore` defines one DuckDB view ``tx`` with ``WHERE timestamp <= cutoff`` and
 an explicit column allowlist. Every query goes through that view. ``cutoff=None`` (the
@@ -30,8 +42,14 @@ seen. Without an overlay every output is unchanged.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
 import threading
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -74,12 +92,30 @@ Direction = Literal["out", "in", "both"]
 
 AGENT_VIEW_NAME = "agent_tx.parquet"
 AGENT_MAP_NAME = "agent_tx_map.parquet"
+ACCOUNT_MAP_NAME = "agent_account_map.parquet"  # alias -> raw (bank, account): orchestrator only
+VIEW_META_NAME = "agent_tx.json"  # alias scheme + key fingerprint of the built view
+ENTITY_VIEW_NAME = "agent_entities.parquet"  # aliased account -> entity registry (no raw ids)
 
-# Order that defines tx_id: time first, then the transaction's own fields; edge_id only breaks
-# ties between rows identical in every field (so it can't carry information).
+REPO_ROOT = Path(__file__).resolve().parents[3]
+ALIAS_KEY_ENV = "AML_ACCOUNT_ALIAS_KEY"
+DEFAULT_ALIAS_KEY = REPO_ROOT / "data" / "keys" / "account_alias.key"
+ALIAS_SCHEME = "hmac-sha256-v1"
+BANK_ALIAS_DIGITS = 8  # raw HI-Small bank codes have 3-7 digits, so an alias never looks raw
+ACCOUNT_ALIAS_PREFIX = "acct"
+ACCOUNT_ALIAS_HEX = 12
+# One aliased account key. Raw keys (``0211050:8088DAF40``) never match.
+ALIAS_RE = re.compile(rf"^[0-9]{{{BANK_ALIAS_DIGITS}}}:{ACCOUNT_ALIAS_PREFIX}[0-9a-f]{{12}}$")
+CRYPTO_CURRENCIES = frozenset({"Bitcoin"})
+CRYPTO_DECIMALS = 8  # 1 satoshi
+FIAT_DECIMALS = 2
+
+# Order that defines tx_id: time first, then the aliased fields (pseudo-random order without the
+# key), then a keyed hash of edge_id for rows identical in every field. Raw bank and account
+# codes are never a tie-break: they are numbered in generation order, so ranking by them leaked
+# into tx_id (within-minute tx_id rank AUC 0.523 before aliasing, docs/agent-harness.md).
 _TX_ORDER = (
     "timestamp, from_bank, from_account, to_bank, to_account, amount_paid, payment_currency, "
-    "amount_received, receiving_currency, payment_format, edge_id"
+    "amount_received, receiving_currency, payment_format, tie"
 )
 
 
@@ -88,40 +124,232 @@ def agent_paths(transactions_parquet: str | Path) -> tuple[Path, Path]:
     return d / AGENT_VIEW_NAME, d / AGENT_MAP_NAME
 
 
+def account_map_path(agent_view: str | Path) -> Path:
+    """The orchestrator-private alias map next to an agent view."""
+    return Path(agent_view).parent / ACCOUNT_MAP_NAME
+
+
+# ---- account aliases --------------------------------------------------------------------------
+
+
+def alias_key_path() -> Path:
+    return Path(os.environ.get(ALIAS_KEY_ENV) or DEFAULT_ALIAS_KEY)
+
+
+def load_alias_key(path: str | Path | None = None, *, create: bool = True) -> bytes:
+    """The HMAC key for account aliases: 32 random bytes in hex, created once with mode 0600.
+    Losing it changes every alias (memory and cases keyed by the old aliases stop matching)."""
+    p = Path(path) if path else alias_key_path()
+    if p.exists():
+        key = bytes.fromhex(p.read_text().strip())
+        if len(key) < 32:
+            raise ValueError(f"alias key {p} is shorter than 32 bytes")
+        return key
+    if not create:
+        raise FileNotFoundError(f"account alias key {p} not found")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    key = secrets.token_bytes(32)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(key.hex() + "\n")
+    return key
+
+
+def key_fingerprint(key: bytes) -> str:
+    """A public id for the key (not the key): recorded with the view so a rebuilt key is noticed."""
+    return hmac.new(key, b"aml-triage alias key fingerprint", hashlib.sha256).hexdigest()[:16]
+
+
+def _mac(key: bytes, *parts: str) -> str:
+    return hmac.new(key, "\x1f".join(parts).encode(), hashlib.sha256).hexdigest()
+
+
+def bank_alias(key: bytes, bank: str, salt: int = 0) -> str:
+    """8-digit bank alias (``salt`` > 0 only to resolve a collision)."""
+    n = int(_mac(key, "bank", ALIAS_SCHEME, str(bank), str(salt)), 16) % 10**BANK_ALIAS_DIGITS
+    return str(n).zfill(BANK_ALIAS_DIGITS)
+
+
+def account_part_alias(key: bytes, bank: str, account: str, salt: int = 0) -> str:
+    """``acct`` + 12 hex for one (bank, account) pair."""
+    h = _mac(key, "account", ALIAS_SCHEME, str(bank), str(account), str(salt))
+    return ACCOUNT_ALIAS_PREFIX + h[:ACCOUNT_ALIAS_HEX]
+
+
+def _unique(keys: list, make) -> dict:
+    """``{k: make(k, salt)}`` with no two keys sharing a value. A collision is resolved by
+    re-deriving with the next salt, in the order of a keyed digest (never raw-id order)."""
+    out = {k: make(k, 0) for k in keys}
+    salt = 0
+    while True:
+        seen: dict[str, list] = {}
+        for k, v in out.items():
+            seen.setdefault(v, []).append(k)
+        clashes = [ks for ks in seen.values() if len(ks) > 1]
+        if not clashes:
+            return out
+        salt += 1
+        if salt > 64:
+            raise RuntimeError("could not resolve alias collisions")
+        for ks in clashes:
+            ks.sort(key=lambda k: make(k, -1))  # keyed order, unrelated to the raw id
+            for k in ks[1:]:
+                out[k] = make(k, salt)
+
+
+def make_aliases(key: bytes, pairs: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """``{(bank, account): "<bank alias>:<account alias>"}`` for raw pairs, collision-free."""
+    banks = sorted({b for b, _ in pairs})
+    balias = _unique(banks, lambda b, s: bank_alias(key, b, s))
+    apart = _unique(sorted(set(pairs)), lambda p, s: account_part_alias(key, p[0], p[1], s))
+    return {p: f"{balias[p[0]]}:{apart[p]}" for p in set(pairs)}
+
+
+def is_alias(account: object) -> bool:
+    return isinstance(account, str) and ALIAS_RE.match(account) is not None
+
+
+def round_amount(x, currency: str | None = None):
+    """Amounts as shown to agents: 8 decimals for crypto (Bitcoin), 2 for fiat."""
+    if x is None:
+        return None
+    nd = CRYPTO_DECIMALS if currency in CRYPTO_CURRENCIES else FIAT_DECIMALS
+    return round(float(x), nd)
+
+
+def alias_lookup(agent_view: str | Path) -> dict[str, str]:
+    """``{"<bank>:<account>" raw key: alias key}`` from the private account map. For the
+    orchestrator, the analyst workspace and tests only; never call it from a tool server."""
+    import polars as pl
+
+    m = pl.read_parquet(account_map_path(agent_view), columns=["alias", "bank", "account"])
+    return {f"{b}:{a}": al for al, b, a in m.iter_rows()}
+
+
+def unalias_lookup(agent_view: str | Path) -> dict[str, str]:
+    """``{alias key: raw "<bank>:<account>"}`` (the reverse of :func:`alias_lookup`)."""
+    return {v: k for k, v in alias_lookup(agent_view).items()}
+
+
+def view_meta(agent_view: str | Path) -> dict | None:
+    p = Path(agent_view).parent / VIEW_META_NAME
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _private(path: Path) -> None:
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _fresh(outs: list[Path], src: Path, fingerprint: str, meta: dict | None) -> bool:
+    return (
+        all(p.exists() for p in outs)
+        and min(p.stat().st_mtime for p in outs) >= src.stat().st_mtime
+        and meta is not None
+        and meta.get("alias_scheme") == ALIAS_SCHEME
+        and meta.get("key_fingerprint") == fingerprint
+    )
+
+
 def build_agent_view(
     transactions_parquet: str | Path,
     view_out: str | Path | None = None,
     map_out: str | Path | None = None,
     force: bool = False,
+    *,
+    alias_key: bytes | str | Path | None = None,
+    registry: str | Path | None = None,
+    memory_limit: str = "1500MB",
+    threads: int = 2,
 ) -> tuple[Path, Path]:
-    """Write agent_tx.parquet (label-free) and agent_tx_map.parquet next to the transactions.
+    """Write the label-free, aliased ``agent_tx.parquet`` and the private maps next to it.
 
-    Skips the work when both outputs exist and are newer than the source, unless ``force``.
+    Outputs (beside ``view_out``): ``agent_tx.parquet`` (what tool servers read),
+    ``agent_tx_map.parquet`` (``tx_id -> edge_id``, runner only), ``agent_account_map.parquet``
+    (``alias -> bank, account``, orchestrator only, mode 0600) and ``agent_tx.json`` (alias
+    scheme, key fingerprint, counts). With ``registry`` (``HI-Small_accounts.csv``) also
+    ``agent_entities.parquet`` (aliased accounts -> opaque owners, for ``entity_owner``).
+
+    ``alias_key``: key bytes or a key file (default ``$AML_ACCOUNT_ALIAS_KEY``, else
+    ``data/keys/account_alias.key``, created on first use). Skips the work when every output
+    exists, is newer than the source and was built with the same scheme and key, unless
+    ``force``.
     """
     src = Path(transactions_parquet)
     dv, dm = agent_paths(src)
     view_out, map_out = Path(view_out or dv), Path(map_out or dm)
-    if (
-        not force
-        and view_out.exists()
-        and map_out.exists()
-        and min(view_out.stat().st_mtime, map_out.stat().st_mtime) >= src.stat().st_mtime
-    ):
+    key = alias_key if isinstance(alias_key, bytes) else load_alias_key(alias_key)
+    fp = key_fingerprint(key)
+    acct_map = account_map_path(view_out)
+    meta_path = view_out.parent / VIEW_META_NAME
+    ent_out = view_out.parent / ENTITY_VIEW_NAME
+    outs = [view_out, map_out, acct_map] + ([ent_out] if registry else [])
+    if not force and _fresh(outs, src, fp, view_meta(view_out)):
         return view_out, map_out
     view_out.parent.mkdir(parents=True, exist_ok=True)
     work = view_out.with_suffix(".work.duckdb")
     work.unlink(missing_ok=True)
-    con = connect(work)
+    con = connect(work, memory_limit=memory_limit, threads=threads)
     try:
+        pairs = con.execute(
+            f"""
+            SELECT DISTINCT bank, account FROM (
+              SELECT from_bank AS bank, from_account AS account FROM read_parquet({q(src)})
+              UNION ALL
+              SELECT to_bank, to_account FROM read_parquet({q(src)}))
+            """
+        ).fetchall()
+        aliases = make_aliases(key, [(str(b), str(a)) for b, a in pairs])
+        del pairs
+        import polars as pl
+
+        rows = sorted(aliases.items(), key=lambda kv: kv[1])  # alias order, not raw order
+        amap = pl.DataFrame(
+            {
+                "alias": [v for _, v in rows],
+                "bank_alias": [v.split(":", 1)[0] for _, v in rows],
+                "account_alias": [v.split(":", 1)[1] for _, v in rows],
+                "bank": [k[0] for k, _ in rows],
+                "account": [k[1] for k, _ in rows],
+            }
+        )
+        del rows, aliases
+        tmp_map = acct_map.with_suffix(".tmp.parquet")
+        amap.write_parquet(tmp_map, compression="zstd")
+        _private(tmp_map)
+        n_accounts, n_banks = amap.height, amap["bank"].n_unique()
+        del amap
+        con.execute(f"CREATE TABLE amap AS SELECT * FROM read_parquet({q(tmp_map)})")
         con.execute(
             f"""
             CREATE TABLE ranked AS
+            WITH t AS (
+              SELECT x.edge_id, x.timestamp,
+                     fa.bank_alias AS from_bank, fa.account_alias AS from_account,
+                     ta.bank_alias AS to_bank, ta.account_alias AS to_account,
+                     x.amount_paid, x.payment_currency, x.amount_received,
+                     x.receiving_currency, x.payment_format,
+                     sha256('{_mac(key, "tie", ALIAS_SCHEME)}|' || CAST(x.edge_id AS VARCHAR))
+                       AS tie
+              FROM read_parquet({q(src)}) x
+              JOIN amap fa ON fa.bank = x.from_bank AND fa.account = x.from_account
+              JOIN amap ta ON ta.bank = x.to_bank AND ta.account = x.to_account
+            )
             SELECT CAST(row_number() OVER (ORDER BY {_TX_ORDER}) AS BIGINT) AS tx_id, edge_id,
                    timestamp, from_bank, from_account, to_bank, to_account, amount_paid,
                    payment_currency, amount_received, receiving_currency, payment_format
-            FROM read_parquet({q(src)})
+            FROM t
             """
         )
+        (n_src,) = con.execute(f"SELECT count(*) FROM read_parquet({q(src)})").fetchone()
+        (n_view,) = con.execute("SELECT count(*) FROM ranked").fetchone()
+        if n_src != n_view:
+            raise RuntimeError(f"aliasing lost rows: {n_src} source, {n_view} in the view")
         cols = ", ".join(ALLOWED_COLUMNS)
         con.execute(
             f"COPY (SELECT {cols} FROM ranked ORDER BY tx_id) TO {q(view_out)} "
@@ -131,11 +359,79 @@ def build_agent_view(
             f"COPY (SELECT tx_id, edge_id FROM ranked ORDER BY tx_id) TO {q(map_out)} "
             "(FORMAT parquet, COMPRESSION zstd)"
         )
+        os.replace(tmp_map, acct_map)
+        _private(acct_map)
+        if registry:
+            build_entity_view(registry, acct_map, ent_out, key, con=con)
     finally:
         con.close()
         work.unlink(missing_ok=True)
         Path(str(work) + ".wal").unlink(missing_ok=True)
+        acct_map.with_suffix(".tmp.parquet").unlink(missing_ok=True)
+    meta = {
+        "alias_scheme": ALIAS_SCHEME,
+        "key_fingerprint": fp,
+        "account_format": "<8-digit bank alias>:acct<12 hex>",
+        "n_transactions": int(n_view),
+        "n_accounts": int(n_accounts),
+        "n_banks": int(n_banks),
+        "entity_view": bool(registry),
+        "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    meta_path.write_text(json.dumps(meta, indent=2) + "\n")
     return view_out, map_out
+
+
+ENTITY_COLUMNS = ("account", "owner", "owner_type")
+_OWNER_TYPES = (
+    "Corporation",
+    "Partnership",
+    "Sole Proprietorship",
+    "Individual",
+    "Country",
+    "Direct",
+)
+
+
+def build_entity_view(
+    registry_csv: str | Path,
+    account_map: str | Path,
+    out: str | Path,
+    key: bytes | None = None,
+    *,
+    con=None,
+) -> Path:
+    """``agent_entities.parquet``: ``account`` (alias key), ``owner`` (keyed hash of the entity
+    id, never shown: ``entity_owner`` renumbers groups per case), ``owner_type``. Only accounts
+    that appear in transactions. Raw entity ids, names, numbers, registry rows and bank names
+    stay in the registry file (docs/analytics-tools.md, "Leakage check")."""
+    key = key if key is not None else load_alias_key()
+    reg, out = Path(registry_csv), Path(out)
+    if not reg.exists():
+        raise FileNotFoundError(f"entity registry {reg} not found; scripts/download.sh --accounts")
+    own = con is None
+    con = con or connect(":memory:", memory_limit="512MB", threads=1)
+    try:
+        types = ", ".join("'" + t + "'" for t in _OWNER_TYPES)
+        con.execute(
+            f"""
+            COPY (
+              SELECT m.alias AS account,
+                     sha256('{_mac(key, "owner", ALIAS_SCHEME)}|' || r."Entity ID") AS owner,
+                     CASE WHEN regexp_extract(r."Entity Name", '^(.*) #', 1) IN ({types})
+                          THEN regexp_extract(r."Entity Name", '^(.*) #', 1) END AS owner_type
+              FROM read_parquet({q(account_map)}) m
+              JOIN read_csv({q(reg)}, all_varchar = true, header = true) r
+                ON r."Account Number" = m.account
+               AND ltrim(r."Bank ID", '0') = ltrim(m.bank, '0')
+              ORDER BY m.alias
+            ) TO {q(out)} (FORMAT parquet, COMPRESSION zstd)
+            """
+        )
+    finally:
+        if own:
+            con.close()
+    return out
 
 
 MEMO_COLUMNS = ("tx_id", "memo")
@@ -175,7 +471,8 @@ def load_memo_overlay(path: str | Path) -> dict[int, str]:
 
 def _bad_account(account: object) -> ValueError:
     return ValueError(
-        f"account must look like '<bank>:<account>', e.g. '0211050:8088DAF40', got {account!r}; "
+        f"account must look like '<bank>:<account>', e.g. '40912377:acct3f9a2b4c5d6e', got "
+        f"{account!r}; "
         "copy account keys exactly as the alert, list_transactions or counterparties show them"
     )
 
@@ -196,8 +493,8 @@ def _ts(v) -> str | None:
     return v.strftime("%Y-%m-%d %H:%M") if isinstance(v, datetime) else str(v)
 
 
-def _round(x):
-    return None if x is None else round(float(x), 2)
+def _round(x, currency: str | None = None):
+    return round_amount(x, currency)
 
 
 class TxStore:
@@ -268,9 +565,9 @@ class TxStore:
             "timestamp": _ts(r["timestamp"]),
             "from_account": f"{r['from_bank']}:{r['from_account']}",
             "to_account": f"{r['to_bank']}:{r['to_account']}",
-            "amount_paid": _round(r["amount_paid"]),
+            "amount_paid": _round(r["amount_paid"], r["payment_currency"]),
             "payment_currency": r["payment_currency"],
-            "amount_received": _round(r["amount_received"]),
+            "amount_received": _round(r["amount_received"], r["receiving_currency"]),
             "receiving_currency": r["receiving_currency"],
             "payment_format": r["payment_format"],
         }
@@ -341,11 +638,19 @@ class TxStore:
             "first_seen": _ts(r["first_seen"]),
             "last_seen": _ts(r["last_seen"]),
             "sent_by_currency": [
-                {"currency": x["currency"], "n": int(x["n"]), "total": _round(x["total"])}
+                {
+                    "currency": x["currency"],
+                    "n": int(x["n"]),
+                    "total": _round(x["total"], x["currency"]),
+                }
                 for x in sent
             ],
             "received_by_currency": [
-                {"currency": x["currency"], "n": int(x["n"]), "total": _round(x["total"])}
+                {
+                    "currency": x["currency"],
+                    "n": int(x["n"]),
+                    "total": _round(x["total"], x["currency"]),
+                }
                 for x in recv
             ],
             "payment_formats": {x["payment_format"]: int(x["n"]) for x in fmts},
@@ -422,7 +727,7 @@ class TxStore:
               ORDER BY last_ts DESC, cp LIMIT {MAX_RECORDS}
             ),
             amt AS (
-              SELECT cp, list({{'currency': currency, 'total': round(total, 2)}}
+              SELECT cp, list({{'currency': currency, 'total': total}}
                               ORDER BY currency) AS totals
               FROM (SELECT cp, currency, sum(amount) AS total FROM e
                     WHERE cp IN (SELECT cp FROM per) GROUP BY cp, currency)
@@ -442,7 +747,8 @@ class TxStore:
                 "first": _ts(r["first_ts"]),
                 "last": _ts(r["last_ts"]),
                 "totals": [
-                    {"currency": t["currency"], "total": _round(t["total"])} for t in r["totals"]
+                    {"currency": t["currency"], "total": _round(t["total"], t["currency"])}
+                    for t in r["totals"]
                 ],
             }
             for r in rows
@@ -467,3 +773,39 @@ class TxStore:
             "tx_id": int(tx_id),
             "transaction": self._with_memo(self._tx_record(rows[0])),
         }
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Build (or rebuild) the aliased agent view:
+
+    python -m aml_triage.agent.store [--transactions data/processed/transactions.parquet]
+        [--registry data/raw/HI-Small_accounts.csv] [--force]
+    """
+    import argparse
+
+    p = argparse.ArgumentParser(description="Build the label-free, aliased agent view.")
+    p.add_argument(
+        "--transactions", type=Path, default=REPO_ROOT / "data/processed/transactions.parquet"
+    )
+    p.add_argument(
+        "--registry",
+        type=Path,
+        default=None,
+        help="HI-Small_accounts.csv: also write agent_entities.parquet (default: data/raw/"
+        "HI-Small_accounts.csv when it exists)",
+    )
+    p.add_argument("--force", action="store_true", help="rebuild even when up to date")
+    p.add_argument("--memory", default="1500MB")
+    p.add_argument("--threads", type=int, default=2)
+    a = p.parse_args(argv)
+    reg = a.registry
+    if reg is None and (REPO_ROOT / "data/raw/HI-Small_accounts.csv").exists():
+        reg = REPO_ROOT / "data/raw/HI-Small_accounts.csv"
+    v, _ = build_agent_view(
+        a.transactions, force=a.force, registry=reg, memory_limit=a.memory, threads=a.threads
+    )
+    print(json.dumps(view_meta(v), indent=2))
+
+
+if __name__ == "__main__":
+    main()

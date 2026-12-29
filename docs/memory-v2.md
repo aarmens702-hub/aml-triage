@@ -145,7 +145,20 @@ writes their own edge (`add_edge`) or playbook (`MemoryStore.add_knowledge`) fro
 
 ## Integration
 
-None of these are applied: I did not edit `agent/memory_server.py` (agent B's), `core/gateway.py`,
+**Applied 2026-12-29 (wiring round W2):** the memory server tools below are served by
+`agent/memory_server.py` (`V2_TOOL_NAMES`, flags `--graph-candidates` and
+`--reference-index`; tests `tests/test_memory_server_v2.py`), taint on read from
+`untrusted_count`, and `graph_neighbours` only has an `include_candidates` argument at all when
+launched with `--graph-candidates`. `episode_reflect` answers `refused` until the case has a
+sealed episode. Episodes no longer store the alert id (the raw `edge_id`, a label leak): the
+`alert_id` column is always NULL. Bitcoin amounts in `graph_tx` and edge totals keep 8 decimals.
+Account ids everywhere are now aliases (docs/agent-harness.md, "Account aliases"); the memory
+regexes match both shapes. The existing `outputs/memory` stores held no customer or case items
+(only 3 seal history rows, no account ids), so there was nothing to migrate: they start fresh on
+aliases. `outputs/memory/reference.sqlite` is built (34 sections, still pinned by
+`unreviewed-draft`, decision 3).
+
+Originally (2026-12-28) none of these were applied: I did not edit `agent/memory_server.py` (agent B's), `core/gateway.py`,
 `core/policy.py`, `policies/*` or `assistant/*`.
 
 ### Behaviour change already live

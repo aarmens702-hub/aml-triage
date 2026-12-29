@@ -39,8 +39,61 @@ out of place in the file:
 So `edge_id` (and `from_id`/`to_id`, which are numbered in that same row order) would be a label
 leak. The agent instead sees:
 
-- `tx_id`: the rank by (timestamp, then the transaction's own fields).
-- Accounts as `"<bank>:<account>"` strings from the raw data.
+- `tx_id`: the rank by (timestamp, then the aliased transaction fields, then a keyed hash of
+  `edge_id` for rows identical in every field).
+- Accounts as opaque aliases `"<bank alias>:<account alias>"` (see "Account aliases" below).
+
+### Account aliases (2026-12-29, wiring round W2)
+
+The raw bank code and raw hex account number are numbered in generation order too, so they
+leaked the label the same way `edge_id` did (analytics-tools.md found the account hex; the bank
+code is worse). Since 2026-12-29 no raw id reaches an agent:
+
+- **Shape.** `40912377:acct3f9a2b4c5d6e`: an 8-digit bank alias, `:`, `acct` + 12 hex. Raw HI-Small
+  keys have a 3–7 digit bank and 9 uppercase hex (`0211050:8088DAF40`), so the two never look
+  alike. The `<digits>:<alnum>` shape was kept on purpose: the gateway's account-id PII detector
+  (`ACCOUNT_RE`) and memory's redaction regexes match it unchanged. An `acct-…` form with a hyphen
+  would have silently switched the gateway detector off for account ids.
+- **Derivation.** HMAC-SHA256 under `data/keys/account_alias.key` (32 random bytes, mode 0600,
+  created on first build; `$AML_ACCOUNT_ALIAS_KEY` overrides, the test suite uses a throwaway
+  key). Bank alias = HMAC(bank) mod 10^8; account alias = HMAC(bank, account), 48 bits.
+  Collisions (none on HI-Small) are re-derived with a salt, in keyed order, never raw order.
+  Same bank → same bank alias, so same-bank grouping survives. Stable for one key; a new key
+  changes every alias (the build records the key fingerprint and rebuilds on a change).
+- **Files** (`python -m aml_triage.agent.store [--force] [--registry data/raw/HI-Small_accounts.csv]`,
+  18 s on HI-Small):
+  - `agent_tx.parquet`: the same 11 columns, holding aliases. What every tool server reads.
+  - `agent_tx_map.parquet`: `tx_id → edge_id` (runner only), as before.
+  - `agent_account_map.parquet` (mode 0600): `alias, bank_alias, account_alias, bank, account`.
+    **Orchestrator / analyst workspace only**; `alias_lookup()` / `unalias_lookup()` read it. No
+    tool server imports these (tested).
+  - `agent_entities.parquet`: `account` (alias), `owner` (keyed hash of the entity id),
+    `owner_type`, for `entity_owner`. No raw registry field.
+  - `agent_tx.json`: alias scheme `hmac-sha256-v1`, key fingerprint, counts.
+- **Cases.** `case.json` gets `account_scheme: "hmac-sha256-v1"`; `open_case` refuses a view
+  whose alert accounts are raw (a pre-aliasing view). Old case folders keep their raw ids; the
+  bundle exporter refuses them unless `--legacy-raw-accounts`.
+- **Raw ids reach nothing.** A raw key passed to a tool is just an unknown account
+  (`found: false`).
+- **The pre-aliasing view** (raw ids, old tx_ids, used by the frozen headroom runs and the old
+  injection overlays) is kept at `data/processed/legacy_raw_ids/` (mode 0600). Never serve it.
+
+**Leakage check** (`python -I -m aml_triage.analytics.alias_leakage`, offline, reads labels,
+3 s, ~1.1 GB). Run on 2026-12-29 on full HI-Small (515,088 accounts, 6,357 laundering-linked,
+same method as `entity_leakage`):
+
+| Channel | AUC | AUC within activity strata | Spearman vs first CSV row |
+| - | - | - | - |
+| raw bank code (before) | **0.367** | **0.445** | 0.29 |
+| raw account hex (before) | **0.411** | **0.414** | 0.14 |
+| bank alias | 0.503 | 0.501 | −0.005 |
+| account alias | 0.502 | 0.502 | −0.001 |
+
+The within-minute `tx_id` rank had AUC 0.523 before (the raw bank code was the tie-break) and
+0.497 after (5.08M transactions in shared minutes). With 6,357 positives the AUC standard error
+is about 0.004, so every alias channel is within about one standard error of 0.5. Same-bank
+grouping is still visible inside a case; bank *size* is structure (AUC 0.67, 0.56 within
+activity), which an agent cannot count from its case-scoped, past-only view.
 
 **Past-only.** `TxStore` defines one view, `tx = SELECT <allowlist> FROM agent_tx WHERE timestamp
 <= cutoff`, and every tool queries only that view. The cutoff is the alert's own timestamp, so

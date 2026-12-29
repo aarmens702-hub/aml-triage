@@ -3,7 +3,8 @@
 ``open_case(alert_id)`` builds the case the agents work in:
 
 - ``alert``: the flagged transaction as the agent view shows it (opaque ``tx_id``, minute
-  timestamp, ``"<bank>:<account>"`` accounts, amounts, currencies, payment format). It is read
+  timestamp, aliased ``"<bank alias>:<account alias>"`` accounts, amounts, currencies, payment
+  format). It is read
   from the label-free ``agent_tx.parquet`` through :class:`aml_triage.agent.store.TxStore`, so no
   label, typology, detector score or ``edge_id`` can reach it.
 - ``cutoff``: the alert's timestamp. Everything below uses only transactions at or before it.
@@ -23,6 +24,12 @@ The case lives in ``<root>/<case_id>/`` (default ``outputs/cases/``):
 
 The alert id is the alert's ``edge_id`` (the alerts file's id). It is mapped to the opaque
 ``tx_id`` through ``agent_tx_map.parquet`` and never shown to an agent.
+
+**Accounts are aliases** (agent/store.py, "Opaque account aliases"): ``case.json`` records
+``account_scheme`` (``hmac-sha256-v1``) and ``open_case`` refuses a view whose accounts are raw
+ids (an agent view built before aliasing), because the case's accounts reach prompts, tokens,
+memory and the audit log. The raw ids are only in the orchestrator-private
+``agent_account_map.parquet``.
 """
 
 from __future__ import annotations
@@ -36,7 +43,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from aml_triage.agent.store import AGENT_MAP_NAME, TxStore
+from aml_triage.agent.store import AGENT_MAP_NAME, ALIAS_SCHEME, TxStore, is_alias
 from aml_triage.db import connect, q
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -65,6 +72,7 @@ class Case:
     case_dir: Path | None = None
     tx_view: str | None = None
     created_at: str | None = None
+    account_scheme: str | None = None  # "hmac-sha256-v1" for aliased accounts; None = legacy raw
 
     @property
     def ledger_dir(self) -> Path:
@@ -91,6 +99,7 @@ class Case:
             "hop_stats": self.hop_stats,
             "tx_view": self.tx_view,
             "created_at": self.created_at,
+            "account_scheme": self.account_scheme,
         }
 
     @classmethod
@@ -108,7 +117,13 @@ class Case:
             case_dir=case_dir,
             tx_view=d.get("tx_view"),
             created_at=d.get("created_at"),
+            account_scheme=d.get("account_scheme"),
         )
+
+    @property
+    def aliased(self) -> bool:
+        """True when every case account is an opaque alias (cases opened after aliasing)."""
+        return self.account_scheme == ALIAS_SCHEME and all(is_alias(a) for a in self.accounts)
 
 
 def _new_case_id(alert_id: int) -> str:
@@ -249,6 +264,11 @@ def open_case(
     if not got["found"]:
         raise ValueError(f"tx_id {tx_id} missing from {view}")
     alert = {k: v for k, v in got["transaction"].items() if k != "memo"}
+    if not (is_alias(alert["from_account"]) and is_alias(alert["to_account"])):
+        raise ValueError(
+            f"{view} holds raw account ids (built before account aliasing); rebuild it with "
+            "python -m aml_triage.agent.store --force"
+        )
     cutoff = ts
 
     store = TxStore(view, cutoff, memory_limit=memory_limit, threads=threads)
@@ -280,6 +300,7 @@ def open_case(
         case_dir=case_dir,
         tx_view=str(view.resolve()),
         created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        account_scheme=ALIAS_SCHEME,
     )
     _write_json_atomic(case_dir / CASE_FILE, case.to_json())
     return case

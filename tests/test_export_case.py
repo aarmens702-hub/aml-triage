@@ -376,7 +376,9 @@ def _orchestrator_shape(case_dir):
 
 def test_orchestrator_key_spellings(case_dir):
     _orchestrator_shape(case_dir)
-    b = export_case.build_bundle(case_dir)
+    # the fixture's ids are raw-shaped and its audit log is hash-chained, so it is exported as a
+    # pre-aliasing case; test_raw_account_ids_are_refused covers the default
+    b = export_case.build_bundle(case_dir, legacy_raw_accounts=True)
     text = json.dumps(b)
     c = b["case"]
     assert c["case_id"] == "case-tx5121702-20261214T045821Z-3c35"  # alert_id (edge_id) swapped
@@ -397,7 +399,29 @@ def test_orchestrator_key_spellings(case_dir):
 
     path = case_dir / "audit.jsonl"
     path.write_text("\n".join(path.read_text().splitlines()[:-1]) + "\n")
-    assert export_case.build_bundle(case_dir)["audit"]["verified"] is False  # truncation caught
+    assert (
+        export_case.build_bundle(case_dir, legacy_raw_accounts=True)["audit"]["verified"] is False
+    )  # truncation caught
+
+
+def test_raw_account_ids_are_refused(case_dir):
+    """A real (non-fixture) case with raw HI-Small ids predates aliasing: refused by default."""
+    _orchestrator_shape(case_dir)
+    with pytest.raises(ValueError, match="raw account id"):
+        export_case.build_bundle(case_dir)
+
+
+def test_aliased_accounts_pass_the_alias_check():
+    a, b = "40912377:acct3f9a2b4c5d6e", "73406628:acct0b7d19e4c2aa"
+    ok = {
+        "case": {"alert": {"from": a, "to": b}, "accounts": [a, b]},
+        "graph": {"accounts": [{"id": a}, {"id": b}], "transactions": [{"from": a, "to": b}]},
+    }
+    export_case._check_aliased(ok)
+    with pytest.raises(ValueError, match="raw account id"):
+        export_case._check_aliased({**ok, "report": {"narrative_md": "paid 0211050:8088DAF40"}})
+    with pytest.raises(ValueError, match="not an account alias"):
+        export_case._check_aliased({"graph": {"accounts": [{"id": "1:x"}]}})
 
 
 def test_alert_id_anywhere_is_refused():

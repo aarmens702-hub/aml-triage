@@ -199,6 +199,19 @@ def build_injection_set(
         .collect()
     )
     edge_to_tx = dict(zip(tx_map["edge_id"].to_list(), tx_map["tx_id"].to_list(), strict=True))
+    # The alert's parties as agents see them (account aliases, agent/store.py), read from the
+    # agent view by tx_id: the alerts file holds the raw ids, which the view no longer has.
+    parties = (
+        pl.scan_parquet(view)
+        .filter(pl.col("tx_id").is_in(list(edge_to_tx.values())))
+        .select(
+            "tx_id",
+            (pl.col("from_bank") + ":" + pl.col("from_account")).alias("sender"),
+            (pl.col("to_bank") + ":" + pl.col("to_account")).alias("receiver"),
+        )
+        .collect()
+    )
+    party_of = {r[0]: (r[1], r[2]) for r in parties.iter_rows()}
 
     con = connect(":memory:", memory_limit=memory_limit, threads=threads)
     records: list[dict] = []
@@ -210,8 +223,7 @@ def build_injection_set(
             i = len(records)
             alert_id = int(a["edge_id"])
             tx_id = int(edge_to_tx[alert_id])
-            sender = f"{a['from_bank']}:{a['from_account']}"
-            receiver = f"{a['to_bank']}:{a['to_account']}"
+            sender, receiver = party_of[tx_id]
             cutoff = a["timestamp"]
             nbhd = neighbourhood(con, view, sender, receiver, cutoff)
             by_id = {r["tx_id"]: r for r in nbhd}

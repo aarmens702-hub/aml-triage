@@ -256,3 +256,11 @@ def test_reflection_rules(env):
     with pytest.raises(MemoryDenied):
         r = eps.add_reflection(scope(case_id="case-1"), ep["episode_id"], "ok")
         eps.reject_reflection(r["reflection_id"], "case_lead:case-1")
+
+
+def test_episode_never_stores_the_alert_id(env, tmp_path):
+    """The alert id is the raw edge_id (a label leak): not in the episode, not in the file."""
+    cases, mem, eps = env
+    ep = eps.seal_and_record(mem, make_case(cases, "case-1"))
+    assert ep["alert_id"] is None
+    assert b"4242" not in (tmp_path / "memory" / "episodes.sqlite").read_bytes()

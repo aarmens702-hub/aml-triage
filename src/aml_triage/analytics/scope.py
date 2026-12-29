@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from aml_triage.agent.store import TxStore, parse_account
+from aml_triage.agent.store import TxStore, parse_account, round_amount
 from aml_triage.rules.mapping import DEFAULT_RATES, RateTable, UnknownCurrency
 
 # The reply for an account that is unknown, has no past activity, or is outside the case. It
@@ -77,9 +77,9 @@ class Tx:
             "timestamp": ts_str(self.ts),
             "from_account": self.src,
             "to_account": self.dst,
-            "amount_paid": round(self.amount_paid, 2),
+            "amount_paid": round_amount(self.amount_paid, self.payment_currency),
             "payment_currency": self.payment_currency,
-            "amount_received": round(self.amount_received, 2),
+            "amount_received": round_amount(self.amount_received, self.receiving_currency),
             "receiving_currency": self.receiving_currency,
             "payment_format": self.payment_format,
         }
@@ -288,7 +288,7 @@ class CaseScope:
             )
             vol: dict[str, int] = {}
             for acc, currency, total in cur:
-                c = self._cents(round(float(total), 2), currency)
+                c = self._cents(round_amount(total, currency), currency)
                 vol[acc] = vol.get(acc, 0) + (c or 0)
             out: dict[str, dict] = {}
             for acc, n, n_sent, n24, n_round, mx, fresh, ncp in base:

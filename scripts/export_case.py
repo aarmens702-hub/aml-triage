@@ -12,6 +12,9 @@ loosely (several key spellings, missing files are fine) and writes one strict sh
 Privacy rules, enforced here and checked by tests/test_export_case.py:
 - Only allow-listed fields are copied. Accounts appear only as the opaque `<bank>:<account>` ids
   the agents saw. Raw tool arguments are copied only for allow-listed keys (no free-text queries).
+- Accounts are aliases (agent/store.py, `40912377:acct3f9a2b4c5d6e`): a real (non-fixture) bundle
+  that holds a raw HI-Small id (`0211050:8088DAF40`, numbered in generation order, a weak label
+  leak) is refused. Case folders opened before aliasing need `--legacy-raw-accounts`.
 - Never labels: no `is_laundering`, ground-truth typology, `edge_id` or `alert_id` (edge_id is a
   label leak in HI-Small, see docs/agent-harness.md). A final scan refuses to write a bundle that
   contains any forbidden key.
@@ -762,6 +765,34 @@ def _check_clean(obj: Any, path: str = "$") -> None:
             _check_clean(v, f"{path}[{i}]")
 
 
+# A raw HI-Small account key: 3-7 digit bank code, ':' and a 9-hex account number.
+RAW_ACCOUNT_RE = re.compile(r"(?<![0-9A-Za-z])[0-9]{3,7}:[0-9A-F]{9}(?![0-9A-Za-z])")
+ACCOUNT_FIELDS = ("from", "to", "from_account", "to_account", "account", "id")
+
+
+def _check_aliased(bundle: dict) -> None:
+    """Refuse a real bundle with any raw account id, or a graph account that is not an alias."""
+    from aml_triage.agent.store import is_alias
+
+    def walk(x: Any, path: str) -> None:
+        if isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, f"{path}.{k}")
+        elif isinstance(x, list):
+            for i, v in enumerate(x):
+                walk(v, f"{path}[{i}]")
+        elif isinstance(x, str) and RAW_ACCOUNT_RE.search(x):
+            raise ValueError(
+                f"raw account id at {path}: this case predates account aliasing; reopen it on "
+                "the aliased agent view, or export with --legacy-raw-accounts"
+            )
+
+    walk(bundle, "$")
+    for a in (bundle.get("graph") or {}).get("accounts") or []:
+        if not is_alias(a.get("id")):
+            raise ValueError(f"graph account {a.get('id')!r} is not an account alias")
+
+
 def public_case_id(case_id: str, alert_id: int | None, alert_tx: int | None) -> str:
     """The orchestrator names cases `case-<alert_id>-<stamp>-<hex>`, and `alert_id` is the alert's
     `edge_id` (a label leak, docs/agent-harness.md). Swap it for the opaque alert `tx_id`."""
@@ -800,7 +831,10 @@ def build_bundle(
     policies_dir: Path | None = REPO / "policies",
     expected_head: str | None = None,
     fixture: bool | None = None,
+    legacy_raw_accounts: bool = False,
 ) -> dict:
+    """``legacy_raw_accounts`` exports a case folder opened before account aliasing (its ids
+    are raw); otherwise a non-fixture bundle with a raw account id is refused."""
     case_dir = Path(case_dir)
     if not case_dir.is_dir():
         raise FileNotFoundError(f"not a case folder: {case_dir}")
@@ -1113,6 +1147,8 @@ def build_bundle(
             a[k] = None if a[k] is None else round(a[k] - t0, 1)
     _check_clean(bundle)
     _check_no_alert_id(bundle, alert_id)
+    if not is_fixture and not legacy_raw_accounts:
+        _check_aliased(bundle)
     return bundle
 
 
@@ -1175,6 +1211,11 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="mark the bundle as a synthetic fixture",
     )
+    p.add_argument(
+        "--legacy-raw-accounts",
+        action="store_true",
+        help="export a case opened before account aliasing (raw ids; dashboard only)",
+    )
     args = p.parse_args(argv)
 
     bundle = build_bundle(
@@ -1183,6 +1224,7 @@ def main(argv: list[str] | None = None) -> int:
         policies_dir=args.policies,
         expected_head=args.expected_head,
         fixture=args.fixture,
+        legacy_raw_accounts=args.legacy_raw_accounts,
     )
     out = args.out or args.case_dir / "case-bundle.json"
     out.parent.mkdir(parents=True, exist_ok=True)

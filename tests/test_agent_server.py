@@ -18,6 +18,7 @@ from aml_triage.agent.store import (
     FORBIDDEN_COLUMNS,
     MAX_RECORDS,
     TxStore,
+    alias_lookup,
     build_agent_view,
 )
 from aml_triage.data import convert_transactions
@@ -184,18 +185,20 @@ def hub_view(tmp_path_factory):
 
 
 def test_fifty_record_cap_and_truncated_flag(hub_view):
+    al = alias_lookup(hub_view)
+    hub, p1 = al["010:80HUB0001"], al["020:80P000001"]
     s = TxStore(hub_view, None)
     try:
-        r = s.list_transactions("010:80HUB0001", "out", limit=500)
+        r = s.list_transactions(hub, "out", limit=500)
         assert r["returned"] == MAX_RECORDS == len(r["transactions"])
         assert r["total_matching"] == 120 and r["truncated"] is True
         ts = [t["timestamp"] for t in r["transactions"]]
         assert ts == sorted(ts, reverse=True)  # newest first
-        small = s.list_transactions("010:80HUB0001", "out", limit=10)
+        small = s.list_transactions(hub, "out", limit=10)
         assert small["returned"] == 10 and small["truncated"]
-        c = s.counterparties("010:80HUB0001", "out")
+        c = s.counterparties(hub, "out")
         assert c["total_counterparties"] == 70 and c["returned"] == 50 and c["truncated"]
-        one = s.list_transactions("010:80HUB0001", "out", counterparty="020:80P000001")
+        one = s.list_transactions(hub, "out", counterparty=p1)
         assert one["total_matching"] == 2 and one["truncated"] is False
     finally:
         s.close()

@@ -1,5 +1,12 @@
 """Same-owner groups among a case's accounts, from AMLworld's account -> entity registry.
 
+**Aliased accounts** (agent/store.py). Tool servers see account aliases, never raw ids, so they
+read ``data/processed/agent_entities.parquet`` (``account`` alias key, ``owner`` keyed hash,
+``owner_type``), built by ``build_agent_view(..., registry=...)`` or
+``python -m aml_triage.agent.store --registry data/raw/HI-Small_accounts.csv``. The raw CSV
+still works for hand-built views with raw keys (tests), but is refused for aliased accounts: it
+would match nothing and silently report every account as not in the registry.
+
 The registry (``data/raw/HI-Small_accounts.csv``, fetched by ``scripts/download.sh --accounts``)
 maps each account (``Bank ID``, ``Account Number``) to its owning entity (``Entity ID``,
 ``Entity Name`` such as ``"Corporation #33520"``). It is ground truth from the data generator,
@@ -21,11 +28,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from aml_triage.agent.store import parse_account
+from aml_triage.agent.store import ENTITY_COLUMNS, ENTITY_VIEW_NAME, is_alias, parse_account
 from aml_triage.db import connect, q
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_REGISTRY = REPO_ROOT / "data" / "raw" / "HI-Small_accounts.csv"
+RAW_REGISTRY = REPO_ROOT / "data" / "raw" / "HI-Small_accounts.csv"
+DEFAULT_REGISTRY = REPO_ROOT / "data" / "processed" / ENTITY_VIEW_NAME
+BUILD_HINT = (
+    "build it with: python -m aml_triage.agent.store --registry data/raw/HI-Small_accounts.csv "
+    "(fetch the CSV with scripts/download.sh --accounts)"
+)
 REGISTRY_COLUMNS = ("Bank ID", "Account Number", "Entity ID", "Entity Name")
 OWNER_TYPES = frozenset(
     {"Corporation", "Partnership", "Sole Proprietorship", "Individual", "Country", "Direct"}
@@ -42,15 +54,44 @@ class OwnerGroups:
     not_in_registry: tuple[str, ...]
 
 
+def _rows_from_entity_view(p: Path, accounts: frozenset[str]) -> list[tuple[str, str, str]]:
+    con = connect(":memory:", memory_limit="256MB", threads=1)
+    try:
+        cols = [
+            r[0] for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet({q(p)})").fetchall()
+        ]
+        if tuple(cols) != ENTITY_COLUMNS:
+            raise ValueError(f"{p} is not an aliased entity view: columns {cols}")
+        con.execute("CREATE TEMP TABLE ca (k VARCHAR)")
+        con.executemany("INSERT INTO ca VALUES (?)", [(a,) for a in sorted(accounts)])
+        return con.execute(
+            f"SELECT e.account, e.owner, e.owner_type FROM read_parquet({q(p)}) e "
+            "JOIN ca ON ca.k = e.account"
+        ).fetchall()
+    finally:
+        con.close()
+
+
 def load_owner_groups(path: str | Path, accounts: frozenset[str]) -> OwnerGroups:
     """Read the registry rows of ``accounts`` only and build opaque groups.
 
-    Bank ids are matched without leading zeros (the registry drops them: ``"010"`` is ``10``).
+    ``path`` is the aliased entity view (``.parquet``, production) or, for raw-keyed accounts
+    only, the AMLworld CSV (bank ids matched without leading zeros: ``"010"`` is ``10``).
     """
     p = Path(path)
     if not p.exists():
+        if p.suffix == ".parquet":
+            raise FileNotFoundError(f"entity view {p} not found; {BUILD_HINT}")
         raise FileNotFoundError(
             f"entity registry {p} not found; fetch it with scripts/download.sh --accounts"
+        )
+    if p.suffix == ".parquet":
+        rows = _rows_from_entity_view(p, accounts)
+        return _groups(rows, accounts)
+    if any(is_alias(a) for a in accounts):
+        raise ValueError(
+            f"{p} holds raw account ids but this case uses account aliases; pass the aliased "
+            f"entity view instead ({BUILD_HINT})"
         )
     con = connect(":memory:", memory_limit="256MB", threads=1)
     try:
@@ -78,6 +119,10 @@ def load_owner_groups(path: str | Path, accounts: frozenset[str]) -> OwnerGroups
         ).fetchall()
     finally:
         con.close()
+    return _groups(rows, accounts)
+
+
+def _groups(rows: list[tuple[str, str, str | None]], accounts: frozenset[str]) -> OwnerGroups:
     by_entity: dict[str, set[str]] = {}
     etype: dict[str, str] = {}
     for k, eid, t in rows:
