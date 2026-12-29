@@ -55,6 +55,7 @@ from aml_triage.rules.mapping import (
     UnknownCurrency,
 )
 from aml_triage.rules.obligations import (
+    CASE_SET,
     DEFAULT_MAX_CHECKER_TRANSACTIONS,
     CaseTooLarge,
     reporting_obligations,
@@ -69,44 +70,87 @@ DESCRIPTION = (
     "large virtual currency (LVCTR, Bitcoin format), single or 24-hour aggregate, $10,000 or "
     "more in CAD. Each duty has its transaction ids, CAD total, 24-hour window, deadline, "
     "FINTRAC rule reference and a citation id ('rule:<id>'); cite it for any statement that "
-    "something is reportable. needs_human lists judgement items a person must decide "
-    "(possible structuring across a 24-hour window boundary, an exemption relied on, a "
-    "directive country); they are never verdicts and 'no_obligation_found' with needs_human "
-    "items is not 'no duty'. data_warnings lists missing data (EFTR not evaluated because the "
+    "something is reportable. Each duty and item has relevance 'alert_party' (it concerns the "
+    "alert's sender or receiver: open_duties, needs_human_count) or 'case' (routine reporting "
+    "for other case accounts, not this alert's decision: case_set_open_duties, "
+    "case_set_needs_human, summarised in duty_summary). needs_human lists judgement groups a "
+    "person must decide (possible structuring across a 24-hour window boundary, one group per "
+    "party with its tx count, CAD total and example ids; an exemption relied on; a directive "
+    "country); they are never verdicts and 'no_obligation_found' with needs_human items is "
+    "not 'no duty'. data_warnings lists missing data (EFTR not evaluated because the "
     "data has no countries, cash or Bitcoin with an out-of-case counterparty): state them in "
     "the report; they do not block a low-priority recommendation. "
-    "Takes no case argument: the case is fixed. response_format='concise' drops the full "
-    "transaction records and rule details."
+    "Takes no case argument: the case is fixed. response_format='concise' lists the "
+    "alert-party duties in full and only summarises the others."
 )
 _RO = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 _CONCISE_DUTY = (
     "id",
     "cite",
     "duty",
+    "relevance",
     "transaction_ids",
+    "n_transactions",
     "total_cad",
     "window",
     "deadline",
 )
+_CONCISE_GROUP = (  # the reason text is given once per kind in needs_human_reasons
+    "kind",
+    "relevance",
+    "party",
+    "n_items",
+    "n_transactions",
+    "total_cad",
+    "window",
+    "transaction_ids",
+    "truncated",
+)
+_CONCISE_WARNING = ("kind", "reason", "transaction_ids", "n_transactions")
 _CONCISE_TX = ("tx_id", "timestamp", "from_account", "to_account", "cad")
+CONCISE_MAX_GROUPS = 50
+CONCISE_MAX_TX = 100  # cited records returned; the rest are counted (get_transaction has them)
 
 
 def shape(out: dict[str, Any], response_format: str) -> dict[str, Any]:
+    """Concise: every alert-party duty in full, the other in-case duties only as the
+    ``duty_summary`` (count and CAD by duty type, top 5 by amount), judgement groups (alert party
+    first, capped) and only the transactions those cite. Counts are always the true ones."""
     if response_format != CONCISE:
         return out
+    alert = [d for d in out["duties"] if d.get("relevance") != CASE_SET]
+    groups = out["needs_human"][:CONCISE_MAX_GROUPS]
+    warnings = out.get("data_warnings", [])
+    top = (out.get("duty_summary") or {}).get(CASE_SET, {}).get("top") or []
+    cited: set[int] = set()
+    for x in [*alert, *groups, *warnings, *top]:
+        cited.update(x.get("transaction_ids") or [])
+    alert_ids = {i for x in [*alert, *groups] if x.get("relevance") != CASE_SET
+                 for i in x.get("transaction_ids") or []}  # fmt: skip
+    alert_tx = out.get("alert_tx_id")
+    by_id = {t["tx_id"]: t for t in out["transactions"]}
+    keep = sorted(
+        (i for i in cited if i in by_id),
+        key=lambda i: (i != alert_tx, i not in alert_ids, -int(by_id[i]["cad_cents"]), i),
+    )[:CONCISE_MAX_TX]
+    keep_set = set(keep)
     return {
         **out,
         "response_format": CONCISE,
-        "duties": [{k: d[k] for k in _CONCISE_DUTY if k in d} for d in out["duties"]],
-        "needs_human": [
-            {k: n[k] for k in ("kind", "reason", "transaction_ids", "n_transactions") if k in n}
-            for n in out["needs_human"]
+        "case_set_duty_ids": None,  # detailed format only (ids of every case-set duty)
+        "duties": [{k: d[k] for k in _CONCISE_DUTY if k in d} for d in alert],
+        "duties_listed": len(alert),
+        "duties_omitted": int(out.get("total_open_duties", len(out["duties"]))) - len(alert),
+        "needs_human": [{k: n[k] for k in _CONCISE_GROUP if k in n} for n in groups],
+        "needs_human_reasons": {n["kind"]: n.get("reason") for n in out["needs_human"]},
+        "needs_human_omitted": int(out.get("needs_human_omitted", 0))
+        + len(out["needs_human"])
+        - len(groups),
+        "data_warnings": [{k: n[k] for k in _CONCISE_WARNING if k in n} for n in warnings],
+        "transactions": [
+            {k: t[k] for k in _CONCISE_TX} for t in out["transactions"] if t["tx_id"] in keep_set
         ],
-        "data_warnings": [
-            {k: n[k] for k in ("kind", "reason", "transaction_ids", "n_transactions") if k in n}
-            for n in out.get("data_warnings", [])
-        ],
-        "transactions": [{k: t[k] for k in _CONCISE_TX} for t in out["transactions"]],
+        "transactions_omitted": len(cited) - len(keep),
         "provenance": {
             k: out["provenance"][k] for k in ("amlrules_version", "input_sha256", "checker_sha256")
         },
@@ -196,22 +240,26 @@ def build_server(
                 f"reporting obligations could not be computed: {exc}. Duties are NOT checked "
                 "for this case; retrying will not help, report it as an open issue.",
             ) from exc
+        res = shape(out, response_format)
         rec.update(
             ms=round((time.perf_counter() - t0) * 1000, 1),
             duties_checked=True,
             status=out["status"],
             open_duties=out["open_duties"],
             needs_human=out["needs_human_count"],
+            case_set_open_duties=out["case_set_open_duties"],
+            case_set_needs_human=out["case_set_needs_human"],
+            needs_human_items=out["needs_human_items"],
             data_warnings=out["data_warnings_count"],
-            duty_ids=[d["id"] for d in out["duties"]],
-            needs_human_kinds=[n["kind"] for n in out["needs_human"]],
+            duty_ids=[d["id"] for d in out["duties"] if d.get("relevance") != CASE_SET],
+            needs_human_kinds=sorted({n["kind"] for n in out["needs_human"]}),
             data_warning_kinds=[n["kind"] for n in out["data_warnings"]],
-            returned_tx_ids=[t["tx_id"] for t in out["transactions"]],
+            returned_tx_ids=[t["tx_id"] for t in res["transactions"]],
             input_sha256=out["provenance"]["input_sha256"],
             checker_sha256=out["provenance"]["checker_sha256"],
         )
         ledger.write(rec)
-        return shape(out, response_format)
+        return res
 
     return mcp
 

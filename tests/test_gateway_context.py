@@ -503,6 +503,52 @@ def test_data_warnings_never_reach_the_facts():
     assert gw_mod.case_facts_from_duty_check(failed)["duties_checked"] is False
 
 
+def test_only_alert_party_duties_and_groups_reach_the_facts():
+    """Lead decision 2026-12-29: duties and judgement groups on other case accounts are
+    informational (case_set_*); only the alert parties' ones become Cedar facts."""
+    base = {"status": "obligations_found", "duties_checked": True, "data_warnings": [],
+            "case_set_needs_human": 0}  # fmt: skip
+    case_duty = {"id": "LCTR:1:beneficiary:9:x", "duty": "LCTR", "relevance": "case"}
+    only_case = duties.summarise(
+        {
+            **base,
+            "duties": [case_duty],
+            "open_duties": 0,
+            "case_set_open_duties": 523,
+            "needs_human": [],
+            "needs_human_count": 0,
+        }  # fmt: skip
+    )
+    facts = gw_mod.case_facts_from_duty_check(only_case, 30)
+    assert facts["open_duties"] == 0 and facts["needs_human"] == 0
+    assert only_case["case_set_open_duties"] == 523 and duties.blocking(only_case) is None
+    alert = duties.summarise(
+        {
+            **base,
+            "duties": [case_duty, {**case_duty, "id": "a", "relevance": "alert_party"}],
+            "open_duties": 1,
+            "case_set_open_duties": 523,
+            "needs_human": [],
+            "needs_human_count": 0,
+        }  # fmt: skip
+    )
+    assert gw_mod.case_facts_from_duty_check(alert)["open_duties"] == 1
+    straddle = duties.summarise(
+        {
+            **base,
+            "duties": [case_duty],
+            "open_duties": 0,
+            "case_set_open_duties": 523,
+            "needs_human": [{"kind": "window_straddle", "relevance": "alert_party"}],
+            "needs_human_count": 1,
+        }  # fmt: skip
+    )
+    assert gw_mod.case_facts_from_duty_check(straddle)["needs_human"] == 1
+    # an item whose relevance is missing or unknown counts as the alert's (fail-safe)
+    odd = duties.summarise({**base, "duties": [{**case_duty, "relevance": "??"}]})
+    assert gw_mod.case_facts_from_duty_check(odd)["open_duties"] == 1
+
+
 # ---- recommend_low_priority through the gateway -------------------------------------------------
 
 

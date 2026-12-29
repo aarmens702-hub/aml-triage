@@ -60,16 +60,24 @@ export function ObligationsPanel({ bundle, onSelectAccount }: {
           {o.error ? <p className="bad small">The duty check failed: {o.error}</p> : null}
           <div className="tiles">
             <div className="tile">
-              <div className="tile-label">Open duties</div>
+              <div className="tile-label">Open duties (alert)</div>
               <div className="tile-value">{o.open_duties ?? "–"}</div>
               <div className="tile-sub">
-                {o.n_alert_party_duties != null ? `${o.n_alert_party_duties} on the alert's parties` : "reporting duties"}
+                {o.case_set_open_duties != null
+                  ? `+ ${o.case_set_open_duties} on other case accounts (routine, not this alert's decision)`
+                  : o.n_alert_party_duties != null
+                    ? `${o.n_alert_party_duties} on the alert's parties`
+                    : "reporting duties"}
               </div>
             </div>
             <div className="tile">
               <div className="tile-label">Need a human</div>
               <div className="tile-value">{o.needs_human_count ?? "–"}</div>
-              <div className="tile-sub">judgement items</div>
+              <div className="tile-sub">
+                {o.case_set_needs_human != null
+                  ? `judgement groups on the alert's parties (+ ${o.case_set_needs_human} elsewhere)`
+                  : "judgement items"}
+              </div>
             </div>
             <div className="tile">
               <div className="tile-label">Data warnings</div>

@@ -18,8 +18,11 @@ Besides the ledger checks, three claim rules (the wiring round, docs/workflow.md
 
 - a sentence saying there is no reporting duty fails unless the duty check ran and found no duty
   and nothing that needs a human (``unsupported_no_duty_claim``); a sentence saying something is
-  reportable needs a ``rule:<id>`` citation (``duty_claim_without_rule``), and every ``rule:<id>``
-  must be a duty of this case's check (``unknown_rule``);
+  reportable (or states a positive number of duties) needs a ``rule:<id>`` citation
+  (``duty_claim_without_rule``), every ``rule:<id>`` must be a duty of this case's check
+  (``unknown_rule``), stated counts of duties or judgement groups must be the check's
+  (``duty_count_mismatch``), and with duties on other case accounts a "no duty" sentence must say
+  it is about the alert (``no_duty_ignores_case_set``);
 - every ``ref:<doc>#<section>`` must resolve in the pinned reference corpus (``unknown_reference``;
   ``unchecked_reference`` when no index is available);
 - model output is never evidence: a sentence that cites a record, a rule or a reference may not
@@ -68,6 +71,8 @@ Lookup = Callable[[int], Mapping[str, Any] | None]
 #   rounding to the precision written, the amount_paid or amount_received of one cited record,
 #   or the sum or the mean of those amounts over the records cited in the sentence.
 #
+# Citation tokens ([tx:ID], rule:<id>, ref:<doc>#<section>) are blanked first: what is inside them
+# is an id, not a stated account or amount.
 # Dates and times, citation ids, account ids, percentages and numbers followed by a scale word
 # (k, m, million, thousand, bn, billion) are not treated as amounts. Bare integers without a
 # currency marker ("three payments", "15 transactions") are not checked. Sentences without a
@@ -99,9 +104,23 @@ _CURRENCY_AMOUNT = re.compile(
 )
 
 
+# Citation tokens: [tx:ID], rule:<duty id> and ref:<doc>#<section>. Their insides are ids, never
+# stated facts (a duty id such as rule:LCTR:19237:beneficiary:00752376:acct333e58bb9bdb holds a
+# window index and the aggregation party), so they are blanked before accounts and amounts are
+# read. Nothing is lost: rule ids are checked against the duty check (unknown_rule), ref ids
+# against the reference corpus and tx ids against the ledger.
+_TOKEN_RE = re.compile(
+    r"\[tx:[0-9]+\]|\brule:[A-Za-z0-9][A-Za-z0-9_.:\-]*|\bref:[A-Za-z0-9][A-Za-z0-9_#.\-]*", re.I
+)
+
+
+def _strip_tokens(sentence: str) -> str:
+    return _TOKEN_RE.sub(" ", sentence)
+
+
 def _amounts_in(sentence: str) -> list[tuple[str, float, int]]:
     """(as written, value, decimals written) for each amount in a sentence (see above)."""
-    s = CITE_RE.sub(" ", sentence)
+    s = _strip_tokens(sentence)
     s = _PROSE_ACCOUNT.sub(" ", s)
     s = _DATETIME.sub(" ", s)
     out: list[tuple[str, float, int]] = []
@@ -144,7 +163,7 @@ def _fact_issues(
     issues: list[Issue] = []
     accounts = {str(r.get(k) or "").lower() for r in recs for k in ("from_account", "to_account")}
     accounts |= {str(a).lower() for a in extra_accounts}
-    for m in _PROSE_ACCOUNT.finditer(CITE_RE.sub(" ", sentence)):
+    for m in _PROSE_ACCOUNT.finditer(_strip_tokens(sentence)):
         if m.group(0).lower() not in accounts:
             issues.append(Issue("narrative_mismatch", tx_id=tx_id, field="account",
                                 stated=m.group(0), claim_id=claim_id))  # fmt: skip
@@ -200,6 +219,78 @@ REPORTABLE_RE = re.compile(
     |\btriggers?\s+(?:a|an)\s+{_DUTY_WORDS}""",
     re.I | re.X,
 )
+# Counts of duties and judgement groups stated in prose ("523 LCTR duties", "74 window_straddle
+# groups"). Each must be one the duty check gives (``duties.stated_counts``): the alert parties'
+# count, the other case accounts' count or their sum (for groups also the raw Lean item count). A
+# sentence stating a positive duty count states an obligation, so it needs a rule:<id> too.
+_COUNT = r"(?<![0-9A-Za-z.,:])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\s+"
+_COUNT_ADJ = r"(?:(?:open|other|further|more|routine|separate|case[- ]set|alert[- ]party)\s+)*"
+DUTY_COUNT_RE = re.compile(
+    rf"""{_COUNT}{_COUNT_ADJ}(?:(LCTR|LVCTR|EFTR)s?\s+)?(?:reporting\s+)?
+    (?:duties|duty|obligations?|(?<=[A-Z]\s)reports?)\b""",
+    re.I | re.X,
+)
+NEEDS_COUNT_RE = re.compile(
+    rf"""{_COUNT}{_COUNT_ADJ}(?:window[_ -]straddle|needs[_ -]human|judge?ment)\s+
+    (?:items?|groups?)\b""",
+    re.I | re.X,
+)
+_ALERT_WORD = re.compile(r"\balert\b", re.I)
+
+
+_MONEY_BEFORE = re.compile(rf"(?:[$\u20ac\u00a3]|\b(?:{_CURRENCY_WORDS}))\s*$", re.I)
+
+
+def _int(raw: str) -> int:
+    return int(raw.replace(",", ""))
+
+
+def _counts(rx: re.Pattern[str], s: str) -> list[re.Match[str]]:
+    """Count phrases in ``s``, leaving out amounts ("the CAD 10,000 duty threshold")."""
+    return [m for m in rx.finditer(s) if not _MONEY_BEFORE.search(s[: m.start(1)])]
+
+
+def _positive_duty_count(sentence: str) -> re.Match[str] | None:
+    s = _strip_tokens(sentence)
+    return next((m for m in _counts(DUTY_COUNT_RE, s) if _int(m.group(1)) > 0), None)
+
+
+def count_issues(
+    sentence: str, duties: Mapping[str, Any] | None, claim_id: int | None = None
+) -> list[Issue]:
+    """Stated duty / judgement-group counts vs the duty check (``duty_count_mismatch``)."""
+    if not duties or not duties.get("duties_checked"):
+        return []
+    allowed = D.stated_counts(duties)
+    s = _strip_tokens(sentence)
+    out: list[Issue] = []
+    for m in _counts(DUTY_COUNT_RE, s):
+        key = m.group(2).upper() if m.group(2) else "duties"
+        ok = allowed.get(key, {0})
+        if _int(m.group(1)) not in ok:
+            out.append(Issue("duty_count_mismatch", stated=m.group(0).strip(),
+                             actual=sorted(ok), claim_id=claim_id))  # fmt: skip
+    for m in _counts(NEEDS_COUNT_RE, s):
+        ok = allowed["needs_human"]
+        if _int(m.group(1)) not in ok:
+            out.append(Issue("duty_count_mismatch", stated=m.group(0).strip(),
+                             actual=sorted(ok), claim_id=claim_id))  # fmt: skip
+    return out
+
+
+def _no_duty_issue(
+    sentence: str, stated: str, duties: Mapping[str, Any] | None, claim_id: int | None = None
+) -> Issue | None:
+    """A "no duty" sentence: unsupported unless the check allows it; when the other case
+    accounts have duties or groups, it must say it is about the alert."""
+    if not D.supports_no_duty(duties):
+        return Issue("unsupported_no_duty_claim", stated=stated, claim_id=claim_id)
+    n = D.case_set_count(duties)
+    if n and not _ALERT_WORD.search(sentence):
+        return Issue("no_duty_ignores_case_set", stated=stated, actual=n, claim_id=claim_id)
+    return None
+
+
 MODEL_OUTPUT_RE = re.compile(
     r"""\bp_laundering\b
     |\bcalibrated\s+(?:probability|p)\b
@@ -245,17 +336,22 @@ def claim_issues(
         issues.append(Issue("model_output_citation", stated=m.group(0)))
     for sentence in _sentences(narrative):
         no_duty = NO_DUTY_RE.search(sentence)
-        if no_duty and not D.supports_no_duty(duties):
-            issues.append(Issue("unsupported_no_duty_claim", stated=no_duty.group(0)))
-        elif not no_duty and REPORTABLE_RE.search(sentence) and not RULE_RE.search(sentence):
-            issues.append(
-                Issue("duty_claim_without_rule", stated=REPORTABLE_RE.search(sentence).group(0))
-            )
+        states = REPORTABLE_RE.search(sentence) or _positive_duty_count(sentence)
+        if no_duty:
+            if (bad := _no_duty_issue(sentence, no_duty.group(0), duties)) is not None:
+                issues.append(bad)
+        elif states and not RULE_RE.search(sentence):
+            issues.append(Issue("duty_claim_without_rule", stated=states.group(0).strip()))
+        issues += count_issues(sentence, duties)
         cites = CITE_RE.search(sentence) or RULE_RE.search(sentence) or REF_RE.search(sentence)
         mo = MODEL_OUTPUT_RE.search(sentence)
         if cites and mo:
             issues.append(Issue("model_output_as_evidence", stated=mo.group(0)))
     return issues
+
+
+# legacy (prose) issues with their own text, whose kind claims mode also uses with a claim id
+_LEGACY_TEXT_KINDS = frozenset({"duty_claim_without_rule"})
 
 
 @dataclass(frozen=True)
@@ -265,7 +361,7 @@ class Issue:
     #            duplicate_citation | malformed_field | no_fields_stated | narrative_mismatch |
     #            unsupported_no_duty_claim | duty_claim_without_rule | unknown_rule |
     #            unknown_reference | unchecked_reference | model_output_as_evidence |
-    #            model_output_citation
+    #            model_output_citation | duty_count_mismatch | no_duty_ignores_case_set
     #            claims-first (CLAIM_ISSUE_TEXT): malformed_claim | duplicate_claim | ...
     tx_id: int | None = None
     field: str | None = None
@@ -280,7 +376,9 @@ class Issue:
         return {**d, "text": self.describe()}
 
     def describe(self) -> str:
-        if self.kind in CLAIM_ISSUE_TEXT:
+        if self.kind in CLAIM_ISSUE_TEXT and not (
+            self.claim_id is None and self.kind in _LEGACY_TEXT_KINDS
+        ):
             return _describe_claim_issue(self)
         if self.kind == "not_in_ledger":
             return f"[tx:{self.tx_id}] is cited but is not in the evidence ledger"
@@ -328,7 +426,20 @@ class Issue:
         if self.kind == "duty_claim_without_rule":
             return (
                 f"the narrative says {self.stated!r} without a rule:<id> citation; cite the duty "
-                "from the duty check"
+                "from the duty check (with many duties, summarise the counts as given and cite "
+                "at least one rule id in the same sentence)"
+            )
+        if self.kind == "duty_count_mismatch":
+            return (
+                f"the narrative says {self.stated!r}, but the duty check's counts are "
+                f"{self.actual} (the alert parties', the other case accounts', or both); copy "
+                "the counts as given"
+            )
+        if self.kind == "no_duty_ignores_case_set":
+            return (
+                f"the narrative says {self.stated!r}, but the duty check found {self.actual} "
+                "duties or items on other case accounts; say there is no duty for the alert "
+                "parties and summarise the others"
             )
         if self.kind == "unknown_rule":
             return f"{self.stated} is not a duty found by this case's reporting-duty check"
@@ -1173,7 +1284,7 @@ def check_claims_draft(
             if c.kind == "duty" and c.model.status == "obligation"
             for r in c.model.rule_ids
         }
-        for r in sorted(D.duty_ids(duties) - claimed):
+        for r in sorted(D.alert_duty_ids(duties) - claimed):  # case-set ones are summarised
             issues.append(Issue("duty_omitted", stated=f"rule:{r}"))
         if duties.get("needs_human_count") and not any(
             c.kind == "duty" and c.model.status == "needs_human" for c in ck.claims.values()
@@ -1294,10 +1405,8 @@ def _sentence_issues(raw: Any, ck: _ClaimChecker, duties: Mapping[str, Any] | No
         no_duty = NO_DUTY_RE.search(text)
         duty_cl = [c.model for c in cited if c.kind == "duty"]
         if no_duty:
-            if not D.supports_no_duty(duties):
-                issues.append(
-                    Issue("unsupported_no_duty_claim", stated=no_duty.group(0), claim_id=first)
-                )
+            if (bad := _no_duty_issue(text, no_duty.group(0), duties, first)) is not None:
+                issues.append(bad)
             elif not any(d.status == "none" for d in duty_cl):
                 issues.append(
                     Issue("duty_sentence_without_claim", stated=no_duty.group(0), claim_id=first)
@@ -1306,6 +1415,13 @@ def _sentence_issues(raw: Any, ck: _ClaimChecker, duties: Mapping[str, Any] | No
             d.status == "obligation" for d in duty_cl
         ):
             issues.append(Issue("duty_sentence_without_claim", stated=rep.group(0), claim_id=first))
+        elif (cnt := _positive_duty_count(text)) and not duty_cl:
+            # a count of duties (the case-set summary too) rests on a duty claim of any status;
+            # the count itself is checked by count_issues
+            issues.append(
+                Issue("duty_sentence_without_claim", stated=cnt.group(0).strip(), claim_id=first)
+            )
+        issues += count_issues(text, duties, first)
         recs: dict[int, Mapping[str, Any]] = {}
         amounts: list[float] = []
         accounts: list[str] = []

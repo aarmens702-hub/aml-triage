@@ -81,6 +81,13 @@ def duties(monkeypatch):
         res["needs_human"] = list(needs_human)
         res["open_duties"] = len(duties)
         res["needs_human_count"] = len(needs_human)
+        if any("relevance" in x for x in [*duties, *needs_human]):  # a relevance-aware server
+            case_d = [d for d in duties if d.get("relevance") == "case"]
+            case_n = [n for n in needs_human if n.get("relevance") == "case"]
+            res["open_duties"] = len(duties) - len(case_d)
+            res["needs_human_count"] = len(needs_human) - len(case_n)
+            res["case_set_open_duties"] = len(case_d)
+            res["case_set_needs_human"] = len(case_n)
         res["status"] = "obligations_found" if duties else "no_obligation_found"
         if warnings is not None:
             res["data_warnings"] = list(warnings)
@@ -264,9 +271,55 @@ def test_data_warnings_never_block_and_appear_in_the_report(tmp_path, authority,
         "duties_checked": True,
         "open_duties": 0,
         "needs_human": 0,
+        "case_set_open_duties": 0,
+        "case_set_needs_human": 0,
         "n_data_warnings": 1,
         "duty_ids": [],
     }
+
+
+CASE_DUTY = {**DUTY, "id": "lctr-case-01", "cite": "rule:lctr-case-01", "relevance": "case"}
+CASE_STRADDLE = {**STRADDLE, "relevance": "case"}
+
+
+@pytest.mark.parametrize(
+    "kw, rec, source",
+    [
+        ({"duties": [CASE_DUTY]}, "low_priority_for_review", "case_lead"),
+        ({"needs_human": [CASE_STRADDLE]}, "low_priority_for_review", "case_lead"),
+        (
+            {"duties": [CASE_DUTY, {**DUTY, "relevance": "alert_party"}]},
+            "escalate_for_review",
+            "fail_safe:reporting_duties",
+        ),
+        (
+            {"duties": [CASE_DUTY], "needs_human": [{**STRADDLE, "relevance": "alert_party"}]},
+            "escalate_for_review",
+            "fail_safe:reporting_duties",
+        ),
+    ],
+    ids=["case-duty-only", "case-straddle-only", "alert-duty", "alert-straddle"],
+)
+def test_only_alert_party_duties_block_low_priority(
+    tmp_path, authority, keys, duties, kw, rec, source
+):
+    """Lead decision 2026-12-29: duties and judgement groups on other case accounts are
+    reported but never block; any alert-party duty or judgement group does (the signed case
+    facts, the Cedar gate and the Python fail-safe all read the alert-party counts)."""
+    duties(**kw)
+    result, _ = run_legacy(tmp_path, authority, keys)
+    r = result.report
+    validate_report(r)
+    assert r["recommendation"] == rec and r["recommendation_source"] == source
+    ob = r["obligations"]
+    assert ob["case_set_open_duties"] + ob["case_set_needs_human"] == 1
+    facts = r["case_facts"]  # what the signed case_facts.json (and so Cedar) holds
+    blocked = rec != "low_priority_for_review"
+    assert bool(facts["open_duties"] or facts["needs_human"]) is blocked
+    if not blocked:  # the Cedar gate itself allowed it, from the signed facts
+        assert r["low_priority_gate"]["allowed"] and r["low_priority_gate"]["decision"] == "allow"
+    md = result.report_md_path.read_text()
+    assert "Other case accounts (routine reporting, not this alert's decision" in md
 
 
 def test_old_needs_human_data_items_are_split_into_warnings(tmp_path, authority, keys, duties):

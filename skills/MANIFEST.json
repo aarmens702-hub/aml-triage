@@ -8,19 +8,19 @@
     "pattern_specialist/layering-signatures/SKILL.md": "sha256:b1b29ed9d909b1089c5436cfddb2a5798e8a21cd9b3a1c018c311f02d827e05e",
     "pattern_specialist/none-or-unsure/SKILL.md": "sha256:4c4db183032e58e12924d05fd4a99704c85d49e4cb772cee8ca82a7b526b4146",
     "report_writer/cite-evidence/SKILL.md": "sha256:119a7db4aee32b2c407eb98a463f29efcfd2e45cd346cfe7b3c38060e2eb4951",
-    "report_writer/state-reporting-duties/SKILL.md": "sha256:78a891fe2933249baccea8d358ec3e2bf2e0dce3b09acbb356519d7427e690d4",
+    "report_writer/state-reporting-duties/SKILL.md": "sha256:e97850980fd24d4d700367e46322d49283eb8373bfd7f1bcae86cf669a606e3a",
     "report_writer/str-narrative-structure/SKILL.md": "sha256:1e3638818155dd88e0fad1fbd4855ffc8ab353dbdf45bc93fe51588ae86b3ebb",
     "transaction_analyst/currency-normalise/SKILL.md": "sha256:edda87cc095a7fa6c1a5e8d456161ec176440adf0eaf4581b29b0b82f5ba3638",
-    "transaction_analyst/read-reporting-obligations/SKILL.md": "sha256:4bda49483d98e57708420e74545571e93035d762556499731534b89feb9ce362",
+    "transaction_analyst/read-reporting-obligations/SKILL.md": "sha256:3d5999664279040cff8abd052576e52e65c0abb7b214b546baf5eb6ecf8e5a6c",
     "transaction_analyst/structuring-check/SKILL.md": "sha256:e8cd96461529c644d555e53bbec591a4d7f0dcba5e19893c67ac7536ebbe6352",
     "transaction_analyst/trace-cycle/SKILL.md": "sha256:e64957aa77216f46629bfc2da10dc5a920356edbe5c0ea70c653a9a0e78e4751",
     "transaction_analyst/trace-fan-out/SKILL.md": "sha256:ad858ce2e528c4bb3294d60526d1e7b272a0244cfb85a3cb3e2f8eaa24240960",
     "verifier/check-cited-fields/SKILL.md": "sha256:cb1ee7284482fde70583e5488c8f88c7fe9cb2aa82f83b465b554af7b76b38b3",
-    "verifier/recheck-duties-and-amounts/SKILL.md": "sha256:2073014d2cdd251f841ea4dc70977b0a26de596c9fddc582327e8e96c2bf7bff",
+    "verifier/recheck-duties-and-amounts/SKILL.md": "sha256:cd7b47aa2b9c9701fa09065f30dedebd0ba97648420071b1a9ca3a59bc536b7e",
     "verifier/verify-typology-blind/SKILL.md": "sha256:f880a7ca5b2abbd72f5e5c6a942f896c6fd8f75c4db4b50b8bde5e7464ad88ec",
     "verifier/verify-typology-blind/references/graded-examples.md": "sha256:42480b459491e114c637aab49d3099612e5e0dbde7b15c9ead35ce61429dc1df"
   },
-  "pinned_at": "2026-12-29T09:58:01.266277+00:00",
+  "pinned_at": "2026-12-29T11:07:18.881335+00:00",
   "pinned_by": "lead-review",
   "version": 1
 }

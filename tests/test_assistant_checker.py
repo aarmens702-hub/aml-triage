@@ -98,3 +98,167 @@ def test_ledger_ids_from_tool_server_ledgers(tmp_path):
         + "\nnot json\n"
     )
     assert ledger_tx_ids(p, tmp_path / "missing.jsonl", extra=[42]) == {1, 2, 9, 42}
+
+
+# ---- rule ids, duty counts and case-set duties (real case case-20261229T103951Z-5261cb4d24a0) ---
+
+from aml_triage.assistant import duties as D  # noqa: E402
+from aml_triage.assistant.checker import claim_issues  # noqa: E402
+
+ORIG, BEN = "29449287:acct257d04a6f431", "29560175:acct53aa76a052bf"
+REAL = {
+    t["tx_id"]: t
+    for t in (
+        {"tx_id": 13969, "timestamp": "2022-09-01 00:01", "from_account": ORIG,
+         "to_account": "00752376:acct333e58bb9bdb", "amount_paid": 19009.42,
+         "payment_currency": "Euro", "amount_received": 19009.42, "receiving_currency": "Euro",
+         "payment_format": "Cash"},
+        {"tx_id": 14012, "timestamp": "2022-09-01 00:01", "from_account": ORIG,
+         "to_account": "77531081:acct64ecfe99fe2d", "amount_paid": 0.91,
+         "payment_currency": "Euro", "amount_received": 0.91, "receiving_currency": "Euro",
+         "payment_format": "Cash"},
+        {"tx_id": 4549180, "timestamp": "2022-09-09 11:59", "from_account": ORIG,
+         "to_account": BEN, "amount_paid": 14163.31, "payment_currency": "Euro",
+         "amount_received": 14163.31, "receiving_currency": "Euro", "payment_format": "Cash"},
+    )
+}  # fmt: skip
+ALERT_DUTY = f"LCTR:19245:conductor:{ORIG}"
+CASE_DUTY = "LCTR:19237:beneficiary:00752376:acct333e58bb9bdb"
+
+
+def _real_check(alert_duties=11, case_duties=523, groups=74):
+    """A duty check shaped like that case's (new tool format: true counts, capped lists)."""
+    duty = {"id": ALERT_DUTY, "cite": f"rule:{ALERT_DUTY}", "duty": "LCTR",
+            "relevance": "alert_party", "transaction_ids": [4549180], "n_transactions": 172,
+            "total_cad": "65788654.15", "deadline": "2022-09-16"}  # fmt: skip
+    top = {"id": CASE_DUTY, "cite": f"rule:{CASE_DUTY}", "duty": "LCTR", "relevance": "case",
+           "transaction_ids": [13969, 531259], "n_transactions": 2, "total_cad": "30586.91",
+           "deadline": "2022-09-16"}  # fmt: skip
+    group = {"kind": "window_straddle", "reason": "r", "relevance": "alert_party",
+             "party": {"basis": "conductor", "account": ORIG}, "n_items": 1384,
+             "n_transactions": 1680, "transaction_ids": [13969]}  # fmt: skip
+    return D.summarise(
+        {
+            "status": "obligations_found",
+            "duties_checked": True,
+            "open_duties": alert_duties,
+            "needs_human_count": groups,
+            "case_set_open_duties": case_duties,
+            "case_set_needs_human": 0,
+            "needs_human_items": 1688 if groups else 0,
+            "duty_summary": {
+                "alert_party": {"by_duty": {"LCTR": {"count": alert_duties}}},
+                "case": {"by_duty": {"LCTR": {"count": case_duties}}, "top": [top]},
+            },
+            "duties": [duty] if alert_duties else [],
+            "case_set_duty_ids": [CASE_DUTY],
+            "needs_human": [group] if groups else [],
+            "data_warnings": [],
+            "provenance": {"input_sha256": "ab" * 32},
+        }
+    )
+
+
+class _Refs:
+    def check_citations(self, text):
+        return {"unknown": []}
+
+
+REFS = _Refs()
+BASE = "Alert: [tx:4549180] (2022-09-09 11:59) moved EUR 14,163.31 in Cash."
+
+
+def _real(narrative, duties=None, refs=REFS):
+    narrative = f"{BASE} {narrative}"
+    ids = sorted({int(i) for i in narrative_citations(narrative)[0]})
+    d = {
+        "typology": "unsure",
+        "narrative": narrative,
+        "cited_evidence": [{"tx_id": i, "amount_paid": REAL[i]["amount_paid"]} for i in ids],
+    }
+    return check_draft(d, set(REAL), REAL.get, duties=duties or _real_check(), references=refs)
+
+
+def _kinds(res):
+    return sorted(i.kind for i in res.issues)
+
+
+def test_rule_ids_are_not_read_as_accounts_or_amounts():
+    """The case's draft sentence: '19237:beneficiary' inside the rule id was flagged as an
+    account. Inside rule:/ref:/[tx:] tokens nothing is a stated fact."""
+    s = (
+        "Reporting: the duty check ran and found 534 LCTR duties, all due 2022-09-16, for "
+        f"example rule:{CASE_DUTY} (covers [tx:13969])."
+    )
+    assert _real(s).ok, _real(s).messages()
+    s2 = (
+        "The 24-hour rule aggregates cash [tx:13969] within a window "
+        "(ref:fintrac-lctr#aggregation-24-hour-rule)."
+    )
+    assert "narrative_mismatch" not in _kinds(_real(s2))
+    # the same sentence shape the writer actually wrote states 50 duties: a count error only
+    bad = s.replace("534 LCTR", "50 LCTR")
+    assert _kinds(_real(bad)) == ["duty_count_mismatch"]
+    assert "[11, 523, 534]" in _real(bad).messages()[0]
+    assert "50 LCTR duties" in _real(bad).messages()[0]
+
+
+def test_real_account_and_amount_checks_still_fire_beside_rule_ids():
+    s = (
+        f"Per rule:{CASE_DUTY} the originator sent EUR 19,000.00 [tx:13969] to "
+        "11111111:acctdeadbeef01."
+    )
+    res = _real(s)
+    got = sorted((i.kind, i.field, i.stated) for i in res.issues)
+    assert got == [
+        ("narrative_mismatch", "account", "11111111:acctdeadbeef01"),
+        ("narrative_mismatch", "amount", "19,000.00"),
+    ]
+    ok = (
+        "Originator scale: on 2022-09-01 the originator sent Cash to many different payees, for "
+        "example [tx:13969] (EUR 19,009.42 to 00752376:acct333e58bb9bdb) and [tx:14012] "
+        "(EUR 0.91 to 77531081:acct64ecfe99fe2d)."
+    )
+    assert _real(ok).ok, _real(ok).messages()
+
+
+def test_duty_claim_without_rule_keeps_its_prose_text():
+    res = _real("Whether the alert's cash transactions are reportable is therefore unresolved.")
+    assert _kinds(res) == ["duty_claim_without_rule"]
+    assert res.messages()[0].startswith("the narrative says 'are reportable' without a rule:<id>")
+    assert "duty claim -" not in res.messages()[0]
+
+
+def test_a_summary_sentence_with_a_rule_id_and_true_counts_passes():
+    s = (
+        "534 LCTR duties on case accounts; for the alert parties: 11 LCTR duties, for example "
+        f"rule:{ALERT_DUTY}, and 523 on other case accounts, routine reporting."
+    )
+    assert _real(s).ok, _real(s).messages()
+    assert _real(D.summary_sentence(_real_check())).ok
+    assert "523 LCTR duties" in D.summary_sentence(_real_check())
+    # a positive count states an obligation: it needs a rule id
+    assert _kinds(_real("534 LCTR duties on case accounts.")) == ["duty_claim_without_rule"]
+    assert _real("74 window_straddle groups need a person's decision.").ok
+    assert _kinds(_real("Needs human: about 100 window_straddle groups (not tallied).")) == [
+        "duty_count_mismatch"
+    ]
+    # an amount is not a count
+    assert _real("The CAD 10,000 duty threshold is per 24 hours.").ok
+
+
+def test_no_duty_for_the_alert_must_say_so_when_other_accounts_have_duties():
+    only_case = _real_check(alert_duties=0, groups=0)
+    assert D.blocking(only_case) is None and only_case["case_set_open_duties"] == 523
+    assert _kinds(_real("The duty check found no reporting duty.", only_case)) == [
+        "no_duty_ignores_case_set"
+    ]
+    assert _real("There is no reporting duty for the alert parties.", only_case).ok
+    # with an alert-party duty, no-duty wording fails as before
+    assert _kinds(_real("There is no reporting duty for the alert parties.")) == [
+        "unsupported_no_duty_claim"
+    ]
+    # and only the alert parties' duties count as known-and-required; case-set ids are known
+    assert D.alert_duty_ids(_real_check()) == {ALERT_DUTY}
+    assert CASE_DUTY in D.duty_ids(_real_check())
+    assert not claim_issues(f"See rule:{CASE_DUTY} and rule:{ALERT_DUTY}.", _real_check())

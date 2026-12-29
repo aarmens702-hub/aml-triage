@@ -48,6 +48,9 @@ export interface Obligations {
   needs_human_count: number | null;
   n_data_warnings: number | null;
   n_alert_party_duties?: number;
+  /** informational: other case accounts' duties / judgement items (never block) */
+  case_set_open_duties?: number | null;
+  case_set_needs_human?: number | null;
   n_duties?: number;
   duties?: Duty[];
   needs_human?: { kind: string | null; reason: string | null; n_items: number; n_tx: number; covers_alert: boolean }[];

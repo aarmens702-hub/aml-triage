@@ -562,3 +562,151 @@ def test_case_too_large_is_refused_not_answered(case, store, rates, calendar, fa
     _, res = _call(server, {})
     assert res.is_error and res.structured_content["error"] == "too_large"
     assert "NOT checked" in res.structured_content["message"]
+
+
+# ---- relevance, grouping and bounded presentation (2026-12-29) ------------------------------
+
+D_, E_ = "0033:DDD", "0044:EEE"
+REL_ROWS = [
+    (1, "2022-09-01 10:00", A, B, 6000.0, "US Dollar", "Cash"),
+    (2, "2022-09-01 15:00", A, B, 5000.0, "US Dollar", "Cash"),  # alert party A: LCTR
+    (3, "2022-09-02 10:00", D_, E_, 20000.0, "US Dollar", "Cash"),  # case set: LCTR D -> E
+    (4, "2022-09-03 09:00", A, E_, 3000.0, "US Dollar", "Cash"),  # with 5: LCTR on E (case)
+    (5, "2022-09-03 10:00", D_, E_, 6000.0, "US Dollar", "Cash"),
+    (6, "2022-09-03 23:00", A, B, 4000.0, "Canadian Dollar", "Cash"),  # A straddles midnight
+    (7, "2022-09-03 23:30", A, C, 4000.0, "Canadian Dollar", "Cash"),
+    (8, "2022-09-04 00:30", A, B, 4000.0, "Canadian Dollar", "Cash"),
+    (9, "2022-09-04 22:00", D_, E_, 7000.0, "Canadian Dollar", "Cash"),  # case-set straddle
+    (10, "2022-09-05 00:30", D_, E_, 4000.0, "Canadian Dollar", "Cash"),
+    (11, "2022-09-05 12:00", A, C, 100.0, "US Dollar", "Cheque"),  # the alert (A -> C)
+]
+
+
+@pytest.fixture()
+def rel_case(tmp_path):
+    view = _write_view(tmp_path / "rel_tx.parquet", REL_ROWS)
+    c = Case(
+        case_id="case-test-rel",
+        alert_id=11,
+        alert={"tx_id": 11, "from_account": A, "to_account": C},
+        accounts=frozenset({A, B, C, D_, E_}),
+        cutoff=CUTOFF,
+        tx_view=str(view),
+    )
+    st = TxStore(view, CUTOFF, memory_limit="256MB", threads=1)
+    yield c, st
+    st.close()
+
+
+def test_relevance_splits_alert_party_from_case_set(rel_case, rates, calendar, fake_checker):
+    case, st = rel_case
+    out = reporting_obligations(case, st, rates, calendar, checker=fake_checker)
+    rel = {tuple(d["transaction_ids"]): d["relevance"] for d in out["duties"]}
+    assert rel == {
+        (1, 2): "alert_party",  # aggregated on conductor A
+        (4, 6, 7): "alert_party",  # A's own 24-hour aggregate
+        (3,): "case",  # D -> E: another case account's routine report
+        (4, 5): "case",  # aggregated on beneficiary E, although A sent one of them
+    }
+    # the Cedar facts count the alert parties only; the true totals are kept beside them
+    assert out["open_duties"] == 2 and out["case_set_open_duties"] == 2
+    assert out["total_open_duties"] == 4
+    assert out["duty_summary"]["alert_party"]["by_duty"]["LCTR"]["count"] == 2
+    case_sum = out["duty_summary"]["case"]
+    assert case_sum["count"] == 2 and case_sum["by_duty"]["LCTR"]["count"] == 2
+    assert [d["transaction_ids"] for d in case_sum["top"]] == [[3], [4, 5]]  # largest first
+    assert out["case_set_duty_ids"] == sorted(
+        d["id"] for d in out["duties"] if d["relevance"] == "case"
+    )
+    # straddles: grouped per party; any transaction with an alert party makes it alert_party
+    groups = {(g["relevance"], json.dumps(g["party"], sort_keys=True)) for g in out["needs_human"]}
+    assert ("case", json.dumps({"basis": "pair", "beneficiary": E_, "conductor": D_},
+                                sort_keys=True)) in groups  # fmt: skip
+    assert out["needs_human_count"] == sum(
+        g["relevance"] == "alert_party" for g in out["needs_human"]
+    )
+    assert out["case_set_needs_human"] == 1
+    assert out["needs_human_items"] >= len(out["needs_human"])
+    a_group = next(g for g in out["needs_human"] if (g["party"] or {}).get("account") == A)
+    assert a_group["n_items"] == 2 and a_group["n_transactions"] == 4
+    assert a_group["window"] == {"first": "2022-09-03 09:00", "last": "2022-09-04 00:30"}
+    assert a_group["total_cad"] == cents_to_cad(395_790 + 1_200_000)
+    assert out["needs_human"][0]["relevance"] == "alert_party"  # alert-party groups first
+    assert out["alert_parties"] == sorted([A, C]) and out["alert_tx_id"] == 11
+
+
+def test_unknown_alert_parties_make_everything_alert_party(
+    case, store, rates, calendar, fake_checker
+):
+    """Fail-safe: without the alert's accounts nothing can be ruled out as case-set."""
+    out = reporting_obligations(case, store, rates, calendar, checker=fake_checker)
+    assert {d["relevance"] for d in out["duties"]} == {"alert_party"}
+    assert {n["relevance"] for n in out["needs_human"]} == {"alert_party"}
+    assert out["case_set_open_duties"] == 0 and out["case_set_needs_human"] == 0
+    assert out["alert_parties"] is None
+
+
+def test_overlapping_straddle_items_become_one_bounded_group():
+    from aml_triage.rules.mapping import RulesTxn
+    from aml_triage.rules.obligations import GROUP_EXAMPLE_IDS, group_needs_human
+
+    def t(i, cents, to):
+        return RulesTxn(i, 1000 + i, cents, CASH, "received", False, A, None, to, False, False)
+
+    txns = {i: t(i, 100_000 * i, B if i % 2 else C) for i in range(1, 41)}
+    # Lean: one straddle item per counted transaction's 24-hour interval, heavily overlapping
+    items = [
+        {"kind": "window_straddle", "reason": "r", "transaction_ids": list(range(k, k + 20)),
+         "rule_refs": [], "source": "amlrules"}
+        for k in range(1, 21)
+    ]  # fmt: skip
+    (g,) = group_needs_human(items, txns, frozenset({X}))
+    assert g["party"] == {"basis": "conductor", "account": A} and g["n_items"] == 20
+    assert g["n_transactions"] == 39 and g["relevance"] == "case"
+    assert g["total_cents"] == sum(100_000 * i for i in range(1, 40))
+    assert len(g["transaction_ids"]) == GROUP_EXAMPLE_IDS and g["truncated"]
+    assert g["transaction_ids"] == list(range(39, 39 - GROUP_EXAMPLE_IDS, -1))  # largest first
+    (g2,) = group_needs_human(items, txns, frozenset({B}))
+    assert g2["relevance"] == "alert_party"
+
+
+def test_concise_lists_alert_duties_and_summarises_the_rest(rel_case, fake_checker, tmp_path):
+    from aml_triage.agent.server import EvidenceLedger
+
+    case, st = rel_case
+    log = tmp_path / "ob.jsonl"
+    server = osrv.build_server(case, st, checker=fake_checker, ledger=EvidenceLedger(log))
+    _, res = _call(server, {"response_format": "concise"})
+    sc = res.structured_content
+    assert {d["relevance"] for d in sc["duties"]} == {"alert_party"} and len(sc["duties"]) == 2
+    assert sc["duties_omitted"] == 2 and sc["case_set_duty_ids"] is None
+    assert sc["duty_summary"]["case"]["count"] == 2 and sc["duty_summary"]["case"]["top"]
+    assert all("reason" not in n for n in sc["needs_human"])
+    assert sc["needs_human_reasons"]["window_straddle"]
+    cited = {i for x in sc["duties"] + sc["needs_human"] + sc["duty_summary"]["case"]["top"]
+             for i in x["transaction_ids"]}  # fmt: skip
+    assert {t["tx_id"] for t in sc["transactions"]} <= cited
+    assert sc["open_duties"] == 2 and sc["case_set_open_duties"] == 2
+    line = json.loads(log.read_text().splitlines()[-1])
+    assert line["open_duties"] == 2 and line["case_set_open_duties"] == 2
+    assert line["needs_human_items"] == sc["needs_human_items"]
+    assert line["returned_tx_ids"] == [t["tx_id"] for t in sc["transactions"]]
+    assert line["needs_human_kinds"] == ["window_straddle"]
+
+
+def test_detailed_and_concise_stay_bounded(rel_case, rates, calendar, fake_checker, monkeypatch):
+    from aml_triage.rules import obligations as ob
+
+    monkeypatch.setattr(ob, "DETAILED_MAX_CASE_DUTIES", 1)
+    monkeypatch.setattr(ob, "DETAILED_MAX_GROUPS", 1)
+    monkeypatch.setattr(ob, "DETAILED_MAX_TX", 2)
+    monkeypatch.setattr(osrv, "CONCISE_MAX_TX", 1)
+    case, st = rel_case
+    out = reporting_obligations(case, st, rates, calendar, checker=fake_checker)
+    assert out["duties_listed"] == 3 and out["duties_omitted"] == 1  # 2 alert + 1 case
+    assert out["total_open_duties"] == 4 and out["case_set_open_duties"] == 2  # true counts
+    assert len(out["needs_human"]) == 1 and out["needs_human_omitted"] >= 1
+    assert len(out["transactions"]) == 2 and out["transactions_omitted"] > 0
+    assert len(out["case_set_duty_ids"]) == 2  # every case-set id, so a cited one is known
+    c = osrv.shape(out, "concise")
+    assert len(c["transactions"]) == 1 and c["transactions_omitted"] > 0

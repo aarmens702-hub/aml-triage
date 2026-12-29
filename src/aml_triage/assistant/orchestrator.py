@@ -2978,14 +2978,30 @@ def _duties_md(ob: Mapping[str, Any] | None) -> list[str]:
     if not ob or not ob.get("duties_checked"):
         why = (ob or {}).get("error") or "the duty check did not run"
         return [f"- NOT CHECKED: {why}. Do not conclude that there is no reporting duty."]
-    out = [f"- Status: {ob.get('status')}; open duties: {ob.get('open_duties')}; "
-           f"need a human: {ob.get('needs_human_count')}"]  # fmt: skip
+    out = [f"- Status: {ob.get('status')}; alert-party duties: {ob.get('open_duties')}; "
+           f"alert-party items that need a human: {ob.get('needs_human_count')}"]  # fmt: skip
     for d in ob.get("duties") or []:
-        ids = ", ".join(str(i) for i in d.get("transaction_ids") or [])
+        ids = ", ".join(str(i) for i in (d.get("transaction_ids") or [])[:10])
+        extra = (d.get("n_transactions") or 0) - 10
+        more = f" and {extra} more" if extra > 0 else ""
         out.append(f"- Duty {d.get('cite')}: {d.get('duty')}, CAD {d.get('total_cad')}, "
-                   f"deadline {d.get('deadline')} (tx {ids})")  # fmt: skip
+                   f"deadline {d.get('deadline')} (tx {ids}{more})")  # fmt: skip
+    if ob.get("case_set_open_duties") or ob.get("case_set_needs_human"):
+        per = (ob.get("duty_counts") or {}).get("case") or {}
+        what = ", ".join(f"{v.get('count')} {k} (CAD {v.get('total_cad')})" for k, v in per.items())
+        out.append(f"- Other case accounts (routine reporting, not this alert's decision; never "
+                   f"blocks): {ob.get('case_set_open_duties')} duties{': ' + what if what else ''}"
+                   f"; {ob.get('case_set_needs_human') or 0} items that need a human")  # fmt: skip
+        for d in ob.get("case_set_top") or []:
+            out.append(f"  - {d.get('cite')}: {d.get('duty')}, CAD {d.get('total_cad')}")
     for n in ob.get("needs_human") or []:
-        out.append(f"- Needs a human: {n.get('kind')}: {n.get('reason')}")
+        party = n.get("party") or {}
+        who = party.get("account") or "->".join(
+            str(party.get(k)) for k in ("conductor", "beneficiary") if party.get(k)
+        )
+        out.append(f"- Needs a human ({n.get('relevance') or 'alert_party'}): {n.get('kind')}"
+                   f"{' on ' + who if who else ''}: {n.get('n_transactions')} tx, CAD "
+                   f"{n.get('total_cad')}: {n.get('reason')}")  # fmt: skip
     for n in ob.get("data_warnings") or []:
         out.append(f"- Data warning (does not block): {n.get('kind')}: {n.get('reason')}")
     return out

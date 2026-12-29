@@ -12,6 +12,16 @@ is checked only when **both** its accounts are in the case, and only when its ti
 before the case cutoff (the alert time; the same past-only view as the transaction tools). Cash
 and virtual-currency transactions with one side outside the case are counted, never listed, and
 raise a ``scope_incomplete`` item, because a duty on an in-case account could rest on them.
+
+Relevance and presentation (2026-12-29, after real cases with 534 duties / 1,688 straddle items):
+every duty and judgement item is marked ``relevance``: ``alert_party`` when it concerns the
+alert's sender or receiver, else ``case`` (another in-case account; routine large-cash
+reporting, not this alert's decision). ``open_duties`` and ``needs_human_count`` (the Cedar case
+facts) count ``alert_party`` only; ``case_set_open_duties`` / ``case_set_needs_human`` are
+informational and never block. Lean's overlapping ``window_straddle`` items are grouped per party
+(pair or account) into one judgement group each; ``needs_human_count`` counts groups,
+``needs_human_items`` the raw Lean items. Lists are bounded; counts are always the true ones.
+The rules and the certificate checks are unchanged: grouping and ranking run on checked output.
 """
 
 from __future__ import annotations
@@ -49,6 +59,26 @@ from aml_triage.rules.mapping import (
 )
 
 MAX_LISTED_IDS = 50
+ALERT_PARTY = "alert_party"
+CASE_SET = "case"
+RELEVANCE_RULE = (
+    "alert_party: a duty aggregated on (or containing) the alert's sender or receiver as "
+    "conductor or beneficiary; a needs_human group with any transaction to or from an alert "
+    "party. case: every other in-case duty or group (routine reporting for other case accounts, "
+    "not this alert's decision; never blocks). Unknown alert parties: everything is alert_party."
+)
+CASE_SET_NOTE = (
+    "Routine large-cash / large virtual currency reporting for other case accounts (not this "
+    "alert's decision). Counted, never blocking; summarise them, do not list them."
+)
+# Bounds of the detailed result (the counts are always the true ones)
+DETAILED_MAX_ALERT_DUTIES = 200
+DETAILED_MAX_CASE_DUTIES = 100
+DETAILED_MAX_GROUPS = 100
+MAX_CASE_DUTY_IDS = 2000  # ids only, so a cited case-set duty is recognised (detailed format)
+DETAILED_MAX_TX = 300  # cited transaction records returned (alert tx and alert-party first)
+GROUP_EXAMPLE_IDS = 10  # example tx ids per needs_human group, largest CAD first
+TOP_CASE_DUTIES = 5
 # The checker is quadratic in its input (docs/fintrac-rules.md: ~1.7 s for 3,000 transactions).
 # Real HI-Small cases send ~100-200 rows; refuse (duties NOT checked) rather than run for minutes.
 DEFAULT_MAX_CHECKER_TRANSACTIONS = 5000
@@ -178,7 +208,8 @@ def _window_out(w: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def _duty_out(ob: dict[str, Any], theorems: list[str]) -> dict[str, Any]:
+def _duty_out(ob: dict[str, Any]) -> dict[str, Any]:
+    """One checked obligation (the theorem names are in ``provenance``, once)."""
     deadline = ob.get("deadline_date")
     if deadline is None and ob.get("deadline_day") is not None:
         deadline = day_from_number(int(ob["deadline_day"])).isoformat()
@@ -200,7 +231,6 @@ def _duty_out(ob: dict[str, Any], theorems: list[str]) -> dict[str, Any]:
         "deadline": deadline,
         "deadline_rule": ob.get("deadline_rule"),
         "rule_refs": [r for r in (ob.get("rule_ref"), LEAN_REF) if r],
-        "theorems": theorems,
     }
 
 
@@ -215,6 +245,154 @@ def _needs_out(item: dict[str, Any]) -> dict[str, Any]:
     if item.get("total_cents") is not None:
         out["total_cents"] = int(item["total_cents"])
         out["total_cad"] = cents_to_cad(int(item["total_cents"]))
+    return out
+
+
+def alert_parties(case: Case) -> frozenset[str] | None:
+    """The alert's sender and receiver (``<bank>:<account>``), or None when unknown (then every
+    item is ``alert_party``: fail-safe, low priority stays blocked)."""
+    a = case.alert if isinstance(case.alert, dict) else {}
+    ps = frozenset(str(a[k]) for k in ("from_account", "to_account") if a.get(k))
+    return ps or None
+
+
+def _touches(ids: list[int], txns: dict[int, RulesTxn], parties: frozenset[str]) -> bool:
+    return any(
+        t.conductor in parties or t.beneficiary in parties or t.on_behalf_of in parties
+        for t in (txns[i] for i in ids if i in txns)
+    )
+
+
+def duty_relevance(
+    d: dict[str, Any],
+    txns: dict[int, RulesTxn],
+    parties: frozenset[str] | None,
+    alert_tx: int | None,
+) -> str:
+    """``alert_party`` when the duty is aggregated on an alert party (its ``basis:party`` keys)
+    or holds the alert transaction; ``case`` otherwise. A duty without usable aggregation keys
+    falls back to "any transaction involves an alert party"."""
+    if parties is None or (alert_tx is not None and alert_tx in d["transaction_ids"]):
+        return ALERT_PARTY
+    agg = [a.split(":", 1)[1] for a in d.get("aggregation") or [] if ":" in str(a)]
+    if agg:
+        return ALERT_PARTY if any(a in parties for a in agg) else CASE_SET
+    return ALERT_PARTY if _touches(d["transaction_ids"], txns, parties) else CASE_SET
+
+
+def _party_of(ids: list[int], txns: dict[int, RulesTxn]) -> dict[str, str] | None:
+    cs = {txns[i].conductor for i in ids if i in txns}
+    bs = {txns[i].beneficiary for i in ids if i in txns}
+    if len(cs) == 1 and len(bs) == 1:
+        return {"basis": "pair", "conductor": next(iter(cs)), "beneficiary": next(iter(bs))}
+    if len(cs) == 1:
+        return {"basis": "conductor", "account": next(iter(cs))}
+    if len(bs) == 1:
+        return {"basis": "beneficiary", "account": next(iter(bs))}
+    return None
+
+
+def group_needs_human(
+    items: list[dict[str, Any]], txns: dict[int, RulesTxn], parties: frozenset[str] | None
+) -> list[dict[str, Any]]:
+    """One judgement group per (kind, party): Lean emits one ``window_straddle`` item per
+    counted transaction's 24-hour interval, so one busy account gives hundreds of overlapping
+    items that are one question for a person. Straddles are grouped by the party they share (the
+    conductor-beneficiary pair, else the shared account); every other item is its own group.
+    Each group has the true tx count and CAD total, the time span and at most
+    ``GROUP_EXAMPLE_IDS`` example ids (largest first). Alert-party groups come first."""
+    groups: dict[tuple, dict[str, Any]] = {}
+    for n in items:
+        ids = list(n["transaction_ids"])
+        party = _party_of(ids, txns) if ids else None
+        if n["kind"] == "window_straddle" and party is not None:
+            key: tuple = (n["kind"], tuple(sorted(party.items())))
+        else:
+            key = (n["kind"], tuple(ids), n.get("reason"))
+        g = groups.setdefault(
+            key,
+            {"kind": n["kind"], "reason": n.get("reason"), "rule_refs": n.get("rule_refs") or [],
+             "party": party, "n_items": 0, "ids": set()},
+        )  # fmt: skip
+        g["n_items"] += 1
+        g["ids"].update(ids)
+    out = []
+    for g in groups.values():
+        ids = sorted(g.pop("ids"), key=lambda i: (-txns[i].cents, i))
+        total = sum(txns[i].cents for i in ids)
+        ts = [txns[i].ts for i in ids]
+        rel = ALERT_PARTY if parties is None or _touches(ids, txns, parties) else CASE_SET
+        out.append(
+            {
+                "kind": g["kind"],
+                "reason": g["reason"],
+                "relevance": rel,
+                "party": g["party"],
+                "n_items": g["n_items"],
+                "n_transactions": len(ids),
+                "total_cents": total,
+                "total_cad": cents_to_cad(total),
+                "window": {
+                    "first": minutes_to_dt(min(ts)).strftime("%Y-%m-%d %H:%M"),
+                    "last": minutes_to_dt(max(ts)).strftime("%Y-%m-%d %H:%M"),
+                }
+                if ts
+                else None,
+                "transaction_ids": ids[:GROUP_EXAMPLE_IDS],
+                "truncated": len(ids) > GROUP_EXAMPLE_IDS,
+                "rule_refs": g["rule_refs"],
+                "source": "amlrules",
+            }
+        )
+    out.sort(key=lambda g: (g["relevance"] != ALERT_PARTY, -g["total_cents"], g["kind"]))
+    return out
+
+
+def rank_records(
+    ids: set[int],
+    txns: dict[int, RulesTxn],
+    alert_tx: int | None,
+    alert_items: list[dict[str, Any]],
+) -> list[int]:
+    """Order cited ids for a bounded ``transactions`` list: the alert transaction, then ids of
+    alert-party duties and groups, then the rest; largest CAD first within each."""
+    alert_ids = {i for x in alert_items for i in x["transaction_ids"]}
+    return sorted(ids, key=lambda i: (i != alert_tx, i not in alert_ids, -txns[i].cents, i))
+
+
+def compact_duty(d: dict[str, Any], n_ids: int = GROUP_EXAMPLE_IDS) -> dict[str, Any]:
+    """A case-set duty in a summary's top list (ids capped, count kept)."""
+    return {
+        "id": d["id"],
+        "cite": d["cite"],
+        "duty": d["duty"],
+        "relevance": d["relevance"],
+        "total_cad": d["total_cad"],
+        "deadline": d["deadline"],
+        "n_transactions": d["n_transactions"],
+        "transaction_ids": d["transaction_ids"][:n_ids],
+    }
+
+
+def duty_summary(duties: list[dict[str, Any]]) -> dict[str, Any]:
+    """Count and CAD total by duty type for each relevance, plus the top case-set duties."""
+    out: dict[str, Any] = {}
+    for rel in (ALERT_PARTY, CASE_SET):
+        ds = [d for d in duties if d["relevance"] == rel]
+        per: dict[str, dict[str, Any]] = {}
+        for d in ds:
+            p = per.setdefault(d["duty"], {"count": 0, "total_cents": 0})
+            p["count"] += 1
+            p["total_cents"] += d["total_cents"]
+        for p in per.values():
+            p["total_cad"] = cents_to_cad(p["total_cents"])
+        out[rel] = {"count": len(ds), "by_duty": dict(sorted(per.items()))}
+    case = sorted(
+        (d for d in duties if d["relevance"] == CASE_SET),
+        key=lambda d: (-d["total_cents"], d["id"]),
+    )
+    out[CASE_SET]["top"] = [compact_duty(d) for d in case[:TOP_CASE_DUTIES]]
+    out[CASE_SET]["note"] = CASE_SET_NOTE
     return out
 
 
@@ -322,35 +500,66 @@ def reporting_obligations(
     out = run.output
     theorems = list(out.get("theorems") or [])
 
-    duties = [_duty_out(ob, theorems) for ob in out["obligations"]]
+    parties = alert_parties(case)
+    alert_tx = case.alert.get("tx_id") if isinstance(case.alert, dict) else None
+    alert_tx = (
+        int(alert_tx) if isinstance(alert_tx, int | str) and str(alert_tx).isdigit() else None
+    )
+    duties = [_duty_out(ob) for ob in out["obligations"]]
+    for d in duties:
+        d["relevance"] = duty_relevance(d, txns, parties, alert_tx)
     duties.sort(key=lambda d: (d["duty"], (d["window"] or {}).get("start_minute", 0), d["id"]))
-    needs = [_needs_out(i) for i in out["needs_human"]]
+    alert_duties = [d for d in duties if d["relevance"] == ALERT_PARTY]
+    case_duties = sorted(
+        (d for d in duties if d["relevance"] == CASE_SET),
+        key=lambda d: (-d["total_cents"], d["id"]),
+    )
+    raw_needs = [_needs_out(i) for i in out["needs_human"]]
+    groups = group_needs_human(raw_needs, txns, parties)
+    alert_groups = [g for g in groups if g["relevance"] == ALERT_PARTY]
     warnings = [
         w
         for w in (_eftr_unavailable(ct.records, txns), _scope_incomplete(ct.excluded_cash_vc))
         if w
     ]
+    listed = alert_duties[:DETAILED_MAX_ALERT_DUTIES] + case_duties[:DETAILED_MAX_CASE_DUTIES]
+    listed_groups = groups[:DETAILED_MAX_GROUPS]
 
     cited: set[int] = set()
-    for d in duties:
+    for d in listed:
         cited.update(d["transaction_ids"])
-    for n in needs + warnings:
+    for n in listed_groups + warnings:
         cited.update(n["transaction_ids"])
     by_id = {r["tx_id"]: r for r in ct.records}
-    records = [_record_out(by_id[i], txns[i]) for i in sorted(cited)]
+    keep = rank_records(cited, txns, alert_tx, [*alert_duties, *alert_groups])[:DETAILED_MAX_TX]
+    records = [_record_out(by_id[i], txns[i]) for i in sorted(keep)]
 
     kinds = Counter(t.kind for t in txns.values())
-    status = "obligations_found" if duties else "no_obligation_found"
+    status = "obligations_found" if duties else "no_obligation_found"  # any relevance
     return {
         "case_id": case.case_id,
         "as_of": case.cutoff.isoformat(sep=" "),
         "status": status,
         "duties_checked": True,
-        "open_duties": len(duties),
-        "needs_human_count": len(needs),
+        # Cedar case facts: the alert parties' duties and judgement groups only (lead decision
+        # 2026-12-29); case-set counts are informational and never block
+        "open_duties": len(alert_duties),
+        "needs_human_count": len(alert_groups),
+        "case_set_open_duties": len(case_duties),
+        "case_set_needs_human": len(groups) - len(alert_groups),
+        "total_open_duties": len(duties),
+        "needs_human_items": len(raw_needs),
         "data_warnings_count": len(warnings),
-        "duties": duties,
-        "needs_human": needs,
+        "alert_tx_id": alert_tx,
+        "alert_parties": sorted(parties) if parties else None,
+        "relevance_rule": RELEVANCE_RULE,
+        "duty_summary": duty_summary(duties),
+        "duties": listed,
+        "duties_listed": len(listed),
+        "duties_omitted": len(duties) - len(listed),
+        "case_set_duty_ids": sorted(d["id"] for d in case_duties)[:MAX_CASE_DUTY_IDS],
+        "needs_human": listed_groups,
+        "needs_human_omitted": len(groups) - len(listed_groups),
         "data_warnings": warnings,
         "not_evaluated": [dict(x) for x in NOT_EVALUATED],
         "scope": {
@@ -363,6 +572,7 @@ def reporting_obligations(
             "excluded_cash_or_bitcoin_one_side_out_of_case": ct.excluded_cash_vc,
         },
         "transactions": records,
+        "transactions_omitted": len(cited) - len(records),
         "provenance": {
             "checker": "AmlRules (compiled Lean)",
             "checker_path": run.checker,

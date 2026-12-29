@@ -361,6 +361,34 @@ def test_a_duty_found_but_not_claimed_is_an_issue():
     assert kinds(res) == ["duty_omitted"]
 
 
+def test_case_set_duties_are_summarised_not_claimed_one_by_one():
+    """Only the alert parties' duties must be listed in a duty claim; the other case accounts'
+    duties are summarised in a sentence whose counts must be the check's."""
+    case_duty = {**DUTY, "id": "lctr-case-1", "cite": "rule:lctr-case-1", "relevance": "case"}
+    many = D.summarise(
+        {
+            **F.OBLIGATIONS_RESULT,
+            "status": "obligations_found",
+            "duties": [{**DUTY, "relevance": "alert_party"}, case_duty],
+            "open_duties": 1,
+            "case_set_open_duties": 523,
+            "case_set_needs_human": 0,
+            "duty_summary": {
+                "alert_party": {"by_duty": {"LCTR": {"count": 1}}},
+                "case": {"by_duty": {"LCTR": {"count": 523}}},
+            },
+        }
+    )
+    assert D.alert_duty_ids(many) == {"lctr-7f3a"} and "lctr-case-1" in D.duty_ids(many)
+    d = claims_draft()
+    d["claims"][4] = _duty("obligation", ["lctr-7f3a"])
+    text = "One LCTR duty is due for the alert parties; 523 LCTR duties on other case accounts."
+    d["sentences"][3] = {"text": text, "claim_ids": [5]}
+    assert check(d, duties=many).ok, check(d, duties=many).messages()
+    d["sentences"][3] = {"text": text.replace("523", "50"), "claim_ids": [5]}
+    assert kinds(check(d, duties=many)) == ["duty_count_mismatch"]
+
+
 def test_needs_human_items_need_a_needs_human_claim():
     d = claims_draft()
     d["claims"][4] = _duty("needs_human", kinds_=["window_straddle"])
@@ -644,7 +672,8 @@ def test_missing_malformed_and_unknown_verdicts():
 # ---- 13. schemas and prompts: legacy byte-stable, claims deterministic ---------------------------
 
 # sha256 of json.dumps(schema) and of system_prompt(role), recorded before the claims work;
-# prompts re-pinned 2026-12-29 (skills.md section, workspace lines, low-priority rule text)
+# prompts re-pinned 2026-12-29 (skills.md section, workspace lines, low-priority rule text;
+# report_writer again for the many-duties summary line)
 LEGACY_HASHES = {
     "case_lead": ("0a0c7f323a6a7b7ac179e62f1776411fac9176e444fadd8b7efa53a676761883",
                   "65dce67c0ecf3f4074136495ab645a4f1f14255bd73163475229a4379f7cdb40"),
@@ -653,7 +682,7 @@ LEGACY_HASHES = {
     "pattern_specialist": ("7effe38e230686e712efbdc9b80abc1c7ba4b2f15a31d600cfb4e876a2bf92a5",
                            "fbc2e43885fbd50333f19f1569759eba2ad28b6865870b2aa71ff90e970a46f0"),
     "report_writer": ("3ba843c690446862f163a78cfa96fa128af8c0d87a8863e914b3ed384624b0dd",
-                      "1898f840e3ba043834cf5449dc734a634d72004fec7fd06b62fd06408f4a5fdf"),
+                      "e42db914442582ea5d57431a2e4d373dc42472c90bd5b317510cd778cb4ac887"),
     "verifier": ("087fd08bebc92c615c9f615686bc7d263a8d263cc68efbf410a51a12ba5d0d64",
                  "8bb917eacd87b69ec09a4e0afe3c9f374bf6f47ea075c4b62d9f6d279eb7bc5e"),
 }  # fmt: skip

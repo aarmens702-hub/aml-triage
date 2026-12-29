@@ -133,30 +133,113 @@ Result (detailed). Text and `structuredContent` are the same JSON (tool contract
 
 | Key | Meaning |
 | - | - |
-| `status` | `obligations_found` or `no_obligation_found`. The second is **not** "no duty" when `needs_human` is non-empty |
-| `duties_checked`, `open_duties`, `needs_human_count` | The case facts for Cedar context (see Integration) |
+| `status` | `obligations_found` (any duty, any relevance) or `no_obligation_found`. The second is **not** "no duty" when `needs_human` is non-empty |
+| `duties_checked`, `open_duties`, `needs_human_count` | The case facts for Cedar context (see Integration). Since 2026-12-29 they count **alert-party** duties and judgement **groups** only |
+| `case_set_open_duties`, `case_set_needs_human` | Duties and judgement groups on other case accounts. Informational, never block |
+| `total_open_duties`, `needs_human_items` | All duties; the raw number of Lean `needs_human` items before grouping |
 | `data_warnings_count` | Number of `data_warnings` (never blocks) |
-| `duties[]` | `id`, `cite` (`rule:<id>`), `duty` (LCTR/LVCTR), `transaction_ids`, `total_cents`, `total_cad`, `single_transaction`, `aggregation` (`basis:party` keys), `window` (`start`, `end_exclusive`, minutes), `receipt_date`, `deadline`, `deadline_rule`, `rule_refs` (FINTRAC URL + `docs/fintrac-rules.md`), `theorems` |
-| `needs_human[]` | Judgement items only (decision 1, 2026-12-29), from Lean: `window_straddle` (also `directive_high_risk` and `exemption_relied_on`, which can't fire on HI-Small). Each has `kind`, `reason`, `transaction_ids`, `rule_refs` and `source: amlrules`. They block `low_priority_for_review` |
+| `alert_tx_id`, `alert_parties`, `relevance_rule` | The alert's tx id and accounts the relevance is computed from (`null` = unknown: everything is `alert_party`) |
+| `duty_summary` | Per relevance: `count` and `by_duty` (count, `total_cents`, `total_cad` per LCTR/LVCTR); `case.top` = the 5 largest case-set duties (ids capped at 10, `n_transactions` kept) |
+| `duties[]` | Alert-party duties (up to 200), then case-set duties by amount (up to 100). Each: `id`, `cite` (`rule:<id>`), `duty`, `relevance`, `transaction_ids`, `n_transactions`, `total_cents`, `total_cad`, `single_transaction`, `aggregation` (`basis:party` keys), `window` (`start`, `end_exclusive`, minutes), `receipt_date`, `deadline`, `deadline_rule`, `rule_refs`. `duties_listed` / `duties_omitted` give the counts. The theorem names are in `provenance` once, not per duty |
+| `case_set_duty_ids` | Every case-set duty id (up to 2,000), so a cited one is recognised. Detailed only |
+| `needs_human[]` | Judgement **groups** (up to 100, alert-party first, then by amount), from Lean's `window_straddle` (also `directive_high_risk`, `exemption_relied_on`, which can't fire on HI-Small). Each: `kind`, `reason`, `relevance`, `party` (`{basis: pair, conductor, beneficiary}` or `{basis: conductor\|beneficiary, account}`), `n_items` (Lean items merged), `n_transactions`, `total_cents`, `total_cad`, `window` (`first`, `last` transaction time), `transaction_ids` (at most 10 examples, largest CAD first), `truncated`, `rule_refs`, `source: amlrules`. Alert-party groups block `low_priority_for_review`; `needs_human_omitted` counts groups not listed |
 | `data_warnings[]` | Missing-data items from the tool: `eftr_international_unknown`, `scope_incomplete`. Same fields, `source: tool`. Stated in the report, **never block** |
 | `not_evaluated[]` | `IRAN_DIRECTIVE` (`data_unavailable`), `STR` (`judgement`) |
 | `scope` | Accounts, transactions checked, counts by kind (`cash`, `virtual_currency`, `eft`, `other`) and by format, rows sent to the checker, excluded one-sided cash/Bitcoin count |
-| `transactions[]` | Every cited transaction with both accounts, the raw amount, `kind` and CAD. The gateway's case filter can check these |
+| `transactions[]` | Cited transactions with both accounts, the raw amount, `kind` and CAD: at most 300 (the alert tx, then alert-party ids, then by amount); `transactions_omitted` counts the rest (`get_transaction` has them). The gateway's case filter checks these |
 | `provenance` | Checker path + SHA-256, `amlrules_version`, `theorems`, `input_sha256` (canonical input, order-free), `window_start_minute`, rate table and calendar ids + hashes |
 | `disclaimer` | The synthetic-data / illustrative-rates / human-files statement |
 
-Concise mode trims duties to `id, cite, duty, transaction_ids, total_cad, window, deadline`,
-`needs_human` and `data_warnings` to `kind, reason, transaction_ids, n_transactions`, transactions to
-`tx_id, timestamp, from_account, to_account, cad`, and provenance to the version and two hashes.
-Ids and both accounts are always kept.
+Concise mode (what agents read): **every alert-party duty** (`id, cite, duty, relevance,
+transaction_ids, n_transactions, total_cad, window, deadline`), the other duties only through
+`duty_summary` (count and CAD by duty type, top 5), at most 50 judgement groups without the long
+reason (given once per kind in `needs_human_reasons`), `data_warnings` as `kind, reason,
+transaction_ids, n_transactions`, at most 100 transaction records (`tx_id, timestamp,
+from_account, to_account, cad`; `transactions_omitted` counts the rest), and provenance trimmed to
+the version and two hashes. All counts are the true ones.
 
 Ledger (`--log`): one JSONL line per call with `duties_checked`, `status`, `open_duties`,
-`needs_human`, `data_warnings`, `duty_ids`, `needs_human_kinds`, `data_warning_kinds`, `returned_tx_ids`, `input_sha256` and
+`needs_human` (alert-party), `case_set_open_duties`, `case_set_needs_human`, `needs_human_items`,
+`data_warnings`, `duty_ids` (alert-party), `needs_human_kinds` (distinct kinds),
+`data_warning_kinds`, `returned_tx_ids` (of the response actually returned), `input_sha256` and
 `checker_sha256`, or with `error` and `duties_checked: false` on failure.
+
+## Relevance and presentation (2026-12-29)
+
+A real investigation (`case-20261229T103951Z-5261cb4d24a0`, Cash alert) returned 534 open duties
+and 1,688 `window_straddle` items, and the old output listed the first 50 duties by window, so the
+alert's own duty (`LCTR:19245:conductor:<alert sender>`, which holds the alert tx) was cut off and
+the writer and verifier both reported its reportability as unresolved. A second case
+(`case-20261229T104410Z-e42dcf51e68e`, Cheque alert at the 34th triage percentile) had 329 / 1,323,
+so low priority was out of reach for any alert in a busy neighbourhood. The Lean rules, the
+certificate checks and the Cedar policies are unchanged; only what the tool returns and which
+counts become case facts changed.
+
+**Relevance** (in `rules/obligations.py`, from `case.alert`'s `from_account` / `to_account`):
+
+- A duty is `alert_party` when its aggregation party (a `basis:party` key) is an alert party, or
+  when it holds the alert tx; otherwise `case`. A duty without usable aggregation keys falls back
+  to "any of its transactions involves an alert party".
+- A judgement group is `alert_party` when any of its transactions involves an alert party (the
+  lead's rule for `window_straddle`), otherwise `case`.
+- Unknown alert parties (an alert record without accounts) make everything `alert_party`; so does
+  a missing or unknown `relevance` in `assistant/duties.py` (an older server). Both fail safe.
+
+**Decision (agent, 2026-12-29): duties use the aggregation party, not "any transaction".** On both
+real cases the alert sender is a hub (about 91,700 sends), so "any transaction involves an alert
+party" marks every duty `alert_party` (534 of 534, 329 of 329) and changes nothing. The
+aggregation party is the party the report is about: `LCTR:<window>:conductor:<alert sender>` is
+the alert sender's own 24-hour cash report, while `LCTR:<window>:beneficiary:<X>` is X's receipt
+report even when the alert sender paid part of it. With this rule the first case has 11
+alert-party duties (both duties holding the alert tx among them) and 523 case-set ones; the second
+has 9 and 320. **Both stay blocked, correctly:** the Cheque alert's own sender conducts tens of
+millions of CAD in cash per day (9 LCTR duties of its own) and has 50 straddle groups. Low
+priority is now reachable when the alert parties have no duty and no judgement group of their
+own, whatever the rest of the case holds (tested end to end in `test_wiring.py`).
+
+**Grouping.** Lean emits one `window_straddle` item per counted transaction's 24-hour interval, so
+one busy account gives hundreds of overlapping items (1,384 for the first case's sender) that are
+one question for a person. The tool groups straddles by the party they share: the
+conductor-beneficiary pair when there is one, else the shared account. Other kinds stay one group
+per item. The first case's 1,688 items become 74 groups (one for the sender as conductor, 73 per
+pair), the second's 1,323 become 50.
+
+**Decision (agent): `needs_human_count` counts groups.** Cedar reads only `!= 0`
+(`policies/low-priority.cedar`), and the number of groups is non-zero exactly when the number of
+items is, so low priority is blocked whenever any alert-party judgement item exists either way.
+Groups are the number of decisions a person has to make and do not grow with transaction density;
+the raw item count is kept as `needs_human_items`.
+
+**What each reader gets** (`assistant/duties.py`): the duty check keeps every alert-party duty, the
+case-set counts by duty type, the top 5 case-set duties, the case-set ids (for `unknown_rule`) and
+at most 50 groups with 10 example ids each (about 57 KB for the first case, down from 168 KB). The
+writer gets the alert-party duties (ids capped at 20, `n_transactions` kept), the case-set summary
+with a code-built `summary_sentence` it can copy, and the groups. The lead's view carries the
+alert-party counts, the case-set counts and the alert-party duty ids. The report's markdown lists
+alert-party duties, one line for the other case accounts, and the groups.
+
+**Checker** (`assistant/checker.py`):
+
+- Inside `[tx:ID]`, `rule:<id>` and `ref:<doc>#<section>` tokens nothing is read as a stated
+  account or amount (the first case's `rule:LCTR:19237:beneficiary:<acct>` was flagged as account
+  `19237:beneficiary`). Rule ids are still checked against the duty check, refs against the
+  corpus, and accounts and amounts outside the tokens as before.
+- A sentence stating a positive number of duties states an obligation: it needs a `rule:<id>`
+  (claims mode: a duty claim). Stated counts of duties ("523 LCTR duties") and of judgement groups
+  ("74 window_straddle groups") must be the alert parties' count, the case-set count or their sum
+  (groups: also the raw item count), else `duty_count_mismatch`. Amounts ("the CAD 10,000 duty
+  threshold") are not counts.
+- A "no reporting duty" sentence needs a clean alert-party check as before; when other case
+  accounts have duties or groups it must also say it is about the alert
+  (`no_duty_ignores_case_set`).
+- Claims mode: `duty_omitted` requires the alert-party duty ids only; case-set duties are
+  summarised.
+- The prose `duty_claim_without_rule` issue now has its own text (it was shown with the claims-mode
+  template, "duty claim - states an obligation without rule ids").
 
 ## Tests
 
-- `test_obligations.py` (27 tests) covers: the format mapping; roles and unavailable flags;
+- `test_obligations.py` (33 tests) covers: the format mapping; roles and unavailable flags;
   exact decimal conversion, including the CAD 10,000.00 boundary and half-cent rounding; unknown
   currency and bad amounts; the pinned and illustrative rate table and calendar; scope (both
   sides in case, one-sided cash counted); past-only (at the cutoff kept, one minute after dropped,
@@ -165,7 +248,15 @@ Ledger (`--log`): one JSONL line per call with `duties_checked`, `status`, `open
   window-start policy; order-free input hash; missing binary; six kinds of bad checker output
   rejected; certificate window and threshold checks; the size cap (`too_large`, not checked); the real Lean binary on the fixture case equal to the reference; and over MCP the contract (text equals
   `structuredContent`, no case argument, no leak keys), concise mode, a missing checker reported
-  as "NOT checked" with `duties_checked: false`, and schema errors.
+  as "NOT checked" with `duties_checked: false`, and schema errors. Since 2026-12-29 also: the
+  relevance split (aggregation party, the beneficiary-aggregate that the alert sender paid into
+  stays `case`), unknown alert parties as `alert_party`, straddle grouping (20 overlapping items
+  into one group, true counts, 10 largest example ids), the concise format (alert-party duties in
+  full, summary for the rest, bounded transactions, ledger counts) and the detailed bounds.
+  `test_assistant_checker.py`, `test_assistant_claims.py`, `test_gateway_context.py` and
+  `test_wiring.py` cover the checker rules on the real case's sentences, the claims-mode summary,
+  the case facts, and end to end that case-set-only duties or groups allow low priority through
+  the Cedar gate while any alert-party duty or group escalates.
 - `test_obligations_reference.py` (5 tests) pins the reference to the guidance: the boundary,
   the straddle against a 9:00 window, kind exclusivity, exemptions, the directive, deadlines
   over weekends and holidays, and that no `src/` file imports it.
@@ -227,14 +318,18 @@ can `file_report`.
 never an agent, and sets `context.case`:
 
 - `duties_checked` = the result's `duties_checked` (`false` when the tool erred or never ran);
-- `open_duties` = `open_duties`;
-- `needs_human` = `needs_human_count`.
+- `open_duties` = `open_duties` (alert-party duties only, since 2026-12-29);
+- `needs_human` = `needs_human_count` (alert-party judgement groups only).
 
 `duty-blocks-low-priority` and `duties-must-be-checked` then work as specified. Since the
 2026-12-29 split, `needs_human` counts judgement items only, so missing data
 (`eftr_international_unknown` on any in-case Wire/ACH, `scope_incomplete` on truncated
 neighbourhoods) no longer blocks a low-priority recommendation; it is in `data_warnings` and
-must be stated in the report.
+must be stated in the report. Since the relevance decision the same day, duties and groups on
+other case accounts (`case_set_open_duties`, `case_set_needs_human`) are reported and never block
+either; the orchestrator's Python fail-safe (`duties.blocking`) reads the same alert-party
+counts. `core/gateway.py`'s `case_facts_from_duty_check` needed no change: the fact names and the
+keys it reads are the same.
 
 **4. Orchestrator / workflow graph** (agent C). `reporting_obligations` is a mandatory node, not
 a model choice. Launch the server with `--case-dir <case dir>` and
@@ -243,11 +338,13 @@ verifier's input.
 
 **5. Verifier `duty` claim check** (component-upgrades.md §2):
 
-- A `duty` claim with status `obligation` must cite `rule:<id>`. The id must be in the result's
-  `duties[].id` for the same `input_sha256`, and the claimed transaction ids and total must equal
-  that duty's.
-- A "no reporting duty" claim fails when `duties` is non-empty, when `needs_human` is non-empty,
-  or when the ledger has no `duties_checked: true` line.
+- A `duty` claim with status `obligation` must cite `rule:<id>`. The id must be a duty of the
+  check (alert-party or case-set) for the same `input_sha256`, and the claimed transaction ids and
+  total must equal that duty's. Together the claims must list every alert-party duty; case-set
+  duties are summarised by count.
+- A "no reporting duty" claim fails when `open_duties` or `needs_human_count` is non-zero, or
+  when the ledger has no `duties_checked: true` line; with case-set duties, the sentence must say
+  it is about the alert.
 - The draft checker rejects any sentence stating that something is reportable without a
   `rule:` citation.
 

@@ -15,7 +15,8 @@ Citation rules (checked automatically, field by field, against the evidence ledg
   exactly from the records.
 - Reporting duties come from the duty check you are given: cite a duty as rule:<id> with its id.
   Say there is no reporting duty only when the check ran and found no duty and nothing that needs
-  a human; list its data warnings as limits. Never use triage scores, model reasons or similar
+  a human; list its data warnings as limits. With many duties, summarise: "N LCTR duties on case
+  accounts; for the alert parties: <sentence with rule ids>". Copy every count exactly as given. Never use triage scores, model reasons or similar
   alerts as evidence.
 
 The narrative

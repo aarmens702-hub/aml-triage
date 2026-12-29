@@ -875,12 +875,16 @@ def _norm_obligations(raw: Any, alert_parties: set, alert_tx: int | None) -> dic
             {"kind": key[0], "reason": key[1], "n_items": 0, "_tx": set(), "covers_alert": False},
         )
         txs = _ids(n.get("transaction_ids"))
-        g["n_items"] += 1
+        # the duty check groups straddles per party: n_items / n_transactions are the true
+        # sizes, transaction_ids only examples
+        g["n_items"] += max(1, _int(n.get("n_items")) or 1)
+        g["_n_tx"] = g.get("_n_tx", 0) + (_int(n.get("n_transactions")) or 0)
         g["_tx"].update(txs)
         g["covers_alert"] = g["covers_alert"] or (alert_tx is not None and alert_tx in txs)
     needs_human = []
     for g in groups.values():
-        g["n_tx"] = len(g.pop("_tx"))
+        n_listed = len(g.pop("_tx"))
+        g["n_tx"] = max(n_listed, g.pop("_n_tx", 0))
         needs_human.append(g)
     warnings = [
         {
@@ -917,6 +921,9 @@ def _norm_obligations(raw: Any, alert_parties: set, alert_tx: int | None) -> dic
         if _int(raw.get("n_data_warnings")) is not None
         else len(warnings),
         "n_alert_party_duties": sum(d["alert_party"] for d in duties),
+        # informational: duties / judgement items on other case accounts (never block)
+        "case_set_open_duties": _int(raw.get("case_set_open_duties")),
+        "case_set_needs_human": _int(raw.get("case_set_needs_human")),
         "n_duties": len(duties),
         "duties": duties[:MAX_DUTIES],
         "needs_human": needs_human,

@@ -58,3 +58,19 @@ Gateway CLI flags (W4a adds the missing ones; existing ones keep their names):
 `--case-facts PATH`, `--recommendation-tool`, `--session-taint`.
 Catalog: `ws_read`, `ws_write`, `skill_list`, `skill_get`, `vendor_screen` as specified in
 docs/workspace.md, docs/skills.md, docs/a2a.md Integration sections.
+
+## Progress log
+
+- Wiring W4a (gateway/policy) + W4b (workflow) landed: dfeb42f, e123523. Full suite 1668 passed.
+- Skills review: 15 of 19 files fixed, re-pinned `lead-review` (3eb126b).
+- Cleanup W5 (vendor AS per-case run keys, workspace rows, model_per_role, claims triage hop): 5d0cf65.
+- First real runs through the app (graph runner, subscription), 3 alerts:
+  - ACH, top rank: 4 min end to end, 15 steps, 34 tool calls, 0 denials, escalate. Narrative
+    good; citations 24 pass. Case file showed "chain NOT verified": the finalize step record is
+    appended after the anchored head. Fixed (anchor checked at its seq).
+  - Cash, 34th pctl: 534 open duties / 1688 judgement items from the wider case set; checker
+    misread a rule id as an account; escalate via fail-safe.
+  - Cheque, 34th pctl: 329 open duties from the case set, so low priority unreachable.
+- **Lead decision:** only duties / judgement items involving the alert's sender or receiver
+  feed the Cedar case facts and the fail-safe; case-set duties are informational ("routine
+  large-cash reporting for other case accounts"). Fact names, Cedar and Lean unchanged.

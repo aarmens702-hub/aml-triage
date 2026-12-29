@@ -119,3 +119,11 @@ programmatic tool calling, generative UI, registries, hosted runtimes, dynamic m
 - 2026-12-29: needs_human split — only real open duties and judgement items block low priority;
   missing-data items are `data_warnings`. Cross-case counts: case lead only. Reference corpus awaits
   Aarmen's review.
+- 2026-12-29 (lead, after real cases with 534 duties / 1,688 straddle items and 329 / 1,323 on a
+  34th-percentile Cheque alert): duty relevance. Only duties and judgement groups with relevance
+  `alert_party` (the alert's sender or receiver is the duty's aggregation party, or for
+  `window_straddle` any transaction involves an alert party) become the Cedar case facts
+  `open_duties` / `needs_human`. Other in-case duties are routine reporting for other case
+  accounts, reported as `case_set_open_duties` / `case_set_needs_human`, and never block. Straddle
+  items are grouped per party; `needs_human` counts groups. Cedar policies and Lean unchanged
+  (docs/obligations-tool.md, "Relevance and presentation").
