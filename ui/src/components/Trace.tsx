@@ -12,6 +12,8 @@ interface Props {
   setSpeed: (s: number) => void;
   speeds: number[];
   onSelectTx: (txId: number) => void;
+  /** live run: events still arriving */
+  live?: boolean;
 }
 
 function Chain({ chain }: { chain: string[] }) {
@@ -158,7 +160,7 @@ function AgentTree({ agents, shown }: { agents: Agent[]; shown: TraceEvent[] }) 
 }
 
 export function Trace({
-  bundle, cursor, setCursor, playing, setPlaying, speed, setSpeed, speeds, onSelectTx,
+  bundle, cursor, setCursor, playing, setPlaying, speed, setSpeed, speeds, onSelectTx, live = false,
 }: Props) {
   const events = bundle.trace.events;
   const n = events.length;
@@ -186,6 +188,7 @@ export function Trace({
     <section className="panel trace" aria-labelledby="trace-h">
       <div className="panel-head">
         <h2 id="trace-h">Live trace</h2>
+        {live ? <span className="chip chip-live">● live</span> : null}
         <span className="muted small">
           {nCalls} tool calls · <span className={nDenied ? "bad" : ""}>{nDenied} denied</span>
         </span>
@@ -232,7 +235,9 @@ export function Trace({
         </div>
         <ol className="events" ref={listRef}>
           {rows.length === 0 ? (
-            <li className="muted small empty">{cursor === 0 ? "Press Play to replay the investigation." : "No denied calls yet."}</li>
+            <li className="muted small empty">{cursor === 0
+              ? (live ? "Waiting for the first agent or tool call…" : "Press Play to replay the investigation.")
+              : "No denied calls yet."}</li>
           ) : null}
           {rows.map((e) => (
             <EventRow key={e.idx} e={e} current={e.idx === cursor - 1}

@@ -1,8 +1,8 @@
 import type { Bundle } from "../bundle";
 import { REC_LABEL, money, pretty, score, shortAcct } from "../format";
 
-// From outputs/headroom_report.md (frozen plan docs/analysis-plan.md; 100 true and 100 false
-// detector alerts): how well each score separates the detector's false alarms from true alerts.
+// From outputs/headroom_report.md (frozen plan docs/archive/analysis-plan.md; 100 true and 100
+// false detector alerts): how well each score separates the detector's false alarms from true alerts.
 const HEADROOM = { agent: 0.48, reranker: 0.95 };
 
 interface Props {

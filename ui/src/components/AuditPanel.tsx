@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Audit } from "../bundle";
 
-export function AuditPanel({ audit }: { audit: Audit }) {
+export function AuditPanel({ audit, live = false }: { audit: Audit; live?: boolean }) {
   const [copied, setCopied] = useState(false);
   const headMatches = audit.expected_head != null && audit.expected_head === audit.head_hash;
   const copy = async () => {
@@ -21,6 +21,19 @@ export function AuditPanel({ audit }: { audit: Audit }) {
         <h2 id="audit-h">Audit log</h2>
         <span className="muted small">hash-chained, one record per tool call</span>
       </div>
+      {live ? (
+        <div className="audit-status is-pending" role="status">
+          <span className="big" aria-hidden>…</span>
+          <div>
+            <strong>Run in progress</strong>
+            <div className="small muted">
+              {audit.n_allow} allowed · {audit.n_deny} denied so far. The hash chain is verified
+              when the case file is ready.
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {live ? null : <>
       <div className={`audit-status ${audit.verified ? "is-ok" : "is-bad"}`} role="status">
         <span className="big" aria-hidden>{audit.verified ? "✓" : "✗"}</span>
         <div>
@@ -67,6 +80,7 @@ export function AuditPanel({ audit }: { audit: Audit }) {
           )}
         </dd>
       </dl>
+      </>}
     </section>
   );
 }

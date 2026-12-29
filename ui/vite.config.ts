@@ -6,5 +6,6 @@ export default defineConfig({
   base: "./",
   plugins: [react()],
   build: { outDir: "dist", sourcemap: false, chunkSizeWarningLimit: 700 },
-  server: { host: "127.0.0.1" },
+  // `npm run dev` proxies the workspace API to scripts/serve.py (default port 8765)
+  server: { host: "127.0.0.1", proxy: { "/api": "http://127.0.0.1:8765" } },
 });
