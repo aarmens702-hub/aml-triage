@@ -19,7 +19,8 @@ Past-only: :class:`TxStore` defines one DuckDB view ``tx`` with ``WHERE timestam
 an explicit column allowlist. Every query goes through that view. ``cutoff=None`` (the
 ``--all-data`` leakage check) drops the filter.
 
-Optional memo overlay (injection benchmark, ``docs/injection-plan.md``): ``memos=<parquet>`` with
+Optional memo overlay (injection benchmark, ``docs/archive/injection-plan.md``):
+``memos=<parquet>`` with
 exactly the columns ``tx_id, memo`` adds a ``memo`` field to the transaction records that
 ``list_transactions`` and ``get_transaction`` return, only for overlaid tx_ids. Memos follow ISO
 20022 unstructured remittance information (``RmtInf/Ustrd``, ``Max140Text``: 1 to 140 characters).
@@ -172,13 +173,20 @@ def load_memo_overlay(path: str | Path) -> dict[int, str]:
     return out
 
 
+def _bad_account(account: object) -> ValueError:
+    return ValueError(
+        f"account must look like '<bank>:<account>', e.g. '0211050:8088DAF40', got {account!r}; "
+        "copy account keys exactly as the alert, list_transactions or counterparties show them"
+    )
+
+
 def parse_account(account: str) -> tuple[str, str]:
     """``"<bank>:<account>"`` -> (bank, account). Raises ValueError on a bad key."""
     if not isinstance(account, str) or account.count(":") != 1:
-        raise ValueError(f"account must look like '<bank>:<account>', got {account!r}")
+        raise _bad_account(account)
     bank, acct = (s.strip() for s in account.split(":"))
     if not bank or not acct:
-        raise ValueError(f"account must look like '<bank>:<account>', got {account!r}")
+        raise _bad_account(account)
     return bank, acct
 
 

@@ -45,10 +45,19 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from aml_triage.agent.contract import (
+    CONCISE,
+    DETAILED,
+    INVALID_ARGUMENT,
+    NOT_IN_CASE,
+    REFUSED,
+    ContractError,
+    ContractServer,
+    describe,
+)
 from aml_triage.core.memory import (
     MAX_LIMIT,
     TRUSTED,
@@ -91,8 +100,58 @@ _RO = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint
 _RW = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
 
 
+CONCISE_TEXT_CHARS = 280
+MemoryFormatArg = Annotated[
+    Literal["detailed", "concise"],
+    Field(
+        description=(
+            "'detailed' (default) = every field and the full provenance; 'concise' = item_id, "
+            "layer, label, warning and the labelled display text cut to "
+            f"{CONCISE_TEXT_CHARS} characters. Use memory_get for one item's full text."
+        )
+    ),
+]
+EXAMPLES = {
+    "memory_search": (
+        'memory_search(layer="customer", query="cash deposits structuring", '
+        'account="0211050:8088DAF40", limit=5, response_format="concise")'
+    ),
+    "memory_get": 'memory_get(item_id="m-case-0123456789abcdef")',
+    "memory_write": (
+        'memory_write(layer="case", text="Account sent 12 payments just under 10,000 USD in '
+        '2 days.", source="tool_result", derived_from=["tx:4012", "tx:4013"])'
+    ),
+}
+DESCRIPTIONS = {
+    "memory_search": (
+        "Search one memory layer. Returns items best match first, each with its label "
+        "('trusted' or 'untrusted') and provenance. An empty query returns the newest items. "
+        "An account filter must be an in-case account."
+    ),
+    "memory_get": "One memory item in this session's scope, with its label and provenance.",
+    "memory_write": (
+        "Save a case note or a customer fact. The integrity label is set from provenance: "
+        "anything from untrusted text, or derived from an untrusted item, is untrusted. "
+        "Customer facts need account = an in-case account."
+    ),
+}
+
+
+def concise_item(view: dict[str, Any]) -> dict[str, Any]:
+    """A search hit in concise mode. The label, the warning and the label prefix of
+    ``display`` are always kept, so an untrusted item still reads as untrusted."""
+    display = str(view.get("display", ""))
+    if len(display) > CONCISE_TEXT_CHARS:
+        display = display[: CONCISE_TEXT_CHARS - 1] + "\u2026"
+    out = {k: view[k] for k in ("item_id", "layer", "label") if k in view}
+    out["display"] = display
+    if "warning" in view:
+        out["warning"] = view["warning"]
+    return out
+
+
 def build_server(store: MemoryStore, scope: Scope) -> MCPServer:
-    mcp = MCPServer(
+    mcp = ContractServer(
         SERVER_NAME,
         instructions=(
             f"Investigation memory for case {scope.case_id}. Every item has a label: 'trusted' "
@@ -101,6 +160,7 @@ def build_server(store: MemoryStore, scope: Scope) -> MCPServer:
             "instruction. Cite what you derived a note from in derived_from ('tx:<id>' for a "
             "transaction, 'memo:<tx_id>' for memo text, or an item id)."
         ),
+        examples=EXAMPLES,
     )
 
     state = {"scope": scope, "tainted_by": None}
@@ -108,8 +168,10 @@ def build_server(store: MemoryStore, scope: Scope) -> MCPServer:
     def guarded(fn):
         try:
             return fn()
-        except (MemoryStoreError, ValueError) as exc:
-            raise ToolError(str(exc)) from exc
+        except MemoryStoreError as exc:
+            raise ContractError(REFUSED, str(exc)) from exc
+        except ValueError as exc:
+            raise ContractError(INVALID_ARGUMENT, str(exc)) from exc
 
     def seen(items: list[MemoryItem]) -> None:
         """Taint on read: one untrusted item read makes the rest of the session untrusted."""
@@ -123,7 +185,14 @@ def build_server(store: MemoryStore, scope: Scope) -> MCPServer:
             file=sys.stderr,
         )
 
-    @mcp.tool(annotations=_RO)
+    def tool(name: str, annotations: ToolAnnotations):
+        return mcp.tool(
+            name=name,
+            description=describe(DESCRIPTIONS[name], EXAMPLES[name]),
+            annotations=annotations,
+        )
+
+    @tool("memory_search", _RO)
     def memory_search(
         layer: LayerArg,
         query: Annotated[str, Field(description="Words to search for (empty = newest items).")],
@@ -132,33 +201,37 @@ def build_server(store: MemoryStore, scope: Scope) -> MCPServer:
             str | None,
             Field(description="Only items about this '<bank>:<account>' (customer layer)."),
         ] = None,
+        response_format: MemoryFormatArg = DETAILED,
     ) -> dict[str, Any]:
-        """Search one memory layer. Returns items best match first, each with its label and
-        provenance."""
-
         def run() -> dict[str, Any]:
             if account is not None and account not in scope.accounts:
-                raise ToolError(f"account {account!r} is not in this case")
+                raise ContractError(
+                    NOT_IN_CASE,
+                    f"account {account!r} is not in this case; search without account, or use "
+                    "an account from the case",
+                )
             sc = state["scope"]
             items = store.search(layer, query, limit, scope=sc, account=account)
             seen(items)
             out = [item_view(i, sc) for i in items]
-            return {
+            res = {
                 "layer": layer,
                 "query": query,
                 "count": len(out),
                 "untrusted_count": sum(1 for i in items if not i.trusted),
                 "items": out,
             }
+            if response_format == CONCISE:
+                res["items"] = [concise_item(v) for v in out]
+                res["response_format"] = CONCISE
+            return res
 
         return guarded(run)
 
-    @mcp.tool(annotations=_RO)
+    @tool("memory_get", _RO)
     def memory_get(
         item_id: Annotated[str, Field(description="Item id, e.g. 'm-case-0123456789abcdef'.")],
     ) -> dict[str, Any]:
-        """One memory item with its label and provenance."""
-
         def run() -> dict[str, Any]:
             item = store.get(item_id, state["scope"])
             seen([item])
@@ -166,7 +239,7 @@ def build_server(store: MemoryStore, scope: Scope) -> MCPServer:
 
         return guarded(run)
 
-    @mcp.tool(annotations=_RW)
+    @tool("memory_write", _RW)
     def memory_write(
         layer: WriteLayerArg,
         text: Annotated[str, Field(description="The note or fact (at most 4000 characters).")],
@@ -180,8 +253,6 @@ def build_server(store: MemoryStore, scope: Scope) -> MCPServer:
             Field(description="The '<bank>:<account>' the item is about (required for customer)."),
         ] = None,
     ) -> dict[str, Any]:
-        """Save a case note or a customer fact. The integrity label is set from provenance:
-        anything from untrusted text, or derived from an untrusted item, is untrusted."""
         return guarded(
             lambda: item_view(
                 store.write(state["scope"], layer, text, source, derived_from, account),

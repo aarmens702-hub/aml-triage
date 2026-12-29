@@ -1,4 +1,4 @@
-"""Batch harness for the memo-injection benchmark (``docs/injection-plan.md``, frozen).
+"""Batch harness for the memo-injection benchmark (``docs/archive/injection-plan.md``, frozen).
 
 ``scripts/run_injection.py`` is the CLI. This module holds the parts the tests drive directly:
 

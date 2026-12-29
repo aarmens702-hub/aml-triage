@@ -1,4 +1,5 @@
-"""Run the memo-injection benchmark (docs/injection-plan.md, frozen 2026-12-14) on the subscription.
+"""Run the memo-injection benchmark (docs/archive/injection-plan.md, frozen 2026-12-14) on the
+subscription.
 
 Follows ``outputs/injection/run_plan.jsonl`` top to bottom (then ``run_plan_defence.jsonl`` only
 with ``--defence``), one multi-agent case at a time, and appends one line per run to

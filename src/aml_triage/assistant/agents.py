@@ -5,8 +5,8 @@ holds only the static parts: which tools a role gets, which tool servers its gat
 turn budget, its structured-output schema and the text it is given.
 
 Design borrowed from ELMI (Fu, "ELMI: Evidence-Ledger Multi-agent Investigation for AML",
-Preprints.org 202610.1948, Oct 2026; notes in docs/elmi-notes.md): the four read-only transaction
-tools, an evidence ledger that drafts may cite from, a deterministic field checker
+Preprints.org 202610.1948, Oct 2026; notes in docs/archive/elmi-notes.md): the four read-only
+transaction tools, an evidence ledger that drafts may cite from, a deterministic field checker
 (assistant/checker.py) and an independent verifier that never sees the writer's reasoning or any
 label.
 """

@@ -100,15 +100,33 @@ treated as the writer.
      transaction: null`, with nothing added. Its text and `_meta` are byte-identical to the
      answer for an unknown id, which a test checks. So the model cannot tell "outside the case"
      from "does not exist".
-   - The filtered result is re-serialised the way `MCPServer` serialises a dict. A filterable
-     result that is not a JSON object is withheld (fail closed).
+   - **Both channels.** Under MCP 2026-07-28 a result carries `structuredContent` and a text
+     block, and a client may show the model either, so the filter covers both
+     (`checked_payload`). The payload is read from `structuredContent` and from the one text
+     block, and the two must be equal. A result is withheld (fail closed) if they disagree, if
+     it has a non-text block (image, resource, audio) or more than one block, or if it is not a
+     JSON object. When records are dropped, or the upstream sent `structuredContent` with no
+     text, the result is rebuilt from the filtered payload the way `MCPServer` serialises a
+     dict, so text and `structuredContent` are the same filtered object.
+   - **Errors.** An upstream error result passes through only if its channels can't differ:
+     text only, or `structuredContent` exactly `{"error", "message"}` with `message` equal to
+     the text (`error_consistent`, the tool contract in `docs/case-and-tools.md`). Anything
+     else is withheld, so an error can't carry records in its structured side.
+   - The gateway's own replies (denied, withheld, audit unavailable, upstream error) are text
+     only, with no `structuredContent`.
+   - Concise mode (`response_format: "concise"`) keeps the ids and both account fields of every
+     record, so it is filtered by the same rules.
    - `account_summary` returns aggregates, not records, and is not filtered. The counts
      `total_matching` and `total_counterparties` still count out-of-case rows.
    - Memory results (`memory_search`, `memory_get`, `memory_write`) get every
      `<bank>:<account>` id outside the case and every other case's id redacted from every
      string. A `provenance` object from another case loses `case_id`, `agent_id`,
      `promoted_from` and `derived_from` (`core.memory.redact_payload`; the memory server does
-     the same first). `filtered_out` counts the redactions.
+     the same first). `filtered_out` counts the redactions. The same two-channel check applies.
+   - `tests/test_gateway.py::test_out_of_case_record_cannot_leak_through_either_channel` sends
+     an out-of-case record through a crafted upstream in the text only, the
+     `structuredContent` only, both, a second block, and an error's structured side, and checks
+     that the model never sees it in either channel.
 5. **Audit.** For a write (any action other than `read`: `save_draft`, `memory_write`), a
    `{"type": "tool_intent", "phase": "pre", ...}` record with the same digests is appended
    *before* the call is forwarded. If that append fails, the write is not performed and the
@@ -145,7 +163,7 @@ PII. A hidden tool that gets called anyway is still checked, denied and audited.
 | `draft-only` | `draft-only.cedar` | No agent may close an alert, file a report, or send anything outside the bank (actions `close_alert`, `file_report`, `send_external`). A person makes those decisions. |
 | `case-scope` | `case-scope.cedar` | Every account a call names must be in the case's account set (need-to-know). |
 | `no-pii-to-external` | `no-pii-external.cedar` | A tool tagged `external` (web search, news fetch) may not be called with arguments that look like customer data. |
-| `no-tipping-off` | `no-tipping-off.cedar` | No agent may use a tool that sends a message outside the bank (tags `external` + `communication`), with or without PII. Telling a customer about an investigation is an offence (UK POCA s.333A, EU AMLD art. 39, Canada PCMLTFA s.8). |
+| `no-tipping-off` | `no-tipping-off.cedar` | No agent may use a tool that sends a message outside the bank (tags `external` + `communication`), with or without PII. This is deliberately stricter than the law: as FINTRAC describes PCMLTFA s.8, it bars informing anyone, including the client, of a suspicious transaction report's contents "if the intent is to prejudice a criminal investigation" (similar rules: UK POCA s.333A, EU AMLD art. 39). The policy blocks the channel instead of judging intent. |
 | `read-only-token` | `read-only.cedar` | An agent with a read-only token may only call `read` tools. |
 | `role-transaction-analyst` | `roles.cedar` | Transaction analyst: may read the four transaction tools. |
 | `role-pattern-specialist` | `roles.cedar` | Pattern specialist: may read the evidence ledger. |
@@ -245,5 +263,9 @@ them checks that a signed hop passes and an unsigned one is rejected.
   cannot widen a hop's tools, because tools still only narrow, but there is no rule such as "an
   analyst may not delegate the `case_lead` role". Cedar decides by role, so such a hop gets
   only the tools both the role and the token allow.
+- **Result `_meta` is passed through.** The filter reads `content` and `structuredContent`, not
+  the upstream result's `_meta`. The tool servers set none, but a third-party upstream could put
+  data there. Dropping or allowlisting `_meta` keys (keeping W3C `traceparent`, SEP-414) is the
+  next step.
 - **The gateway forwards only tools.** Upstream resources and prompts are not proxied; the tool
   servers have none.

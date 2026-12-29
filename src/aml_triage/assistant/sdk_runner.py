@@ -90,7 +90,7 @@ class AgentRunSpec:
     run_dir: Path
     cli_path: str | None = None
     # Benchmark runs: every one of these tools must be offered at init (the same tool list in
-    # every arm, docs/injection-plan.md prerequisite 2); a missing one stops the run.
+    # every arm, docs/archive/injection-plan.md prerequisite 2); a missing one stops the run.
     expect_tools: list[str] | None = None
 
 

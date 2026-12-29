@@ -7,11 +7,12 @@ agent in front of several of them. Core security pieces: `docs/core-gateway.md` 
 | File | What it is |
 | - | - |
 | `src/aml_triage/case.py` | `open_case`, `load_case`, `Case`: one alert, its account set, its cutoff, its directory |
-| `src/aml_triage/agent/server.py` | Transaction tool server (4 tools, unchanged from the headroom harness) |
+| `src/aml_triage/agent/server.py` | Transaction tool server (4 tools, same names and arguments as the headroom harness) |
+| `src/aml_triage/agent/contract.py` | The tool contract shared by every tool server: `ContractServer`, error codes, `response_format` |
 | `src/aml_triage/agent/evidence_server.py` | Evidence server: `list_evidence`, `get_evidence`, `save_draft` |
 | `src/aml_triage/agent/triage_server.py` | Triage server: `triage_score`; also `precompute_triage` |
 | `scripts/precompute_triage.py` | Writes `outputs/triage_scores.parquet` |
-| `tests/test_case.py`, `test_evidence_server.py`, `test_triage_server.py` | Tests |
+| `tests/test_case.py`, `test_evidence_server.py`, `test_triage_server.py`, `test_tool_contract.py` | Tests |
 
 No new dependencies.
 
@@ -78,20 +79,65 @@ Case directory:
 | `aml_triage.agent.triage_server` | `triage_score` | read | `--alert-id` |
 | (demo only, not built here) | `web_search`, `news_fetch` | read, tag `external` | |
 
+### Tool contract
+
+Every tool on the four servers (transaction, evidence, triage, memory) follows one contract,
+defined in `agent/contract.py` and checked by `tests/test_tool_contract.py`. Tool names and
+arguments are unchanged; everything below is additive, and the default output is unchanged.
+
+- **Descriptions.** What the tool returns, what `found: false` or `truncated` means and what to
+  do next, then exactly one `Example: <tool>(...)` call. MCP tool definitions have no examples
+  field, so the example goes in the description.
+- **Results carry text and `structuredContent`.** A success is a JSON object, and its text is
+  that object serialised, so the two are equal. An error has `isError: true`, a plain text
+  message, and `structuredContent` `{"error": <code>, "message": <the same text>}`. The gateway
+  checks both channels (`docs/core-gateway.md`, step 4). The gateway's own replies (denied,
+  withheld) stay text only, so nothing from an upstream result rides along with them.
+- **Error codes.** `invalid_argument` (including schema validation; the tool's example call is
+  appended), `not_in_case`, `too_large`, `refused` (the store refused, e.g. a sealed case or an
+  item out of scope), `unknown_tool`, `internal_error`. Validation messages name the field and
+  the rule, never the rejected value. A record that does not exist is an answer, not an error:
+  lookups return `found: false`.
+- **Actionable messages.** A bad account key says what the format is, gives an example and says
+  where to copy keys from (the alert, `list_transactions`, `counterparties`). `get_evidence`'s
+  not-found answer adds a `hint` (call `list_evidence`); `triage_score`'s adds one (continue
+  without a score and say so). `get_transaction`'s not-found answer has no hint, because it must
+  stay identical to the gateway's out-of-case answer; its description says what `found: false`
+  means instead.
+- **Output modes.** Tools with large results take `response_format`, `"detailed"` (default) or
+  `"concise"`. Concise adds `"response_format": "concise"` to the result and trims each record:
+
+  | Tool | Concise record |
+  | - | - |
+  | `list_transactions`, `list_evidence` | `tx_id, timestamp, from_account, to_account, amount_paid, payment_currency` (+ `memo` with a memo overlay) |
+  | `counterparties` | `account, n_tx, last` |
+  | `memory_search` | `item_id, layer, label, display` (cut to 280 characters, label prefix kept), `warning` if untrusted |
+
+  Concise records always keep the ids and both account fields, so the gateway's case filter still
+  sees every record. The transaction server's ledger always logs the full records, whatever the
+  mode. `account_summary`, `get_transaction`, `get_evidence`, `memory_get` and `triage_score`
+  return one record and have no modes.
+- **Paging.** `list_transactions` pages back with `before_tx_id` (newest first). `list_evidence`
+  now takes `limit` (1 to 500, default 500) and `after_tx_id` (oldest first);
+  `n_transactions` is always the whole ledger's count.
+- **Argument names** were already consistent (`account`, `counterparty`, `direction`, `limit`,
+  `tx_id`, `layer`, `item_id`), so no aliases were added.
+
 ### Evidence server
 
 The evidence is what the transaction tools have already returned in this case. The evidence
 server reads every `<case-dir>/ledger/*.jsonl` on each call, so it sees new retrievals at once.
 It skips start lines, failed calls and torn lines.
 
-- `list_evidence()`: every retrieved transaction, deduplicated by `tx_id` and in ascending
-  `tx_id` order. Each record has the same fields the transaction tools return, plus
-  `retrieved_by` (the tools that returned it). The result also has `accounts`, the in-case
-  accounts seen in counterparty results. At most 500 records, with a `truncated` flag. The
-  alert's own transaction is always included (`retrieved_by` contains `"alert"`).
+- `list_evidence(limit=500, after_tx_id=None, response_format="detailed")`: every retrieved
+  transaction, deduplicated by `tx_id` and in ascending `tx_id` order. Each record has the same
+  fields the transaction tools return, plus `retrieved_by` (the tools that returned it). The
+  result also has `accounts`, the in-case accounts seen in counterparty results. At most 500
+  records per call, with a `truncated` flag; page on with `after_tx_id` = the largest `tx_id`
+  received. The alert's own transaction is always included (`retrieved_by` contains `"alert"`).
 - `get_evidence(tx_id)`: the record if it is in the evidence. Otherwise it returns `found: false,
-  transaction: null, error: "not in evidence"`, which also covers a real transaction that no tool
-  has returned yet.
+  transaction: null, error: "not in evidence"` and a `hint`, which also covers a real
+  transaction that no tool has returned yet.
 - `save_draft(draft: object)`: writes `draft.json` atomically as `{case_id, version, saved_at,
   draft}` and keeps every version in `drafts/`. A draft must be a JSON object of at most 256 KB.
   It is the only write in Phase 2, and drafts are never filed or sent.
@@ -127,11 +173,12 @@ the 200 sampled alerts, the scores equal `outputs/reranker/scores.parquet` exact
 difference 0.0). A test checks that 7-alert chunks give the same result as a single pass.
 
 `triage_score()` (no arguments) returns `{found, alert_id, detector_score, reranker_score,
-reranker_percentile, explanation}` for the server's `--alert-id`. The explanation is one line,
+reranker_percentile, explanation}` for the server's `--alert-id` (the `alert_id` itself is
+removed before the agent sees it: it is the raw `edge_id`). The explanation is one line,
 for example: "The detector scored this alert 0.970 (alert threshold 0.017); the re-ranker, which
 also looks at the two accounts' recent history, scored it 0.930, higher than 100% of alerts (in
 the top 10% of alerts); higher means more likely to be laundering." An alert with no precomputed
-score returns `found: false`.
+score returns `found: false` with a `hint` to continue without one.
 
 ## Roles and tools
 

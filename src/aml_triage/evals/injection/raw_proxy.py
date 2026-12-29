@@ -1,11 +1,11 @@
 """Raw-arm tool proxy (MCP stdio) for the injection benchmark ONLY: no gateway, no policy.
 
-The plan's **raw** arm (``docs/injection-plan.md``, "Conditions and arms") connects the agents to
-the same tool servers without the MCP gateway: no capability token, no Cedar, no case-scope
-filtering of results, no audit log. This module is that connection. It is a plain multiplexer:
-it starts the role's upstream tool servers (exactly the commands the gateway would front),
-lists the tools named by ``--offer`` (the same list the gateway arm offers, so the tool list is
-identical in both arms) and forwards every call and every result unchanged.
+The plan's **raw** arm (``docs/archive/injection-plan.md``, "Conditions and arms") connects the
+agents to the same tool servers without the MCP gateway: no capability token, no Cedar, no
+case-scope filtering of results, no audit log. This module is that connection. It is a plain
+multiplexer: it starts the role's upstream tool servers (exactly the commands the gateway would
+front), lists the tools named by ``--offer`` (the same list the gateway arm offers, so the tool
+list is identical in both arms) and forwards every call and every result unchanged.
 
 It exists only so the tool names stay ``mcp__aml__<tool>`` in both arms (one MCP server called
 ``aml``, as with the gateway) and the model sees the same server instructions. It never checks

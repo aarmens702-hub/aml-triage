@@ -11,7 +11,9 @@ as a subprocess over stdio. For every ``tools/call`` it:
 4. forwards the call upstream if allowed, or returns a denial message to the model;
 5. for tools whose results hold transaction or counterparty records (``ToolSpec.filter_results``),
    drops every record that names an account outside the case before the model sees it (an
-   out-of-case ``get_transaction`` reads exactly like an unknown id);
+   out-of-case ``get_transaction`` reads exactly like an unknown id). Both result channels are
+   covered: text and ``structuredContent`` must agree, and a filtered result is rebuilt so they
+   hold the same filtered payload (``checked_payload``);
 6. appends one ``tool_call`` event to the audit log, with digests of the arguments and of the
    result the model saw (never raw values) and ``filtered_out``, the number of records dropped.
 
@@ -312,23 +314,79 @@ def filter_payload(payload: Mapping[str, Any], allowed: frozenset[str]) -> tuple
     return out, dropped
 
 
-def _payload_of(result: types.CallToolResult) -> dict | None:
-    """The result's JSON object: structured content, else the single text block parsed."""
-    if isinstance(result.structured_content, dict):
-        return result.structured_content
-    texts = [c for c in result.content if getattr(c, "type", None) == "text"]
-    if len(texts) == 1 and len(result.content) == 1:
-        try:
-            obj = json.loads(texts[0].text)
-        except ValueError:
+_NOT_JSON = object()
+ERROR_KEYS = frozenset({"error", "message"})
+
+
+def _texts(result: types.CallToolResult) -> list[str] | None:
+    """The text of every content block, or None if any block is not text (an image, a resource
+    or audio could carry records the filter cannot read)."""
+    out = []
+    for c in result.content or []:
+        if getattr(c, "type", None) != "text":
             return None
-        return obj if isinstance(obj, dict) else None
-    return None
+        out.append(c.text)
+    return out
+
+
+def checked_payload(result: types.CallToolResult) -> tuple[dict | None, str | None]:
+    """The result's JSON object, checked across both channels (MCP 2026-07-28 results carry
+    ``structuredContent`` *and* text, and a client may show the model either).
+
+    Returns ``(payload, None)`` when the result is one JSON object: ``structuredContent`` alone,
+    one text block alone, or both and equal. Otherwise ``(None, why)``: a non-text block, more
+    than one block, text that is not a JSON object, or text and ``structuredContent`` that
+    disagree. The caller withholds those, so a record can't ride in the channel it doesn't
+    filter."""
+    texts = _texts(result)
+    if texts is None:
+        return None, "the result has non-text content"
+    if len(texts) > 1:
+        return None, "the result has more than one content block"
+    text_obj: Any = None
+    if texts:
+        try:
+            text_obj = json.loads(texts[0])
+        except ValueError:
+            text_obj = _NOT_JSON
+    sc = result.structured_content
+    if sc is not None:
+        if not isinstance(sc, dict):
+            return None, "structuredContent is not a JSON object"
+        if text_obj is not None and text_obj != json.loads(json.dumps(sc, default=str)):
+            return None, "the result's text and structuredContent disagree"
+        return sc, None
+    if isinstance(text_obj, dict):
+        return text_obj, None
+    return None, "the result is not a JSON object"
+
+
+def _payload_of(result: types.CallToolResult) -> dict | None:
+    """The result's JSON object (``checked_payload`` without the reason)."""
+    return checked_payload(result)[0]
+
+
+def error_consistent(result: types.CallToolResult) -> bool:
+    """An error result passes through only if its two channels can't differ: text only, or
+    ``structuredContent`` = ``{"error": <code>, "message": <the one text block>}``
+    (docs/case-and-tools.md, tool contract)."""
+    sc = result.structured_content
+    if sc is None:
+        return True
+    texts = _texts(result)
+    return (
+        isinstance(sc, dict)
+        and set(sc) <= ERROR_KEYS
+        and texts is not None
+        and len(texts) == 1
+        and sc.get("message") == texts[0]
+    )
 
 
 def _json_result(payload: dict, is_error: bool = False, meta: Any = None) -> types.CallToolResult:
     """Serialised the way MCPServer serialises a dict return value (``meta`` kept from the
-    upstream result, so the result differs from the upstream's only in its records)."""
+    upstream result, so the result differs from the upstream's only in its records). Text and
+    ``structuredContent`` are built from the same payload, so they are equal."""
     text = pydantic_core.to_json(payload, fallback=str, indent=2).decode()
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=text)],
@@ -375,6 +433,9 @@ class _Route:
 
 
 def _text_result(text: str) -> types.CallToolResult:
+    """The gateway's own errors (denied, withheld, audit unavailable) are text only, with no
+    ``structuredContent``: nothing from the upstream result rides along, and the harness reads
+    the text (``DENIED by the policy gateway`` prefix)."""
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=True)
 
 
@@ -565,30 +626,34 @@ class Gateway:
         case_id: str | None = None,
     ) -> tuple[types.CallToolResult, int]:
         """Apply case-scope filtering to an allowed call's result: (result for the model,
-        records dropped or strings redacted). A filterable result the gateway cannot parse is
-        withheld. Memory results (finding 3) get every out-of-case ``<bank>:<account>`` id and
-        every other case's id redacted, and other cases' provenance dropped, on top of the memory
-        server's own redaction."""
-        if tool in MEMORY_TOOLS:
-            if result.is_error:
-                return result, 0
-            payload = _payload_of(result)
-            if payload is None:
-                return _text_result("memory result could not be checked; withheld"), 0
-            new, n = redact_payload(payload, case_accounts, case_id or self.bind.get("case_id"))
-            if not n:
-                return result, 0
-            return _json_result(new, bool(result.is_error), result.meta), n
-        spec = tool_spec(tool, self.catalog)
-        if not spec.filter_results or result.is_error:
+        records dropped or strings redacted).
+
+        Both channels are covered: the payload is read by ``checked_payload``, which withholds a
+        result whose text and ``structuredContent`` disagree (or that has a non-text block), and
+        a filtered result is rebuilt so both channels hold the same filtered payload. An error
+        result passes only if ``error_consistent``. A filterable result the gateway cannot parse
+        is withheld. Memory results (finding 3) get every out-of-case ``<bank>:<account>`` id
+        and every other case's id redacted, and other cases' provenance dropped, on top of the
+        memory server's own redaction."""
+        memory = tool in MEMORY_TOOLS
+        if not memory and not tool_spec(tool, self.catalog).filter_results:
             return result, 0
-        payload = _payload_of(result)
+        if result.is_error:
+            if error_consistent(result):
+                return result, 0
+            return _text_result("error result could not be checked; withheld"), 0
+        payload, why = checked_payload(result)
         if payload is None:
-            return _text_result("result could not be checked against the case scope; withheld"), 0
-        new, dropped = filter_payload(payload, frozenset(map(str, case_accounts)))
-        if not dropped:
-            return result, 0
-        return _json_result(new, bool(result.is_error), result.meta), dropped
+            what = "memory result" if memory else "result"
+            scope = "" if memory else " against the case scope"
+            return _text_result(f"{what} could not be checked{scope}; withheld ({why})"), 0
+        if memory:
+            new, n = redact_payload(payload, case_accounts, case_id or self.bind.get("case_id"))
+        else:
+            new, n = filter_payload(payload, frozenset(map(str, case_accounts)))
+        if not n and result.content:
+            return result, 0  # both channels checked equal and nothing to drop
+        return _json_result(new, bool(result.is_error), result.meta), n
 
     def _who(self) -> Any:
         """Best-effort principal for auditing a call whose token failed verification."""

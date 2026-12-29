@@ -1,6 +1,6 @@
 # Investigation agents and orchestrator (Mailo v2, phase 2B)
 
-ML triages, agents investigate and draft, a person decides (docs/assistant-plan.md). This phase
+ML triages, agents investigate and draft, a person decides (docs/archive/assistant-plan.md). This phase
 builds the agent team on the **Claude Agent SDK (Python)**, behind the phase 1 gateway, tokens,
 Cedar and audit log, with the phase 2A case and tool servers and the phase 3 memory server.
 
@@ -112,7 +112,7 @@ structured outputs.
 ## Verification (ELMI's design, cited)
 
 Fu, "ELMI: Evidence-Ledger Multi-agent Investigation for AML", Preprints.org 202610.1948 (Oct
-2026); notes in docs/elmi-notes.md. We borrow three pieces: the evidence ledger that drafts may
+2026); notes in docs/archive/elmi-notes.md. We borrow three pieces: the evidence ledger that drafts may
 cite from, a deterministic field checker, and an independent verifier.
 
 1. **Evidence ledger.** The transaction server logs each call's returned ids to

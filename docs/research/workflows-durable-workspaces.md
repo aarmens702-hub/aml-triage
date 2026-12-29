@@ -418,7 +418,7 @@ is in a tamper-evident audit chain, behind capability tokens and Cedar.**
   `SessionStore`. All three weaken the clean-run guarantees for little gain at your run
   length.
 - **Code mode / programmatic tool calling, generative UI, agent registries, A2A** (unless you
-  build the trust-boundary demo already in `assistant-plan.md`).
+  build the trust-boundary demo already in `docs/archive/assistant-plan.md`).
 - **Hosted runtimes** (Managed Agents, AgentCore, Vercel, Cloudflare). They need API keys or
   cloud spend, and local rebuilds are the point of v2. Cite Managed Agents' session/harness/
   sandbox split as the design reference instead.

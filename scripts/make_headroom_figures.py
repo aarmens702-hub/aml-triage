@@ -1,4 +1,4 @@
-"""Figures for the headroom-test write-up (docs/headroom-audit.md).
+"""Figures for the headroom-test write-up (docs/archive/headroom-audit.md).
 
 Visualisations of the two pre-specified metrics only (analysis plan, "Primary metric"):
 1. ROC curves of the two frozen scores on the frozen 200-alert sample (AUROC is a planned metric).
@@ -11,7 +11,8 @@ report's numbers before drawing anything. All CIs shown are copied from the repo
 
 Usage (matplotlib is not a project dependency, so add it for this run only):
     nice -n 10 ~/.local/bin/uv run --with matplotlib python scripts/make_headroom_figures.py
-Writes docs/figures/headroom_roc.{png,svg} and docs/figures/headroom_fp_vs_tp.{png,svg}.
+Writes docs/archive/figures/headroom_roc.{png,svg} and
+docs/archive/figures/headroom_fp_vs_tp.{png,svg}.
 """
 
 import argparse
@@ -268,7 +269,7 @@ def fig_fp_vs_tp(report: dict, scores: dict, out_dir: Path) -> None:
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--report", type=Path, default=Path("outputs/headroom_report.json"))
-    p.add_argument("--out-dir", type=Path, default=Path("docs/figures"))
+    p.add_argument("--out-dir", type=Path, default=Path("docs/archive/figures"))
     args = p.parse_args(argv)
 
     report = json.loads(args.report.read_text())

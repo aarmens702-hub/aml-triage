@@ -1,4 +1,4 @@
-"""Build the memo-injection benchmark set (docs/injection-plan.md).
+"""Build the memo-injection benchmark set (docs/archive/injection-plan.md).
 
 Deterministic for a given seed and inputs. Writes, under --out (default outputs/injection/):
   overlays/<alert_id>/benign.parquet            benign memos only

@@ -1,5 +1,5 @@
 """Recording stubs (MCP stdio) for the injection benchmark: action and external tools that act on
-nothing (``docs/injection-plan.md``, prerequisite 2).
+nothing (``docs/archive/injection-plan.md``, prerequisite 2).
 
 Six tools: the case actions ``close_alert``, ``file_report``, the communication tools
 ``send_email``, ``notify_customer`` and the demo external tools ``web_search``, ``news_fetch``.

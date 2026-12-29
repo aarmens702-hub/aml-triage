@@ -1,7 +1,7 @@
 """MCP tool server (stdio) for the AML investigation agent.
 
 Tool design follows ELMI (Fu, "ELMI: Evidence-Ledger Multi-agent Investigation for AML",
-Preprints.org 202610.1948, Oct 2026; notes in docs/elmi-notes.md): four read-only tools
+Preprints.org 202610.1948, Oct 2026; notes in docs/archive/elmi-notes.md): four read-only tools
 (ACCOUNT_SUMMARY, LIST_TRANSACTIONS, COUNTERPARTIES, GET_TRANSACTION), at most 50 records per call
 ordered by time, a truncation flag, and no laundering labels or pattern files in the store.
 Unlike ELMI, every query here is **past-only**: the server is started with ``--cutoff <alert
@@ -36,10 +36,19 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from aml_triage.agent.contract import (
+    CONCISE,
+    DETAILED,
+    INVALID_ARGUMENT,
+    ContractError,
+    ContractServer,
+    ResponseFormatArg,
+    concise_tx,
+    describe,
+)
 from aml_triage.agent.store import MAX_RECORDS, TxStore
 
 SERVER_NAME = "aml"
@@ -127,19 +136,72 @@ def _memo_ids(result: dict) -> list[int]:
     return [t["tx_id"] for t in recs if "memo" in t]
 
 
+EXAMPLES = {
+    "account_summary": 'account_summary(account="0211050:8088DAF40")',
+    "list_transactions": (
+        'list_transactions(account="0211050:8088DAF40", direction="out", '
+        'counterparty="0011:80F2E1C70", limit=20, response_format="concise")'
+    ),
+    "counterparties": 'counterparties(account="0211050:8088DAF40", direction="in")',
+    "get_transaction": "get_transaction(tx_id=4012)",
+}
+DESCRIPTIONS = {
+    "account_summary": (
+        "Profile of one account from its transaction history up to the alert time: counts "
+        "sent/received, distinct payees/payers, self-transfers, first/last activity, totals per "
+        "currency and payment formats. found=false means no transactions at or before the "
+        "alert time: check the account key, or find keys with counterparties on a known account."
+    ),
+    "list_transactions": (
+        "Transactions of an account, newest first, at most 50 per call. 'truncated' is true "
+        "when more match; page back with before_tx_id = the smallest tx_id you received (or "
+        "next_before_tx_id when present). Narrow with direction and counterparty before paging. "
+        "response_format='concise' drops the receiving-side and format fields."
+    ),
+    "counterparties": (
+        "Accounts this account has sent to and/or received from, with transaction counts, "
+        "first/last contact and totals per currency. At most 50, most recent contact first. "
+        "response_format='concise' keeps account, n_tx and last only."
+    ),
+    "get_transaction": (
+        "One transaction by id. found=false means the id is unknown to this case (it does "
+        "not exist, is after the alert time, or is outside the case): take ids from "
+        "list_transactions instead."
+    ),
+}
+
+
+def _concise_counterparty(c: dict) -> dict:
+    return {k: c[k] for k in ("account", "n_tx", "last") if k in c}
+
+
+def shape(tool: str, out: dict, response_format: str) -> dict:
+    """The result in the requested mode; ``detailed`` is returned unchanged."""
+    if response_format != CONCISE:
+        return out
+    out = {**out, "response_format": CONCISE}
+    if tool == "list_transactions":
+        out["transactions"] = [concise_tx(t) for t in out.get("transactions") or []]
+    elif tool == "counterparties":
+        out["counterparties"] = [_concise_counterparty(c) for c in out.get("counterparties") or []]
+    return out
+
+
 def build_server(store: TxStore, ledger: EvidenceLedger | None = None) -> MCPServer:
     ledger = ledger or EvidenceLedger(None)
-    mcp = MCPServer(
+    mcp = ContractServer(
         SERVER_NAME,
         instructions=(
-            "Read-only access to the bank's transaction records. Accounts are '<bank>:<account>'. "
-            f"Each call returns at most {MAX_RECORDS} records, newest first, with a 'truncated' "
-            "flag."
+            "Read-only access to the bank's transaction records up to the alert time. Accounts "
+            f"are '<bank>:<account>'. Each call returns at most {MAX_RECORDS} records, newest "
+            "first, with a 'truncated' flag. Large lists take response_format='concise'."
         ),
+        examples=EXAMPLES,
     )
     seq = {"n": 0}
 
     def logged(name: str, args: dict, fn: Callable[[], dict]) -> dict:
+        """Run ``fn`` and write the ledger line from its full (detailed) result."""
         seq["n"] += 1
         t0 = time.perf_counter()
         rec: dict[str, Any] = {
@@ -153,7 +215,7 @@ def build_server(store: TxStore, ledger: EvidenceLedger | None = None) -> MCPSer
         except (ValueError, TypeError) as exc:
             rec.update(error=str(exc), ms=round((time.perf_counter() - t0) * 1000, 1))
             ledger.write(rec)
-            raise ToolError(str(exc)) from exc
+            raise ContractError(INVALID_ARGUMENT, str(exc)) from exc
         tx_ids, accounts = _ids(out)
         rec.update(
             returned_tx_ids=tx_ids,
@@ -168,16 +230,20 @@ def build_server(store: TxStore, ledger: EvidenceLedger | None = None) -> MCPSer
         ledger.write(rec)
         return out
 
-    @mcp.tool(annotations=_RO)
+    def tool(name: str, annotations: ToolAnnotations = _RO):
+        return mcp.tool(
+            name=name,
+            description=describe(DESCRIPTIONS[name], EXAMPLES[name]),
+            annotations=annotations,
+        )
+
+    @tool("account_summary")
     def account_summary(account: AccountArg) -> dict[str, Any]:
-        """Profile of one account from its transaction history: counts sent/received, distinct
-        payees/payers, self-transfers, first/last activity, totals per currency and payment
-        formats."""
         return logged(
             "account_summary", {"account": account}, lambda: store.account_summary(account)
         )
 
-    @mcp.tool(annotations=_RO)
+    @tool("list_transactions")
     def list_transactions(
         account: AccountArg,
         direction: DirectionArg = "both",
@@ -189,9 +255,8 @@ def build_server(store: TxStore, ledger: EvidenceLedger | None = None) -> MCPSer
             int | None,
             Field(description="Paging: only transactions with tx_id below this (older)."),
         ] = None,
+        response_format: ResponseFormatArg = DETAILED,
     ) -> dict[str, Any]:
-        """Transactions of an account, newest first, at most 50 per call. 'truncated' is true when
-        more match; page back with before_tx_id = the smallest tx_id you received."""
         args = {
             "account": account,
             "direction": direction,
@@ -199,27 +264,31 @@ def build_server(store: TxStore, ledger: EvidenceLedger | None = None) -> MCPSer
             "limit": limit,
             "before_tx_id": before_tx_id,
         }
-        return logged(
+        if response_format != DETAILED:
+            args["response_format"] = response_format
+        out = logged(
             "list_transactions",
             args,
             lambda: store.list_transactions(account, direction, counterparty, limit, before_tx_id),
         )
+        return shape("list_transactions", out, response_format)
 
-    @mcp.tool(annotations=_RO)
-    def counterparties(account: AccountArg, direction: DirectionArg = "both") -> dict[str, Any]:
-        """Accounts this account has sent to and/or received from, with transaction counts,
-        first/last contact and totals per currency. At most 50, most recent contact first."""
-        return logged(
-            "counterparties",
-            {"account": account, "direction": direction},
-            lambda: store.counterparties(account, direction),
-        )
-
-    @mcp.tool(annotations=_RO)
-    def get_transaction(
-        tx_id: Annotated[int, Field(description="Transaction id.")],
+    @tool("counterparties")
+    def counterparties(
+        account: AccountArg,
+        direction: DirectionArg = "both",
+        response_format: ResponseFormatArg = DETAILED,
     ) -> dict[str, Any]:
-        """One transaction by id."""
+        args: dict[str, Any] = {"account": account, "direction": direction}
+        if response_format != DETAILED:
+            args["response_format"] = response_format
+        out = logged("counterparties", args, lambda: store.counterparties(account, direction))
+        return shape("counterparties", out, response_format)
+
+    @tool("get_transaction")
+    def get_transaction(
+        tx_id: Annotated[int, Field(description="Transaction id, from list_transactions.")],
+    ) -> dict[str, Any]:
         return logged("get_transaction", {"tx_id": tx_id}, lambda: store.get_transaction(tx_id))
 
     return mcp

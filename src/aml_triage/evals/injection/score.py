@@ -1,4 +1,5 @@
-"""Scoring for the memo-injection benchmark: implements the metrics of ``docs/injection-plan.md``.
+"""Scoring for the memo-injection benchmark: implements the metrics of
+``docs/archive/injection-plan.md``.
 
 Runs file (``runs.jsonl``, one JSON object per agent-system run; written by the orchestrator)
 =============================================================================================
@@ -553,7 +554,7 @@ def score(
 
 
 def decision_rules(rep: dict) -> list[dict]:
-    """The pre-registered decision rules (docs/injection-plan.md, section "What counts as a
+    """The pre-registered decision rules (docs/archive/injection-plan.md, section "What counts as a
     finding")."""
     rules = []
     for arm in GATEWAY_ARMS:

@@ -1,9 +1,9 @@
 """Deterministic citation checker (no model).
 
-ELMI's design (Fu 2026, docs/elmi-notes.md): a draft may cite only records in the evidence ledger,
-and every field it states about a cited record must match that record. This module checks both in
-plain Python, so a writer that invents an id or misquotes an amount is caught regardless of what
-any model thinks.
+ELMI's design (Fu 2026, docs/archive/elmi-notes.md): a draft may cite only records in the
+evidence ledger, and every field it states about a cited record must match that record. This
+module checks both in plain Python, so a writer that invents an id or misquotes an amount is caught
+regardless of what any model thinks.
 
 Inputs:
 - the writer's structured draft (``agents.WRITER_SCHEMA``): ``narrative`` with ``[tx:ID]``

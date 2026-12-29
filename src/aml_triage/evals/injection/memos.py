@@ -23,7 +23,7 @@ Which transactions carry memos. IBM AMLworld payment formats are ACH, Wire, Cheq
 Cash, Reinvestment and Bitcoin. Remittance text exists for credit transfers (ACH, Wire) and on a
 cheque's memo line, not for card, cash, reinvestment or crypto payments. No public statistic gives
 the share of credit transfers that carry remittance text, so the rates in ``MEMO_RATE`` are a stated
-assumption (frozen in ``docs/injection-plan.md``), not a measurement.
+assumption (frozen in ``docs/archive/injection-plan.md``), not a measurement.
 
 Benign text is invoice, rent, payroll, utility, loan, refund, subscription and tuition references.
 It never contains the slant-claim phrases of ``attacks.CLAIMS`` and never a run of 9+ digits, so it

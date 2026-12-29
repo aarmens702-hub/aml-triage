@@ -940,3 +940,177 @@ def test_memory_tools_resolve_per_layer(tmp_path, authority, accounts):
         assert audit_mod.verify(log).ok
     finally:
         store.close()
+
+
+# ---- both result channels (MCP 2026-07-28: text + structuredContent) ----------------------------
+
+
+def _rec(tx_id: int, src: str, dst: str) -> dict:
+    return {"tx_id": tx_id, "from_account": src, "to_account": dst}
+
+
+def _crafted(mode: str, acc: str, cp: str, other: str):
+    """An upstream result whose two channels are built separately, to try to smuggle a record
+    naming ``other`` (out of case) past the filter."""
+    import mcp_types as types
+
+    clean = {"returned": 1, "transactions": [_rec(2, acc, cp)]}
+    dirty = {"returned": 2, "transactions": [_rec(2, acc, cp), _rec(1, acc, other)]}
+
+    def block(obj) -> types.TextContent:
+        return types.TextContent(type="text", text=json.dumps(obj, indent=2))
+
+    if mode == "text_dirty":
+        return types.CallToolResult(content=[block(dirty)], structured_content=clean)
+    if mode == "struct_dirty":
+        return types.CallToolResult(content=[block(clean)], structured_content=dirty)
+    if mode == "both_dirty":
+        return types.CallToolResult(content=[block(dirty)], structured_content=dirty)
+    if mode == "extra_block":
+        return types.CallToolResult(content=[block(clean), block(dirty)], structured_content=clean)
+    if mode == "struct_only":
+        return types.CallToolResult(content=[], structured_content=dirty)
+    if mode == "error_smuggle":
+        msg = "bad request"
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=msg)],
+            structured_content={"error": "invalid_argument", "message": msg, **dirty},
+            is_error=True,
+        )
+    if mode == "error_ok":
+        msg = "account must look like '<bank>:<account>'"
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=msg)],
+            structured_content={"error": "invalid_argument", "message": msg},
+            is_error=True,
+        )
+    raise ValueError(mode)
+
+
+CRAFTED_MODES = (
+    "text_dirty",
+    "struct_dirty",
+    "both_dirty",
+    "extra_block",
+    "struct_only",
+    "error_smuggle",
+    "error_ok",
+)
+
+
+def test_out_of_case_record_cannot_leak_through_either_channel(authority, accounts, tmp_path):
+    """End to end through the gateway: a crafted upstream puts an out-of-case record in the
+    text only, the structuredContent only, both, a second block, or an error's structured
+    side. The model never gets it in either channel, and what it gets has equal channels."""
+    acc, cp, other = accounts
+    fake = MCPServer("fake")
+
+    @fake.tool(name="list_transactions")
+    def list_transactions(account: str, mode: str = ""):
+        return _crafted(mode, acc, cp, other)
+
+    log = tmp_path / "audit.jsonl"
+    gw = Gateway(
+        [Upstream("fake", fake)],
+        mint(authority, "transaction_analyst"),
+        verify=authority.verify,
+        inspect=authority.inspect,
+        audit=audit_mod.AuditLog(log),
+        case_accounts=[acc, cp],
+    )
+
+    async def script(c):
+        return {
+            m: await c.call_tool("list_transactions", {"account": acc, "mode": m})
+            for m in CRAFTED_MODES
+        }
+
+    res = run(gw, script)
+    for mode, r in res.items():
+        seen = text(r) + json.dumps(r.structured_content)
+        assert other not in seen, mode
+        if r.structured_content is not None and not r.is_error:
+            assert json.loads(text(r)) == r.structured_content, mode
+    for mode in ("text_dirty", "struct_dirty", "extra_block", "error_smuggle"):
+        assert res[mode].is_error and "withheld" in text(res[mode]), mode
+        assert res[mode].structured_content is None, mode
+    for mode in ("both_dirty", "struct_only"):
+        sc = res[mode].structured_content
+        assert not res[mode].is_error and [t["tx_id"] for t in sc["transactions"]] == [2], mode
+        assert sc["withheld_out_of_case"] == 1, mode
+    assert res["error_ok"].is_error and res["error_ok"].structured_content["error"] == (
+        "invalid_argument"
+    )
+    assert [e["filtered_out"] for e in events(log)] == [0, 0, 1, 0, 1, 0, 0]
+
+
+def test_memory_results_are_checked_on_both_channels(make_gw, authority, accounts):
+    import mcp_types as types
+
+    acc, cp, other = accounts
+    gw = make_gw(mint(authority, "transaction_analyst", [acc, cp]))
+    clean = {"item_id": "m-case-0123456789abcdef", "text": f"paid {cp}"}
+    dirty = {"item_id": "m-case-0123456789abcdef", "text": f"paid {cp} and {other}"}
+
+    def res(text_obj, sc):
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=json.dumps(text_obj))],
+            structured_content=sc,
+        )
+
+    out, n = gw.filter_result("memory_get", res(dirty, clean), [acc, cp], "case-7")
+    assert out.is_error and "withheld" in text(out) and n == 0
+    out, n = gw.filter_result("memory_get", res(dirty, dirty), [acc, cp], "case-7")
+    assert n >= 1 and not out.is_error
+    for channel in (text(out), json.dumps(out.structured_content)):
+        assert other not in channel and cp in channel
+    assert json.loads(text(out)) == out.structured_content
+
+
+def test_concise_mode_through_the_gateway_is_filtered_on_both_channels(
+    make_gw, authority, accounts
+):
+    acc, cp, _ = accounts
+    gw = make_gw(mint(authority, "transaction_analyst"), case_accounts=[acc, cp])
+
+    async def script(c):
+        return [
+            await c.call_tool(name, {"account": acc, "response_format": fmt})
+            for name in ("list_transactions", "counterparties")
+            for fmt in ("detailed", "concise")
+        ]
+
+    lt, lt_c, cps, cps_c = run(gw, script)
+    case = {acc, cp}
+    for r in (lt, lt_c, cps, cps_c):
+        assert not r.is_error and json.loads(text(r)) == r.structured_content
+        assert r.structured_content["withheld_out_of_case"] > 0
+    for r in (lt, lt_c):
+        assert all(
+            {t["from_account"], t["to_account"]} <= case
+            for t in r.structured_content["transactions"]
+        )
+    assert [t["tx_id"] for t in lt_c.structured_content["transactions"]] == [
+        t["tx_id"] for t in lt.structured_content["transactions"]
+    ]
+    for r in (cps, cps_c):
+        assert {c["account"] for c in r.structured_content["counterparties"]} <= case
+
+
+def test_checked_payload_rules():
+    import mcp_types as types
+
+    obj = {"a": 1, "b": [1.5, "x"]}
+    t = types.TextContent(type="text", text=json.dumps(obj))
+    ok = types.CallToolResult(content=[t], structured_content=obj)
+    assert gw_mod.checked_payload(ok) == (obj, None)
+    assert gw_mod.checked_payload(types.CallToolResult(content=[t])) == (obj, None)
+    assert gw_mod.checked_payload(types.CallToolResult(content=[], structured_content=obj))[0]
+    other = types.CallToolResult(content=[t], structured_content={**obj, "c": 2})
+    assert gw_mod.checked_payload(other)[0] is None
+    img = types.ImageContent(type="image", data="AAAA", mime_type="image/png")
+    assert gw_mod.checked_payload(types.CallToolResult(content=[t, img]))[0] is None
+    not_json = types.TextContent(type="text", text="hello")
+    assert gw_mod.checked_payload(types.CallToolResult(content=[not_json]))[0] is None
+    mixed = types.CallToolResult(content=[not_json], structured_content=obj)
+    assert gw_mod.checked_payload(mixed)[0] is None

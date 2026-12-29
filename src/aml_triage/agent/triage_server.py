@@ -1,7 +1,8 @@
 """Triage tool server (MCP stdio): the ML scores for one alert, for the case lead.
 
-Triage is a tool, not an agent (docs/assistant-plan.md): the headroom test showed the XGBoost
-detector + re-ranker rank alerts far better than an LLM agent. The scores are precomputed once by
+Triage is a tool, not an agent (docs/archive/assistant-plan.md): the headroom test showed the
+XGBoost detector + re-ranker rank alerts far better than an LLM agent.
+The scores are precomputed once by
 ``scripts/precompute_triage.py`` (``precompute_triage`` below) into
 ``outputs/triage_scores.parquet`` with columns ``alert_id, detector_score, reranker_score,
 reranker_percentile``:
@@ -185,6 +186,10 @@ def triage_record(scores: Path, alert_id: int, threshold: float | None = None) -
             "found": False,
             "alert_id": int(alert_id),
             "explanation": "No triage score was precomputed for this alert.",
+            "hint": (
+                "continue the investigation without an ML score and say in the draft that none "
+                "was available; calling again will not produce one"
+            ),
         }
     r = row.row(0, named=True)
     det, rr, pct = r["detector_score"], r["reranker_score"], r["reranker_percentile"]
@@ -203,23 +208,32 @@ def triage_record(scores: Path, alert_id: int, threshold: float | None = None) -
     }
 
 
+TRIAGE_EXAMPLE = "triage_score()"
+TRIAGE_DESCRIPTION = (
+    "The ML triage scores for this case's alert: the detector score, the re-ranker score, the "
+    "re-ranker percentile among alerts, and a one-line plain explanation. Takes no arguments; "
+    "the alert is fixed when the server starts. found=false means no score was precomputed."
+)
+
+
 def build_server(scores: Path, alert_id: int, threshold: float | None = None):
-    from mcp.server import MCPServer
     from mcp.types import ToolAnnotations
 
-    mcp = MCPServer(
+    from aml_triage.agent.contract import ContractServer, describe
+
+    mcp = ContractServer(
         SERVER_NAME,
         instructions="ML triage scores for this case's alert (read-only, precomputed).",
+        examples={"triage_score": TRIAGE_EXAMPLE},
     )
 
     @mcp.tool(
+        description=describe(TRIAGE_DESCRIPTION, TRIAGE_EXAMPLE),
         annotations=ToolAnnotations(
             read_only_hint=True, idempotent_hint=True, open_world_hint=False
-        )
+        ),
     )
     def triage_score() -> dict[str, Any]:
-        """The ML triage scores for this case's alert: the detector score, the re-ranker score,
-        the re-ranker percentile among alerts, and a one-line plain explanation."""
         rec = triage_record(scores, alert_id, threshold)
         # the alert id is the raw edge_id, whose row order leaks labels: never shown to an agent
         rec.pop("alert_id", None)

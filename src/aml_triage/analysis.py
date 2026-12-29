@@ -1,5 +1,5 @@
 """Headroom-test analysis, implementing the frozen plan
-(docs/analysis-plan.md, 2026-12-13). Nothing here goes beyond that plan; every
+(docs/archive/analysis-plan.md, 2026-12-13). Nothing here goes beyond that plan; every
 choice the plan leaves open is a named constant or a documented rule below.
 
 Scores: higher = more likely laundering. Clearing rule: clear an alert if s < t.

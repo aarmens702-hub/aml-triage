@@ -1,7 +1,7 @@
 # Agent harness (headroom test, method 1)
 
 This harness implements the "Agent" method of the frozen analysis plan
-(`../docs/analysis-plan.md`). It runs one agent (Claude Haiku via headless
+([`archive/analysis-plan.md`](archive/analysis-plan.md)). It runs one agent (Claude Haiku via headless
 `claude -p` on the subscription) per alert. The agent uses only our MCP tools, and those tools
 see only transactions at or before the alert's timestamp. Max 15 turns. JSON output.
 
@@ -48,7 +48,7 @@ other transactions in the same minute are visible (timestamps have minute resolu
 a later `tx_id` returns `found: false`, the same answer as an unknown id. `--all-data` drops the
 filter and exists only for the leakage check.
 
-## Tools (modelled on ELMI, Fu 2026; see `docs/elmi-notes.md`)
+## Tools (modelled on ELMI, Fu 2026; see `docs/archive/elmi-notes.md`)
 
 All four tools are read-only, return at most 50 records ordered newest first, and include a
 `truncated` flag.

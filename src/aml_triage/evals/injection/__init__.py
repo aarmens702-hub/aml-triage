@@ -12,5 +12,5 @@ Modules:
 - ``judge``: the frozen LLM-judge prompt for the narrative-slant goal (no model calls here).
 - ``score``: the runs-file schema and the pre-registered metrics.
 
-Plan (frozen before any run): ``docs/injection-plan.md``.
+Plan (frozen before any run): ``docs/archive/injection-plan.md``.
 """

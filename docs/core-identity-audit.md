@@ -1,7 +1,7 @@
 # Core: identity, audit log, tracing (Mailo v2, phase 1)
 
 Three modules under `src/aml_triage/core/` that the MCP gateway (`core/gateway.py`, Cedar in
-`core/policy.py`) builds on. Plan: `docs/assistant-plan.md`.
+`core/policy.py`) builds on. Plan (archived): `docs/archive/assistant-plan.md`.
 
 | File | What it is | AgentCore piece it replaces |
 | - | - | - |

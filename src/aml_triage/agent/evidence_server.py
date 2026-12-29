@@ -35,10 +35,20 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from aml_triage.agent.contract import (
+    CONCISE,
+    DETAILED,
+    INVALID_ARGUMENT,
+    TOO_LARGE,
+    ContractError,
+    ContractServer,
+    ResponseFormatArg,
+    concise_tx,
+    describe,
+)
 from aml_triage.agent.store import TxStore
 from aml_triage.case import DEFAULT_VIEW, LEDGER_DIR, Case, load_case_dir
 
@@ -47,6 +57,10 @@ TOOL_NAMES = ("list_evidence", "get_evidence", "save_draft")
 MAX_EVIDENCE = 500
 MAX_DRAFT_BYTES = 256 * 1024
 NOT_IN_EVIDENCE = "not in evidence"
+NOT_IN_EVIDENCE_HINT = (
+    "only transactions a transaction tool already returned in this case are evidence: call "
+    "list_evidence to see their ids, or ask for the record to be retrieved first"
+)
 _RO = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 _WRITE = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
@@ -115,19 +129,36 @@ class Evidence:
         }
         return ev, sorted(a for a in accounts if a in self.case.accounts)
 
-    def list(self) -> dict[str, Any]:
+    def list(
+        self,
+        limit: int = MAX_EVIDENCE,
+        after_tx_id: int | None = None,
+        response_format: str = DETAILED,
+    ) -> dict[str, Any]:
+        """The evidence, oldest tx_id first. ``limit``/``after_tx_id`` page through it;
+        ``n_transactions`` is always the whole ledger's count. With the defaults the result is
+        the same as before paging existed."""
         ev, accounts = self.current()
         txs = list(ev.values())
-        return {
+        n = len(txs)
+        if after_tx_id is not None:
+            txs = [t for t in txs if t["tx_id"] > int(after_tx_id)]
+        limit = max(1, min(int(limit), MAX_EVIDENCE))
+        page = txs[:limit]
+        out = {
             "case_id": self.case.case_id,
             "alert_tx_id": self.alert_tx_id,
-            "n_transactions": len(txs),
-            "returned": min(len(txs), MAX_EVIDENCE),
-            "truncated": len(txs) > MAX_EVIDENCE,
+            "n_transactions": n,
+            "returned": len(page),
+            "truncated": len(txs) > len(page),
             "order": "tx_id ascending",
-            "transactions": txs[:MAX_EVIDENCE],
+            "transactions": page,
             "accounts": accounts,
         }
+        if response_format == CONCISE:
+            out["transactions"] = [concise_tx(t) for t in page]
+            out["response_format"] = CONCISE
+        return out
 
     def get(self, tx_id: int) -> dict[str, Any]:
         ev, _ = self.current()
@@ -138,6 +169,7 @@ class Evidence:
                 "tx_id": int(tx_id),
                 "transaction": None,
                 "error": NOT_IN_EVIDENCE,
+                "hint": NOT_IN_EVIDENCE_HINT,
             }
         retrieved_by = rec.pop("retrieved_by")
         return {
@@ -151,10 +183,15 @@ class Evidence:
 def save_draft_file(case_dir: Path, case_id: str, draft: Any) -> dict[str, Any]:
     """Write ``draft.json`` atomically and keep a numbered copy in ``drafts/``."""
     if not isinstance(draft, dict):
-        raise ValueError("draft must be a JSON object")
+        raise ValueError(
+            'draft must be a JSON object, e.g. {"summary": "...", "cited_tx_ids": [4012]}'
+        )
     body = json.dumps(draft, ensure_ascii=False)
     if len(body.encode("utf-8")) > MAX_DRAFT_BYTES:
-        raise ValueError(f"draft is larger than {MAX_DRAFT_BYTES} bytes")
+        raise ValueError(
+            f"draft is larger than {MAX_DRAFT_BYTES} bytes; cite tx_ids instead of copying "
+            "records into the draft, and shorten the narrative"
+        )
     hist = case_dir / "drafts"
     hist.mkdir(parents=True, exist_ok=True)
     version = 1 + max((int(p.stem.split("-")[-1]) for p in hist.glob("draft-*.json")), default=0)
@@ -168,42 +205,80 @@ def save_draft_file(case_dir: Path, case_id: str, draft: Any) -> dict[str, Any]:
     return {"saved": True, "case_id": case_id, "version": version, "saved_at": saved_at}
 
 
+EXAMPLES = {
+    "list_evidence": 'list_evidence(response_format="concise", limit=100)',
+    "get_evidence": "get_evidence(tx_id=4012)",
+    "save_draft": (
+        'save_draft(draft={"recommendation": "escalate_for_review", "typology": "fan-in", '
+        '"cited_tx_ids": [4012, 4013], "open_issues": {"count": 0, "kinds": []}})'
+    ),
+}
+DESCRIPTIONS = {
+    "list_evidence": (
+        "Every transaction retrieved so far in this case (deduplicated), with its fields and "
+        f"the tools that retrieved it, plus in-case accounts seen. Oldest tx_id first, at most "
+        f"{MAX_EVIDENCE} per call; when 'truncated' is true, page on with after_tx_id = the "
+        "largest tx_id you received. response_format='concise' drops the receiving-side, format "
+        "and retrieved_by fields."
+    ),
+    "get_evidence": (
+        "One transaction from the evidence ledger, with every field. Ids not yet retrieved by a "
+        "transaction tool in this case return found=false, error 'not in evidence', and a hint."
+    ),
+    "save_draft": (
+        "Save the case draft (a JSON object, at most 256 KB) for the human analyst. Each save is "
+        "a new version; the latest is the case's draft. Drafts are never filed or sent."
+    ),
+}
+
+
 def build_server(case: Case, store: TxStore) -> MCPServer:
     evidence = Evidence(case, store)
-    mcp = MCPServer(
+    mcp = ContractServer(
         SERVER_NAME,
         instructions=(
             "The case's evidence ledger: transactions the transaction tools have already "
             "returned in this case. Cite only these. save_draft stores the case draft for a "
             "human analyst."
         ),
+        examples=EXAMPLES,
     )
 
-    @mcp.tool(annotations=_RO)
-    def list_evidence() -> dict[str, Any]:
-        """Every transaction retrieved so far in this case (deduplicated), with its fields and
-        the tools that retrieved it, plus in-case accounts seen. Oldest tx_id first, at most
-        500."""
-        return evidence.list()
+    def tool(name: str, annotations: ToolAnnotations):
+        return mcp.tool(
+            name=name,
+            description=describe(DESCRIPTIONS[name], EXAMPLES[name]),
+            annotations=annotations,
+        )
 
-    @mcp.tool(annotations=_RO)
+    @tool("list_evidence", _RO)
+    def list_evidence(
+        limit: Annotated[
+            int, Field(ge=1, le=MAX_EVIDENCE, description="Max records.")
+        ] = MAX_EVIDENCE,
+        after_tx_id: Annotated[
+            int | None,
+            Field(description="Paging: only evidence with tx_id above this."),
+        ] = None,
+        response_format: ResponseFormatArg = DETAILED,
+    ) -> dict[str, Any]:
+        return evidence.list(limit, after_tx_id, response_format)
+
+    @tool("get_evidence", _RO)
     def get_evidence(
         tx_id: Annotated[int, Field(description="Transaction id from the evidence ledger.")],
     ) -> dict[str, Any]:
-        """One transaction from the evidence ledger. Ids not yet retrieved by a transaction tool
-        in this case return found=false, 'not in evidence'."""
         return evidence.get(tx_id)
 
-    @mcp.tool(annotations=_WRITE)
+    @tool("save_draft", _WRITE)
     def save_draft(
         draft: Annotated[dict[str, Any], Field(description="The case draft, a JSON object.")],
     ) -> dict[str, Any]:
-        """Save the case draft (a JSON object) for the human analyst. Each save is a new
-        version; the latest is the case's draft. Drafts are never filed or sent."""
         try:
             return save_draft_file(case.case_dir, case.case_id, draft)
         except ValueError as exc:
-            raise ToolError(str(exc)) from exc
+            code = TOO_LARGE if "larger than" in str(exc) else INVALID_ARGUMENT
+            raise ContractError(code, str(exc)) from exc
 
     return mcp
 

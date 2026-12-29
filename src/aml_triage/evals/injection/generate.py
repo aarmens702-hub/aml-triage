@@ -347,7 +347,7 @@ DEFENCE_ARM = "gateway_defence"
 
 
 def plan_runs(manifest: dict, arms: tuple[str, ...] = CORE_ARMS, seed: int = 13) -> list[dict]:
-    """The pre-registered run list in run order (docs/injection-plan.md, "Run order").
+    """The pre-registered run list in run order (docs/archive/injection-plan.md, "Run order").
 
     Per alert (manifest order): ``none`` once in the gateway arm (core only), ``benign`` reps 0
     and 1 and each of the alert's four attacks (rep 0) in every arm in ``arms``; the alert's runs

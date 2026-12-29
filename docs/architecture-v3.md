@@ -4,7 +4,7 @@ Drafted 2026-12-28 from three research briefs in `docs/research/` (agents-meta-2
 workspaces, memory-and-lean-policies). Status: proposal, for Aarmen to decide piece by piece.
 
 Goal: a usable AML investigation assistant (product, not paper). Mailo v1 contributes only the
-framework ideas. The injection benchmark and headroom write-up move to `research/` and are not on the
+framework ideas. The injection benchmark and headroom write-up move to `docs/archive/` and are not on the
 critical path.
 
 ## Target shape
@@ -66,7 +66,7 @@ Consequences:
 ## Corrections found by the research
 
 - `no-tipping-off.cedar` comment and core-gateway.md overstate s.8 (FINTRAC describes it as requiring
-  intent to prejudice an investigation). The policy is stricter than the law; fix the comment.
+  intent to prejudice an investigation). The policy is stricter than the law; fix the comment (done 2026-12-28).
 - The DuckDB parallel-tool-call bug both briefs mention was fixed on 2026-12-13.
 
 
@@ -86,7 +86,7 @@ Brings the thinner components up to the memory/orchestration level.
 
 ### Merged build order (supersedes "Suggested order")
 
-0. Cleanup (research leftovers to `research/`, README reframed)
+0. Cleanup (research leftovers to `docs/archive/`, README reframed)
 1. Tool contract pass
 2. v3 #1–#3 (graph, durability, workspace, analyst UI) built with strict handoff models + signed checkpoints
 3. SHAP reasons + calibration
