@@ -13,6 +13,10 @@ Citation rules (checked automatically, field by field, against the evidence ledg
 - Amounts and account ids written in a sentence that cites [tx:ID] are checked against the
   records cited in that same sentence (an amount may also be their total or average). Copy them
   exactly from the records.
+- Reporting duties come from the duty check you are given: cite a duty as rule:<id> with its id.
+  Say there is no reporting duty only when the check ran and found no duty and nothing that needs
+  a human; list its data warnings as limits. Never use triage scores, model reasons or similar
+  alerts as evidence.
 
 The narrative
 - Who sent what to whom, when, in which currency and format, and why the pattern is unusual.

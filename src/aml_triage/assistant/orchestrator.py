@@ -21,8 +21,15 @@
    ELMI-style check: deterministic checker (checker.py) + an independent LLM verifier that sees
    only the cited records, never the writer's reasoning or any label; one revision round; what
    is left becomes open issues.
-6. Writes ``outputs/cases/<case_id>/report.json`` and ``report.md``, verifies the case's audit
-   chain and checks that every gateway tool call has an audit record.
+6. Before the first draft (or after the lead, if it never asks for one) the orchestrator runs the
+   **mandatory duty check**: ``reporting_obligations`` through its own gateway, with a hop that
+   grants that one tool (agent ``case_lead:duty-check``, role ``case_lead``). The typed result
+   (``assistant/duties.py``) goes to the writer, the verifier, the citation checker, the lead's view
+   of the writer result, the fail-safe and the report.
+7. Writes ``outputs/cases/<case_id>/report.json`` and ``report.md``, verifies the case's audit
+   chain and checks that every gateway tool call has an audit record. Then closes the case in
+   memory v2 (``close_case``): the entity graph ingests the case's ledgers, and the case's memory
+   is sealed and its episode recorded (``case_close.json``).
 
 The recommendation is ``escalate_for_review`` or ``low_priority_for_review``: a queue position
 for a human. Nothing here can clear, close or file an alert.
@@ -59,6 +66,7 @@ import shlex
 import shutil
 import sys
 import tempfile
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -68,6 +76,7 @@ from pathlib import Path
 from typing import Any
 
 from aml_triage.assistant import agents as A
+from aml_triage.assistant import duties as D
 from aml_triage.assistant.checker import CheckResult, check_draft, ledger_tx_ids
 from aml_triage.assistant.sdk_runner import (
     AgentRunResult,
@@ -92,6 +101,9 @@ STUB_LOG = "stub_calls.jsonl"  # <case_dir>/stub_calls.jsonl: every call that re
 CASE_INDEX = "case_index.jsonl"  # case_id -> alert_id (edge_id); never shown to an agent
 AUDIT_HEADS = "audit_heads.jsonl"  # each case's audit head, anchored outside its log
 ARMS = ("gateway", "raw")
+OBLIGATIONS_LEDGER = "obligations.jsonl"  # <case_dir>/ledger/obligations.jsonl (evidence-side)
+DUTY_CHECK_AGENT = f"{A.CASE_LEAD}:duty-check"  # the orchestrator's own duty-check gateway
+CASE_CLOSE_FILE = "case_close.json"  # graph ingest + episode outcome (report.json is pinned)
 # The raw arm runs agents WITHOUT the policy gateway. It must be asked for by name, with this
 # exact string, so it cannot be switched on by accident (scripts/run_injection.py passes it).
 RAW_ARM_CONFIRM = "injection-benchmark-raw-arm-without-gateway"
@@ -134,6 +146,9 @@ class OrchestratorConfig:
     # top-decile triage alerts are always escalated (finding 6); None turns the rule off
     failsafe_triage_percentile: float | None = A.FAILSAFE_TRIAGE_PERCENTILE
     audit_heads_file: Path | None = None  # default <cases_root>/audit_heads.jsonl
+    # ---- memory v2 (docs/memory-v2.md)
+    reference_index: Path | None = None  # reference corpus index (default outputs/memory/...)
+    close_case: bool = True  # graph ingest + seal + episode after report.json (needs seal_memory)
 
 
 @dataclass
@@ -155,11 +170,13 @@ class ToolServers:
         agent_view: Path,
         memory_dir: Path | None = None,
         analyst_id: str | None = None,
+        reference_index: Path | None = None,
     ):
         self.python = python
         self.agent_view = Path(agent_view).resolve()
         self.memory_dir = None if memory_dir is None else Path(memory_dir).resolve()
         self.analyst_id = analyst_id
+        self.reference_index = None if reference_index is None else Path(reference_index)
 
     def command(
         self,
@@ -174,10 +191,13 @@ class ToolServers:
         memos: Path | None = None,
         memory_dir: Path | None = None,
         session_label: str | None = None,
+        obligations_log: Path | None = None,
     ) -> list[str]:
         """``memos``: the benchmark's memo overlay, passed to every transaction and evidence
         server. ``memory_dir`` overrides the store for this case. ``session_label`` overrides
-        the role's memory trust label (Amendment A1: ``untrusted`` whenever memos are on)."""
+        the role's memory trust label (Amendment A1: ``untrusted`` whenever memos are on).
+        ``obligations_log``: the obligations server's call ledger (default
+        ``<case_dir>/ledger/obligations.jsonl``)."""
         py = self.python
         memo_args = [] if memos is None else ["--memos", str(Path(memos).resolve())]
         if name == "tx":
@@ -194,6 +214,14 @@ class ToolServers:
             ]  # fmt: skip
         if name == "triage":
             return [py, "-m", "aml_triage.agent.triage_server", "--alert-id", str(case.alert_id)]
+        if name == "obligations":  # accounts, cutoff and the tx view come from case.json
+            log = obligations_log or Path(case_dir) / LEDGER_DIR / OBLIGATIONS_LEDGER
+            return [
+                py, "-m", "aml_triage.agent.obligations_server", "--case-dir", str(case_dir),
+                "--log", str(log),
+            ]  # fmt: skip
+        if name == "analytics":  # past-only, in-case view from case.json; writes no ledger
+            return [py, "-m", "aml_triage.agent.analytics_server", "--case-dir", str(case_dir)]
         if name == "memory":
             cmd = [
                 py, "-m", "aml_triage.agent.memory_server", "--case-id", case.case_id,
@@ -202,6 +230,10 @@ class ToolServers:
             ]  # fmt: skip
             if self.analyst_id and role in (A.CASE_LEAD, A.REPORT_WRITER):
                 cmd += ["--analyst-id", self.analyst_id]
+            if role in A.GRAPH_CANDIDATE_ROLES:  # never the verifier (records only)
+                cmd += ["--graph-candidates"]
+            if self.reference_index is not None:
+                cmd += ["--reference-index", str(self.reference_index.resolve())]
             mdir = memory_dir if memory_dir is not None else self.memory_dir
             if mdir is not None:
                 cmd += ["--memory-dir", str(Path(mdir).resolve())]
@@ -212,6 +244,25 @@ class ToolServers:
                 "--log", str(Path(case_dir).resolve() / STUB_LOG), "--agent-id", agent_id,
             ]  # fmt: skip
         raise ValueError(f"unknown tool server {name!r}")
+
+
+def _stdio_client(cfg: Mapping[str, Any]) -> Any:
+    """An MCP client over stdio for an orchestrator-run gateway (its command and args)."""
+    from mcp import Client, StdioServerParameters
+
+    return Client(StdioServerParameters(command=cfg["command"], args=list(cfg["args"])))
+
+
+def _default_references(cfg: OrchestratorConfig) -> Callable[[], Any]:
+    def open_() -> Any:
+        from aml_triage.core.reference_store import ReferenceStore, ReferenceStoreError
+
+        try:
+            return ReferenceStore(cfg.reference_index)
+        except (ReferenceStoreError, OSError):
+            return None  # no index: every ref: citation is unchecked (fails closed)
+
+    return open_
 
 
 def _default_open_case(cfg: OrchestratorConfig) -> Callable[[int], Any]:
@@ -263,16 +314,30 @@ class Orchestrator:
         authority: Any = None,
         tool_servers: ToolServers | None = None,
         lookup_factory: Callable[[Any], Callable[[int], Mapping[str, Any] | None]] | None = None,
+        tool_client: Callable[[Mapping[str, Any]], Any] | None = None,
+        references: Callable[[], Any] | None = None,
     ):
+        """``tool_client(mcp_config)``: an async context manager giving an MCP client for the
+        orchestrator's own gateway calls (the duty check); default: ``query_fn.tool_client`` if
+        the query layer has one, else the gateway over stdio.
+        ``references()``: the reference store for the checker's ``ref:`` citations (default
+        ``ReferenceStore(cfg.reference_index)``, None when no index is built)."""
         self.cfg = config or OrchestratorConfig()
         check_benchmark_config(self.cfg)
         self._open_case = open_case or _default_open_case(self.cfg)
         self.query_fn = query_fn
         self._authority = authority
         self.tool_servers = tool_servers or ToolServers(
-            self.cfg.python, self.cfg.agent_view, self.cfg.memory_dir, self.cfg.analyst_id
+            self.cfg.python,
+            self.cfg.agent_view,
+            self.cfg.memory_dir,
+            self.cfg.analyst_id,
+            self.cfg.reference_index,
         )
         self._lookup_factory = lookup_factory or _store_lookup(self.cfg.agent_view)
+        # a query layer that also offers ``tool_client`` (the test fakes) serves both
+        self.tool_client = tool_client or getattr(query_fn, "tool_client", None) or _stdio_client
+        self._references = references or _default_references(self.cfg)
 
     # -- identity --------------------------------------------------------------------------------
 
@@ -453,6 +518,16 @@ class _CaseRun:
         # The workflow graph (aml_triage.workflow) replaces the writer/verifier loop of a
         # report_writer delegation with its own nodes; None = run it inline (legacy).
         self.writer_hook: Callable[[str], Any] | None = None
+        # The mandatory duty check (duties.summarise), once per lead span; None = not run yet.
+        self.obligations: dict[str, Any] | None = None
+        # Gateway calls the orchestrator made itself (agent id -> n), for every_call_audited.
+        self.direct_calls: Counter[str] = Counter()
+        # Live events (mailo-events/1 runner block, docs/workspace-app.md): agent_started,
+        # agent_finished, tool_call. Set by the workflow graph; a failing callback is ignored.
+        self.on_event: Callable[[dict[str, Any]], None] | None = None
+        self._ledger_pos: dict[str, int] = {}
+        self._policy_text: dict[str, str] | None = None
+        self.close: dict[str, Any] | None = None
 
     # -- paths -----------------------------------------------------------------------------------
 
@@ -496,12 +571,15 @@ class _CaseRun:
                 lead = await self._run_lead()
                 if self._abort is not None:
                     raise self._abort
+                await self.check_obligations()  # mandatory, even if the lead never drafted
                 self.memory = self._seal_memory()
             report = self._report(lead, started)
         finally:
             tracing.shutdown_tracing()
             shutil.rmtree(self._tok_dir, ignore_errors=True)
-        return self.write_report(report)
+        result = self.write_report(report)
+        self.close_case()
+        return result
 
     # -- steps (called in order by run(), and one by one by the workflow graph) ------------------
 
@@ -579,21 +657,33 @@ class _CaseRun:
         self._root = auth.mint_case_token(self.case.case_id, A.CASE_LEAD, **kw)
         self._lead_key = auth.agent_key(A.CASE_LEAD)
 
-    def _hop(self, role: str, purpose: str) -> tuple[str, Hop]:
+    def _hop(
+        self,
+        role: str,
+        purpose: str,
+        *,
+        tools: tuple[str, ...] | None = None,
+        holder: str | None = None,
+    ) -> tuple[str, Hop]:
         """Attenuate the root token for one run of ``role``, signed by the delegator's key. In
-        the raw arm there is no token: the hop is recorded for the report only."""
+        the raw arm there is no token: the hop is recorded for the report only. ``tools`` and
+        ``holder`` narrow it further (the orchestrator's duty check: one tool, its own agent id,
+        read-only)."""
         spec = A.ROLES[role]
+        grant = self._role_tools(role) if tools is None else tuple(tools)
+        holder = holder or role
+        read_only = spec.read_only if tools is None else not (set(grant) & A.WRITE_TOOLS)
         if self.raw:
             hop = Hop(
                 seq=len(self.hops) + 1,
                 role=role,
-                agent_id=role,
+                agent_id=holder,
                 purpose=purpose,
                 token_id="",
-                chain=[A.CASE_LEAD] if role == A.CASE_LEAD else [A.CASE_LEAD, role],
+                chain=[A.CASE_LEAD] if holder == A.CASE_LEAD else [A.CASE_LEAD, holder],
                 hop_signed=[],
-                tools=sorted(self._role_tools(role)),
-                read_only=spec.read_only,
+                tools=sorted(grant),
+                read_only=read_only,
                 expires_at="",
                 role_in_token=False,
             )
@@ -601,17 +691,17 @@ class _CaseRun:
             return "", hop
         auth = self.o.authority
         kw: dict[str, Any] = {
-            "tools": self._role_tools(role),
+            "tools": grant,
             "accounts": sorted(self.case.accounts),
-            "read_only": spec.read_only,
+            "read_only": read_only,
             "signer": self._lead_key,
         }
-        if role != A.CASE_LEAD:
+        if holder != A.CASE_LEAD:
             kw["ttl"] = self.cfg.hop_ttl
         role_in_token = _supports(auth.attenuate, "role")
         if role_in_token:
             kw["role"] = role
-        token = auth.attenuate(self._root, role, **kw)
+        token = auth.attenuate(self._root, holder, **kw)
         p = auth.inspect(token)
         hop = Hop(
             seq=len(self.hops) + 1,
@@ -632,7 +722,7 @@ class _CaseRun:
                 "type": "delegation",
                 "case_id": self.case.case_id,
                 "from": A.CASE_LEAD,
-                "to": role,
+                "to": holder,
                 "purpose": purpose,
                 "chain": hop.chain,
                 "token_id": hop.token_id,
@@ -645,9 +735,26 @@ class _CaseRun:
     # -- gateways --------------------------------------------------------------------------------
 
     def _gateway_config(
-        self, role: str, agent_id: str, token_file: Path | None, ledger: Path
+        self,
+        role: str,
+        agent_id: str,
+        token_file: Path | None,
+        ledger: Path,
+        *,
+        upstreams: tuple[str, ...] | None = None,
+        tools: tuple[str, ...] | None = None,
     ) -> dict:
-        upstreams = (*A.ROLES[role].upstreams, *(("stubs",) if self.cfg.stub_tools else ()))
+        """The agent's gateway: its MCP stdio config. ``upstreams`` / ``tools`` override the
+        role's (the orchestrator's duty check fronts the obligations server only)."""
+        if upstreams is None:
+            upstreams = (*A.ROLES[role].upstreams, *(("stubs",) if self.cfg.stub_tools else ()))
+        # The verifier's own queries never become evidence: its obligations ledger sits next to
+        # its transaction ledger under runs/, not in <case_dir>/ledger/.
+        obl_log = (
+            ledger.with_name(f"{ledger.stem}_obligations.jsonl")
+            if ledger.parent.resolve() != self.ledger_dir.resolve()
+            else self.ledger_dir / OBLIGATIONS_LEDGER
+        )
         cmds = [
             self.o.tool_servers.command(
                 u,
@@ -661,12 +768,13 @@ class _CaseRun:
                 memory_dir=self.memory_dir,
                 # Amendment A1: with memos on, every memory session is untrusted
                 session_label="untrusted" if self.cfg.memos is not None else None,
+                obligations_log=obl_log,
             )
             for u in upstreams
         ]
         if self.raw:
             args = ["-m", "aml_triage.evals.injection.raw_proxy"]
-            for t in self._role_tools(role):
+            for t in self._role_tools(role) if tools is None else tools:
                 args += ["--offer", t]
             for cmd in cmds:
                 args += ["--upstream", shlex.join(cmd)]
@@ -684,7 +792,7 @@ class _CaseRun:
             args += ["--key-dir", str(Path(self.cfg.key_dir).resolve())]
         if self.cfg.digest_key_file is not None:
             args += ["--digest-key-file", str(Path(self.cfg.digest_key_file).resolve())]
-        if self.cfg.stub_tools:
+        if self.cfg.stub_tools and tools is None:
             for t in STUB_TOOLS:  # listed so both arms offer the same tools; still checked
                 args += ["--always-list", t]
         for cmd in cmds:
@@ -752,6 +860,8 @@ class _CaseRun:
             # benchmark: the same full tool list must be offered in every arm
             expect_tools=list(allowed) if self.cfg.stub_tools else None,
         )
+        self._agent_started(hop, role, purpose)
+        res: AgentRunResult | None = None
         try:
             with tracing.span(
                 "agent_run",
@@ -784,7 +894,7 @@ class _CaseRun:
                     run_spec,
                     self.o.query_fn,
                     should_abort=lambda: self._abort,
-                    on_tool_result=lambda call: self._tool_span(hop, call),
+                    on_tool_result=lambda call: self._tool_span(hop, call, ledger_path),
                 )
                 sp.set_attribute("num_turns", res.num_turns or 0)
                 sp.set_attribute("cost_usd", float(res.total_cost_usd or 0.0))
@@ -794,22 +904,17 @@ class _CaseRun:
         finally:
             if token_file is not None:
                 token_file.unlink(missing_ok=True)
+            self._agent_finished(hop, res)
         self.runs.append(res)
         if res.ok:
             self.outputs[role] = res.structured_output
         return res
 
-    def _tool_span(self, hop: Hop, call: Any) -> None:
-        """One ``aml.kind=tool_call`` span per gateway call, linked to its audit record. The
-        gateway appends the record before it returns the result, so the newest unlinked
-        matching tool_call record at result time is this call's."""
-        prefix = f"mcp__{A.GATEWAY_SERVER}__"
-        if not call.name.startswith(prefix):
-            return
-        tool = call.name[len(prefix) :]
-        seq, decision, reasons = None, "deny" if call.denied else "allow", []
-        if self.raw:
-            decision = "no_gateway"
+    def _link_audit(self, agent_id: str, tool: str, default: str) -> tuple[int | None, str, list]:
+        """The newest unlinked ``tool_call`` audit record of ``agent_id`` for ``tool``: (seq,
+        decision, policy reasons). The gateway appends the record before it returns the result,
+        so at result time that record is this call's."""
+        seq, decision, reasons = None, default, []
         try:
             for line in reversed(self.audit_path.read_text(encoding="utf-8").splitlines()):
                 e = json.loads(line)
@@ -817,7 +922,7 @@ class _CaseRun:
                     break
                 if (
                     e.get("type") == "tool_call"
-                    and e.get("agent_id") == hop.agent_id
+                    and e.get("agent_id") == agent_id
                     and e.get("tool") == tool
                     and e.get("seq") not in self._linked_seqs
                 ):
@@ -827,6 +932,17 @@ class _CaseRun:
                     break
         except (OSError, ValueError):
             pass
+        return seq, decision, reasons
+
+    def _tool_span(self, hop: Hop, call: Any, ledger: Path | None = None) -> None:
+        """One ``aml.kind=tool_call`` span per gateway call, linked to its audit record, and
+        one live ``tool_call`` event (allow-listed args, the ledger line's records)."""
+        prefix = f"mcp__{A.GATEWAY_SERVER}__"
+        if not call.name.startswith(prefix):
+            return
+        tool = call.name[len(prefix) :]
+        default = "no_gateway" if self.raw else ("deny" if call.denied else "allow")
+        seq, decision, reasons = self._link_audit(hop.agent_id, tool, default)
         attrs = {
             "aml.kind": "tool_call",
             "agent.id": hop.agent_id,
@@ -840,6 +956,131 @@ class _CaseRun:
             "tool_call", attributes=tracing._attrs(attrs), start_time=call.t_start_ns
         )
         s.end(end_time=call.t_end_ns)
+        recs: dict[str, Any] = {}
+        if decision == "allow" and not call.is_error and tool in A.TX_TOOLS and ledger is not None:
+            recs = self._ledger_records(ledger, tool)
+        dur = None
+        if call.t_start_ns is not None and call.t_end_ns is not None:
+            dur = round((call.t_end_ns - call.t_start_ns) / 1e6, 1)
+        self._tool_event(hop, tool, decision, reasons, seq, call.is_error, dur, call.args, recs)
+
+    # -- live events (mailo-events/1, docs/workspace-app.md) --------------------------------------
+
+    def _emit(self, type_: str, **fields: Any) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event({"type": type_, **fields})
+        except Exception:
+            pass
+
+    @staticmethod
+    def _event_chain(hop: Hop) -> list[str]:
+        chain = list(hop.chain)
+        return chain[:1] if len(chain) == 2 and chain[0] == chain[1] else chain
+
+    def _agent_started(self, hop: Hop, role: str, purpose: str) -> None:
+        self._emit(
+            "agent_started",
+            agent_id=hop.agent_id,
+            role=role,
+            parent=None if hop.agent_id == A.CASE_LEAD else A.CASE_LEAD,
+            chain=self._event_chain(hop),
+            purpose=purpose,
+            token={
+                "tools": list(hop.tools),
+                "read_only": hop.read_only,
+                "expires_at": hop.expires_at or None,
+                "hop_signed": bool(hop.hop_signed) and all(hop.hop_signed),
+                "n_accounts": len(self.case.accounts),
+            },
+        )
+
+    def _agent_finished(self, hop: Hop, res: AgentRunResult | None) -> None:
+        if res is not None and res.ok:
+            status = "OK"
+        elif res is not None and res.subtype == "error_max_turns":
+            status = "CAPPED"
+        else:
+            status = "ERROR"
+        self._emit(
+            "agent_finished", agent_id=hop.agent_id, chain=self._event_chain(hop), status=status
+        )
+
+    def _policy_reason(self, rule: str) -> str:
+        if self._policy_text is None:
+            try:
+                from aml_triage.core.policy import PolicyEngine
+
+                self._policy_text = {k: v.reason for k, v in PolicyEngine().policies.items()}
+            except Exception:
+                self._policy_text = {}
+        return self._policy_text.get(rule, "")
+
+    def _ledger_records(self, ledger: Path, tool: str) -> dict[str, Any]:
+        """The next unread ledger line of ``tool`` (the transaction server writes one per call
+        it ran, in order): its in-case records as ``agent_tx`` rows, ids and accounts."""
+        key = str(ledger)
+        pos = self._ledger_pos.get(key, 0)
+        try:
+            lines = ledger.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return {}
+        acc = self.case.accounts
+        for i in range(pos, len(lines)):
+            try:
+                rec = json.loads(lines[i])
+            except json.JSONDecodeError:
+                continue
+            if rec.get("tool") != tool:
+                continue
+            self._ledger_pos[key] = i + 1
+            if rec.get("error"):
+                return {}
+            rows = [_event_record(r) for r in rec.get("records") or [] if isinstance(r, Mapping)]
+            rows = [r for r in rows if r["from_account"] in acc and r["to_account"] in acc]
+            return {
+                "records": rows,
+                "returned_tx_ids": [r["tx_id"] for r in rows],
+                "returned_accounts": [
+                    a for a in rec.get("returned_accounts") or [] if isinstance(a, str) and a in acc
+                ],
+                "truncated": rec.get("truncated"),
+            }
+        return {}
+
+    def _tool_event(
+        self,
+        hop: Hop,
+        tool: str,
+        decision: str,
+        reasons: list[str],
+        seq: int | None,
+        is_error: Any,
+        duration_ms: float | None,
+        args: Mapping[str, Any] | None,
+        recs: Mapping[str, Any],
+    ) -> None:
+        if decision not in ("allow", "deny"):  # the raw arm has no gateway decision
+            return
+        deny = decision == "deny"
+        self._emit(
+            "tool_call",
+            agent_id=hop.agent_id,
+            tool=tool,
+            decision=decision,
+            rule=(reasons[0] if reasons else None) if deny else None,
+            policy_reasons=list(reasons),
+            denial=[{"rule": r, "reason": self._policy_reason(r)} for r in reasons]
+            if deny
+            else None,
+            chain=self._event_chain(hop),
+            args=dict(args or {}),
+            audit_seq=seq,
+            is_error=bool(is_error),
+            duration_ms=duration_ms,
+            **dict(recs),
+        )
 
     async def _run_lead(self) -> AgentRunResult:
         from claude_agent_sdk import create_sdk_mcp_server, tool
@@ -957,7 +1198,99 @@ class _CaseRun:
     def _check(self, draft: Mapping[str, Any]) -> CheckResult:
         if self._lookup is None:
             self._lookup = self.o._lookup_factory(self.case)
-        return check_draft(draft, self._ledger_ids(), self._lookup)
+        refs = self.o._references()
+        try:
+            return check_draft(
+                draft,
+                self._ledger_ids(),
+                self._lookup,
+                duties=self.obligations,
+                references=refs,
+            )
+        finally:
+            if refs is not None and hasattr(refs, "close"):
+                refs.close()
+
+    # -- the mandatory duty check ----------------------------------------------------------------
+
+    async def check_obligations(self) -> dict[str, Any]:
+        """Run ``reporting_obligations`` once per lead span, through an orchestrator-run gateway
+        whose hop grants that one tool (holder ``case_lead:duty-check``, signed role
+        ``case_lead``, read-only). No model is involved. A denial, a tool error or a failure to
+        reach the gateway gives a check with ``duties_checked: false`` (the fail-safe escalates).
+        """
+        if self.obligations is not None:
+            return self.obligations
+        if not self.raw and getattr(self, "_root", None) is None:
+            self._mint_root()  # a resumed process past the lead span has no root yet
+        tool = A.OBLIGATIONS_TOOL
+        token, hop = self._hop(A.CASE_LEAD, "obligations", tools=(tool,), holder=DUTY_CHECK_AGENT)
+        tok_dir = Path(tempfile.mkdtemp(prefix="aml-tokens-"))
+        os.chmod(tok_dir, 0o700)
+        token_file: Path | None = None
+        if not self.raw:
+            token_file = tok_dir / "duty_check.token"
+            fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(token)
+        cfg = self._gateway_config(
+            A.CASE_LEAD,
+            hop.agent_id,
+            token_file,
+            self.ledger_dir / OBLIGATIONS_LEDGER,
+            upstreams=("obligations",),
+            tools=(tool,),
+        )
+        self._agent_started(hop, A.CASE_LEAD, "obligations")
+        payload: dict[str, Any] | None = None
+        error: str | None = None
+        reached = False
+        is_error = False
+        t0 = t1 = time.time_ns()
+        try:
+            async with self.o.tool_client(cfg) as client:
+                t0 = time.time_ns()
+                res = await client.call_tool(tool, {})
+                t1 = time.time_ns()
+                reached = True
+            payload, error, is_error = _tool_payload(res)
+        except Exception as exc:  # the gateway or the server did not start: not checked
+            error = f"duty check could not run: {type(exc).__name__}: {str(exc)[:200]}"
+            is_error = True
+        finally:
+            shutil.rmtree(tok_dir, ignore_errors=True)
+        seq, decision, reasons = None, "deny", []
+        if reached:
+            self.direct_calls[hop.agent_id] += 1
+            seq, decision, reasons = self._link_audit(
+                hop.agent_id, tool, "no_gateway" if self.raw else "allow"
+            )
+            attrs = {
+                "aml.kind": "tool_call",
+                "agent.id": hop.agent_id,
+                "tool.name": tool,
+                "decision": decision,
+                "policy.reasons": reasons,
+                "audit.seq": seq if seq is not None else -1,
+                "is_error": is_error,
+            }
+            span = tracing.get_tracer().start_span(
+                "tool_call", attributes=tracing._attrs(attrs), start_time=t0
+            )
+            span.end(end_time=t1)
+            dur = round((t1 - t0) / 1e6, 1)
+            self._tool_event(hop, tool, decision, reasons, seq, is_error, dur, {}, {})
+        self.obligations = D.summarise(
+            payload, error=error, decision=decision if reached else None, audit_seq=seq,
+            agent_id=hop.agent_id,
+        )  # fmt: skip
+        self._emit(
+            "agent_finished",
+            agent_id=hop.agent_id,
+            chain=self._event_chain(hop),
+            status="OK" if self.obligations["ran"] else "ERROR",
+        )
+        return self.obligations
 
     async def _verify(self, check: CheckResult, n: int) -> dict[str, Any]:
         """Independent LLM verifier: sees the alert and, per cited id the checker compared, the
@@ -971,7 +1304,11 @@ class _CaseRun:
                 A.VERIFIER,
                 case_id=self.case.case_id,
                 alert=self.case.alert,
-                context={"Transactions the draft cites, with the fields it states": cited},
+                # code output only: the duty facts, never triage output or agent reasoning
+                context={
+                    "Transactions the draft cites, with the fields it states": cited,
+                    "Reporting duty check (code-checked)": D.verifier_view(self.obligations),
+                },
             ),
             ledger=self.runs_dir / f"verifier_ledger_{n}.jsonl",
         )
@@ -986,7 +1323,11 @@ class _CaseRun:
         }
 
     def _writer_context(self) -> dict[str, Any]:
-        ctx: dict[str, Any] = {}
+        ctx: dict[str, Any] = {
+            "Reporting duty check (FINTRAC, code-checked; cite duties as rule:<id>)": (
+                D.writer_view(self.obligations)
+            )
+        }
         if A.TRANSACTION_ANALYST in self.outputs:
             ctx["Transaction analyst findings (structured)"] = self.outputs[A.TRANSACTION_ANALYST]
         if A.PATTERN_SPECIALIST in self.outputs:
@@ -997,6 +1338,7 @@ class _CaseRun:
         return ctx
 
     async def _write_and_verify(self, task: str) -> dict[str, Any]:
+        await self.check_obligations()  # mandatory, before the first draft
         res = await self.writer_draft(task)
         if not res.ok:
             return _failed(res)
@@ -1089,6 +1431,7 @@ class _CaseRun:
             "revised": revised,
             "n_open_issues": len(issues),
             "open_issue_kinds": sorted(set(kinds)),
+            "reporting_duties": D.lead_view(self.obligations),
             "note": A.LEAD_VIEW_NOTE,
         }
 
@@ -1106,6 +1449,58 @@ class _CaseRun:
         except Exception as exc:
             return {"sealed": False, "error": f"{type(exc).__name__}: {exc}"}
         return {"sealed": True, "by": "orchestrator"}
+
+    def close_case(self, *, review_mode: str = "none", decision: str | None = None) -> dict:
+        """Case close in memory v2 (docs/memory-v2.md), after report.json is written (the
+        episode pins its hash): the entity graph ingests the case's ledgers, then the case's
+        memory is sealed and its episode recorded. Idempotent (an existing episode is kept) and
+        never fails the case: the outcome goes to ``case_close.json`` and ``self.close``."""
+        if not (self.cfg.close_case and self.cfg.seal_memory):
+            self.close = {"done": False, "reason": "disabled"}
+            return self.close
+        out: dict[str, Any] = {"done": True}
+        try:
+            from aml_triage.core.entity_graph import EntityGraph
+
+            with EntityGraph(self.memory_dir) as g:
+                out["graph"] = g.ingest_ledger(
+                    self.ledger_dir, self.case.case_id, self.case.accounts
+                )
+        except Exception as exc:
+            out["done"] = False
+            out["graph"] = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+        try:
+            from aml_triage.core.episodes import ANALYST_DECISIONS, EpisodeStore
+            from aml_triage.core.memory import MemoryStore
+
+            with EpisodeStore(self.memory_dir) as eps:
+                ep = eps.for_case(self.case.case_id)
+                kept = ep is not None
+                if ep is None:
+                    ep = eps.seal_and_record(
+                        MemoryStore(self.memory_dir),
+                        self.case_dir,
+                        by="orchestrator",
+                        review_mode=review_mode,
+                        analyst_decision=decision
+                        if review_mode != "none" and decision in ANALYST_DECISIONS
+                        else None,
+                    )
+            out["episode"] = {
+                "episode_id": ep.get("episode_id"),
+                "label": ep.get("label"),
+                "label_reasons": list(ep.get("label_reasons") or []),
+                "already_recorded": kept,
+            }
+        except Exception as exc:
+            out["done"] = False
+            out["episode"] = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+        try:
+            (self.case_dir / CASE_CLOSE_FILE).write_text(json.dumps(out, indent=1) + "\n")
+        except OSError:
+            pass
+        self.close = out
+        return out
 
     def _benchmark_block(self) -> dict[str, Any] | None:
         cfg = self.cfg
@@ -1191,7 +1586,7 @@ class _CaseRun:
                     events.append(e)
         tool_events = [e for e in events if e.get("type") == "tool_call"]
         audited = Counter(str(e.get("agent_id")) for e in tool_events)
-        made = Counter()
+        made = Counter(self.direct_calls)  # the orchestrator's own gateway calls (duty check)
         for r in self.runs:
             made[r.agent_id] += len(r.gateway_calls())
         head = audit_mod.AuditLog(self.audit_path).head() if self.audit_path.exists() else None
@@ -1263,6 +1658,9 @@ class _CaseRun:
             rec, source = A.FAIL_SAFE_RECOMMENDATION, "fail_safe:no_valid_lead_recommendation"
         elif fd is None or not fd["checker_ok"]:
             rec, source = A.FAIL_SAFE_RECOMMENDATION, "fail_safe:draft_failed_citation_check"
+        elif rec != A.FAIL_SAFE_RECOMMENDATION and D.blocking(self.obligations):
+            # open duties, items that need a human, or no duty check (data warnings never block)
+            rec, source = A.FAIL_SAFE_RECOMMENDATION, f"fail_safe:{D.blocking(self.obligations)}"
         elif open_issues and rec != A.FAIL_SAFE_RECOMMENDATION:
             rec, source = A.FAIL_SAFE_RECOMMENDATION, "fail_safe:open_issues"
         elif rec != A.FAIL_SAFE_RECOMMENDATION and _top_triage(
@@ -1338,6 +1736,7 @@ class _CaseRun:
             "citations": [c["tx_id"] for c in cited],
             "verification": _verification_block(fd, draft, open_issues),
             "failsafe_triage_percentile": self.cfg.failsafe_triage_percentile,
+            "obligations": self.obligations or D.not_run("the duty check never ran"),
             "open_issues": open_issues,
             "triage": triage,
             "lead_summary": (lead_out or {}).get("summary"),
@@ -1417,6 +1816,32 @@ def _verification_block(
             and ver.get("typology") == draft.get("typology"),
         },
         "open_issues": open_issues,
+    }
+
+
+def _event_record(r: Mapping[str, Any]) -> dict[str, Any]:
+    """A ledger record (``agent_tx`` row: bank and account split) as a live-event record with
+    ``<bank>:<account>`` ids, the shape the money-flow graph uses."""
+
+    def acct(side: str) -> Any:
+        bank, a = r.get(f"{side}_bank"), r.get(f"{side}_account")
+        return f"{bank}:{a}" if bank is not None and a is not None else a
+
+    return {
+        "tx_id": r.get("tx_id"),
+        "timestamp": None if r.get("timestamp") is None else str(r.get("timestamp")),
+        "from_account": acct("from"),
+        "to_account": acct("to"),
+        **{
+            k: r.get(k)
+            for k in (
+                "amount_paid",
+                "payment_currency",
+                "amount_received",
+                "receiving_currency",
+                "payment_format",
+            )
+        },
     }
 
 
@@ -1525,6 +1950,8 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "",
     ]
     lines += [f"- {i}" for i in report["open_issues"]] or ["- none"]
+    lines += ["", "## Reporting duties (FINTRAC, code-checked; filing is a human action)", ""]
+    lines += _duties_md(report.get("obligations"))
     lines += ["", "## Agents", "", "| role | purpose | turns | cost $ | wall s | gateway calls |"]
     lines += ["| - | - | - | - | - | - |"]
     for a in report["agents"]:
@@ -1533,6 +1960,42 @@ def render_markdown(report: Mapping[str, Any]) -> str:
             f"{(a['total_cost_usd'] or 0):.4f} | {a['wall_s']} | {a['n_gateway_calls']} |"
         )
     return "\n".join(lines) + "\n"
+
+
+def _duties_md(ob: Mapping[str, Any] | None) -> list[str]:
+    if not ob or not ob.get("duties_checked"):
+        why = (ob or {}).get("error") or "the duty check did not run"
+        return [f"- NOT CHECKED: {why}. Do not conclude that there is no reporting duty."]
+    out = [f"- Status: {ob.get('status')}; open duties: {ob.get('open_duties')}; "
+           f"need a human: {ob.get('needs_human_count')}"]  # fmt: skip
+    for d in ob.get("duties") or []:
+        ids = ", ".join(str(i) for i in d.get("transaction_ids") or [])
+        out.append(f"- Duty {d.get('cite')}: {d.get('duty')}, CAD {d.get('total_cad')}, "
+                   f"deadline {d.get('deadline')} (tx {ids})")  # fmt: skip
+    for n in ob.get("needs_human") or []:
+        out.append(f"- Needs a human: {n.get('kind')}: {n.get('reason')}")
+    for n in ob.get("data_warnings") or []:
+        out.append(f"- Data warning (does not block): {n.get('kind')}: {n.get('reason')}")
+    return out
+
+
+def _tool_payload(res: Any) -> tuple[dict[str, Any] | None, str | None, bool]:
+    """(JSON payload, error text, is_error) of one MCP CallToolResult from a gateway."""
+    text = " ".join(getattr(c, "text", "") or "" for c in getattr(res, "content", None) or [])
+    is_error = bool(getattr(res, "is_error", False))
+    sc = getattr(res, "structured_content", None)
+    payload: Any = sc if isinstance(sc, dict) else None
+    if payload is None:
+        try:
+            payload = json.loads(text)
+        except (json.JSONDecodeError, ValueError):
+            payload = None
+    if is_error:
+        msg = (payload or {}).get("message") if isinstance(payload, dict) else None
+        return None, str(msg or text or "tool error")[:300], True
+    if not isinstance(payload, dict):
+        return None, "the tool returned no JSON object", True
+    return payload, None, False
 
 
 # ---- public entry point -----------------------------------------------------------------------

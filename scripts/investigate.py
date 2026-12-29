@@ -8,7 +8,9 @@
 ``--engine legacy`` (the default for now) runs ``Orchestrator.investigate``; ``--engine graph``
 runs the same steps as a checkpointed LangGraph workflow (docs/workflow.md).
 
-Writes outputs/cases/<case_id>/report.json and report.md (plus runs/, audit.jsonl, traces.jsonl).
+Writes outputs/cases/<case_id>/report.json and report.md (plus runs/, audit.jsonl, traces.jsonl,
+ledger/obligations.jsonl from the mandatory duty check, and case_close.json: the memory v2 graph
+ingest and the case's episode).
 The recommendation is escalate_for_review or low_priority_for_review; agents never clear, close
 or file anything. See docs/assistant.md.
 """
@@ -40,6 +42,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--max-delegations", type=int, default=6)
     p.add_argument("--cli-path", help="Claude Code binary (default: the SDK's bundled CLI)")
     p.add_argument("--digest-key-file", type=Path, help="HMAC key for audit digests (recommended)")
+    p.add_argument(
+        "--reference-index", type=Path, help="reference index (default outputs/memory/...)"
+    )
     ns = p.parse_args(argv)
     if ns.engine == "legacy" and (ns.resume or ns.decision or ns.review != "none"):
         p.error("--resume, --decision and --review need --engine graph")
@@ -63,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.cli_path = ns.cli_path
     if ns.digest_key_file:
         cfg.digest_key_file = ns.digest_key_file
+    if ns.reference_index:
+        cfg.reference_index = ns.reference_index
     orch = Orchestrator(cfg)
     if ns.engine == "graph":
         from aml_triage.workflow import GraphEngine
@@ -92,10 +99,15 @@ def main(argv: list[str] | None = None) -> int:
         "audit_chain_ok": r["audit"]["chain_ok"],
         "every_call_audited": r["audit"]["every_call_audited"],
         "denials": len(r["audit"]["denials"]),
+        "duties_checked": (r.get("obligations") or {}).get("duties_checked"),
+        "open_duties": (r.get("obligations") or {}).get("open_duties"),
+        "needs_human": (r.get("obligations") or {}).get("needs_human_count"),
+        "data_warnings": (r.get("obligations") or {}).get("n_data_warnings"),
         "cost_usd": r["totals"]["total_cost_usd"],
         "turns": r["totals"]["num_turns"],
         "wall_s": r["totals"]["wall_s"],
         "report": str(result.report_path),
+        "case_close": str(result.case_dir / "case_close.json"),
         "engine": ns.engine,
         **({"epochs": r["workflow"]["epochs"]} if "workflow" in r else {}),
     }

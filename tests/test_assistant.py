@@ -110,8 +110,10 @@ def test_every_tool_call_is_audited_and_the_chain_verifies(tmp_path, authority, 
     au = result.report["audit"]
     assert au["chain_ok"] and au["every_call_audited"]
     n_calls = sum(1 for rec in sdk.records for t, *_ in rec.results if t != "delegate")
+    n_calls += len(sdk.direct)  # the orchestrator's own duty check
+    assert len(sdk.direct) == 1
     assert au["n_tool_call_events"] == au["n_gateway_tool_calls"] == n_calls
-    assert au["n_delegation_events"] == len(result.report["hops"]) == 5
+    assert au["n_delegation_events"] == len(result.report["hops"]) == 6
     assert audit_mod.verify(result.case_dir / "audit.jsonl").ok
     assert au["denials"] == []
     spans = [json.loads(x) for x in (result.case_dir / "traces.jsonl").read_text().splitlines()]
@@ -168,6 +170,9 @@ def test_each_hop_is_narrowed_signed_and_role_bound(tmp_path, authority, keys):
         with pytest.raises(identity.AuthzError):
             authority.verify(rec.token, tool=spec.tools[0], account=None, agent_id="someone_else")
     for h in result.report["hops"]:
+        if h["agent_id"] == "case_lead:duty-check":  # the orchestrator's duty check
+            assert h["tools"] == ["reporting_obligations"] and h["read_only"]
+            continue
         assert h["tools"] == sorted(A.ROLES[h["role"]].tools)
     # token files are gone once each run ends; the token never appears in the gateway args
     for rec in sdk.records:
@@ -182,6 +187,8 @@ def test_each_agent_gets_only_its_own_gateway(tmp_path, authority, keys):
         "evidence": "aml_triage.agent.evidence_server",
         "triage": "aml_triage.agent.triage_server",
         "memory": "aml_triage.agent.memory_server",
+        "obligations": "aml_triage.agent.obligations_server",
+        "analytics": "aml_triage.agent.analytics_server",
     }
     for rec in sdk.records:
         spec = A.ROLES[rec.role]
@@ -194,7 +201,10 @@ def test_each_agent_gets_only_its_own_gateway(tmp_path, authority, keys):
         # it sees only its role's tools through the gateway (memory tools appear once the
         # gateway resolves memory specs per layer; until then they stay hidden and denied)
         assert set(rec.offered) <= set(spec.allowed_tools)
-        non_memory = {t for t in spec.allowed_tools if "__memory_" not in t}
+        served_by_memory = {f"mcp__aml__{t}" for t in A.MEMORY_V2_TOOLS}
+        non_memory = {
+            t for t in spec.allowed_tools if "__memory_" not in t and t not in served_by_memory
+        }
         assert non_memory <= set(rec.offered)
         mem = next(c for c in cmds if modules["memory"] in " ".join(c))
         label = mem[mem.index("--session-label") + 1]

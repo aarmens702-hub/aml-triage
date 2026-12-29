@@ -94,6 +94,34 @@ class AgentRunSpec:
     expect_tools: list[str] | None = None
 
 
+# Tool arguments kept on a ToolCall: the live-event allow-list (mailo-events/1 ``tool_call.args``,
+# docs/workspace-app.md). Ids, enums and small numbers only; free text (memory notes, queries,
+# drafts) is never kept.
+EVENT_ARG_KEYS = (
+    "account",
+    "counterparty",
+    "direction",
+    "tx_id",
+    "limit",
+    "before_tx_id",
+    "evidence_id",
+    "case_id",
+)
+
+
+def event_args(raw: Any) -> dict[str, Any]:
+    """The allow-listed, scalar arguments of one tool call."""
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        k: raw[k]
+        for k in EVENT_ARG_KEYS
+        if k in raw
+        and (raw[k] is None or isinstance(raw[k], int | float | str))
+        and not isinstance(raw[k], bool)
+    }
+
+
 @dataclass
 class ToolCall:
     name: str
@@ -103,6 +131,7 @@ class ToolCall:
     text: str | None = None  # result text, kept in memory for the orchestrator (not reported)
     t_start_ns: int | None = None
     t_end_ns: int | None = None
+    args: dict[str, Any] | None = None  # allow-listed arguments only (EVENT_ARG_KEYS)
 
 
 @dataclass
@@ -340,7 +369,12 @@ async def run_agent(
                         )
                     for block in msg.content:
                         if isinstance(block, ToolUseBlock):
-                            call = ToolCall(block.name, block.id, t_start_ns=time.time_ns())
+                            call = ToolCall(
+                                block.name,
+                                block.id,
+                                t_start_ns=time.time_ns(),
+                                args=event_args(block.input),
+                            )
                             by_id[block.id] = call
                             res.tool_calls.append(call)
                 elif isinstance(msg, UserMessage) and isinstance(msg.content, list):

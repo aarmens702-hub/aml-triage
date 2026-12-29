@@ -9,7 +9,8 @@ Cedar and audit log, with the phase 2A case and tool servers and the phase 3 mem
 | `src/aml_triage/assistant/orchestrator.py` | `investigate(alert_id) -> CaseResult`: opens the case, mints and attenuates tokens, starts one gateway per agent, runs each agent, the writer/verifier loop, report.json/report.md, audit summary, memory seal. |
 | `src/aml_triage/assistant/agents.py` | Roles: tools, upstream servers, turn budgets, output schemas, prompts, task messages. |
 | `src/aml_triage/assistant/prompts/*.md` | One system prompt per role, plus shared typology and memory sections. |
-| `src/aml_triage/assistant/checker.py` | Deterministic citation checker (no model). |
+| `src/aml_triage/assistant/checker.py` | Deterministic citation checker (no model), plus the duty, `ref:` and model-output claim rules. |
+| `src/aml_triage/assistant/duties.py` | The mandatory duty check's typed result, what the writer / verifier / lead see of it, and the fail-safe rule. |
 | `src/aml_triage/assistant/sdk_runner.py` | One clean SDK query per agent run (subscription only, no ambient context). |
 | `scripts/investigate.py` | CLI. |
 | `tests/test_assistant.py`, `test_assistant_checker.py`, `test_assistant_gateway.py`, `test_assistant_fakes.py` | 35 tests (fake SDK layer, checker, integration with real gateway processes). |
@@ -37,11 +38,18 @@ Options: `--model`, `--key-dir`, `--cases-root`, `--max-delegations` (default 6)
 
 | Role | Kind | Tools (through its gateway) | Upstreams its gateway fronts | Token |
 | - | - | - | - | - |
-| case_lead | LLM | triage_score, list_evidence, get_evidence, save_draft, memory_search/get/write; plus `delegate` (in-process) | triage, evidence, memory (trusted session) | writable |
-| transaction_analyst | LLM | account_summary, list_transactions, counterparties, get_transaction, memory_search/get/write | tx (ledger `ledger/transaction_analyst.jsonl`), memory (untrusted) | writable (memory notes only) |
-| pattern_specialist | LLM | list_evidence, get_evidence, memory_search/get/write | evidence, memory (trusted) | writable (memory notes only) |
-| report_writer | LLM | list_evidence, get_evidence, memory_search/get | evidence, memory (untrusted) | read-only |
-| verifier | Python checker + LLM | list_evidence, get_evidence, the 4 tx tools, memory_search/get | evidence, tx (its own ledger under `runs/`, not evidence), memory (untrusted) | read-only |
+| case_lead | LLM | triage_score, list_evidence, get_evidence, save_draft, memory_search/get/write, reporting_obligations, memory_facts, graph_neighbours, graph_paths, graph_crosscase, episode_search, reference_search/get; plus `delegate` (in-process) | triage, evidence, memory (trusted session, `--graph-candidates`), obligations | writable |
+| transaction_analyst | LLM | account_summary, list_transactions, counterparties, get_transaction, memory_search/get/write, reporting_obligations, the 6 analytics tools, memory_facts, graph_neighbours, graph_paths, graph_propose_edge, reference_search/get | tx (ledger `ledger/transaction_analyst.jsonl`), memory (untrusted), obligations (`ledger/obligations.jsonl`), analytics | writable (memory notes, edge candidates) |
+| pattern_specialist | LLM | list_evidence, get_evidence, memory_search/get/write, case_timeline, flow_summary, structuring_scan, memory_facts, graph_neighbours, graph_paths, graph_propose_edge, episode_search, reference_search/get | evidence, memory (trusted, `--graph-candidates`), analytics | writable (memory notes, edge candidates) |
+| report_writer | LLM | list_evidence, get_evidence, memory_search/get, memory_facts, reference_search/get | evidence, memory (untrusted) | read-only |
+| verifier | Python checker + LLM | list_evidence, get_evidence, the 4 tx tools, memory_search/get, reporting_obligations, the 6 analytics tools, graph_neighbours, graph_paths, reference_search/get | evidence, tx (its own ledger under `runs/`, not evidence), memory (untrusted, no graph candidates), obligations (its own log under `runs/`), analytics | read-only |
+| (orchestrator) duty check | code, no model | reporting_obligations only | obligations (`ledger/obligations.jsonl`) | read-only, holder `case_lead:duty-check`, role `case_lead` |
+
+The non-memory tools of each role equal `core.policy.ROLE_TOOLS` (tested), and every memory v2
+tool a role holds is permitted by `policies/memory-v2.cedar` (tested by calling each one through
+the real gateway). The verifier never holds `triage_score`, `episode_search`, `graph_crosscase`
+or `memory_facts`, and its gateway fronts no triage server. `episode_reflect` is granted to no
+role yet (no lead run follows the seal).
 
 Cedar (`roles.cedar`, `memory.cedar`) narrows each call further: for example the verifier may only
 read `bank_knowledge` in memory, and only the analyst writes customer facts. The report writer
@@ -142,6 +150,31 @@ cite from, a deterministic field checker, and an independent verifier.
    the writer once (with the previous draft and the issue list), then checker and verifier run
    again. What remains becomes `open_issues` in report.json.
 
+## The mandatory duty check and the claim rules (wiring round, 2026-12-29)
+
+Before the first draft (or after the lead, if it never asks for one), the orchestrator calls
+`reporting_obligations` through its own gateway with a one-tool hop (docs/workflow.md, "The duty
+check"). The typed result goes to the writer (cite duties as `rule:<id>`), the verifier (duty
+facts only), the lead (counts and ids in the writer result), the checker, the fail-safe and
+`report.json.obligations` / the report.md "Reporting duties" section. Data warnings
+(`eftr_international_unknown`, `scope_incomplete`) are reported and never block (decision 1).
+
+The checker adds, on top of the ledger checks (patterns in `checker.py`):
+
+- `unsupported_no_duty_claim`: a sentence saying there is no reporting duty ("no reporting duty",
+  "no LCTR is required", "not reportable", "does not trigger an LCTR", ...) when the duty check
+  found duties or need-a-human items, or did not run. Structuring language ("just below the
+  10,000 threshold") is not such a claim.
+- `duty_claim_without_rule` / `unknown_rule`: "is reportable" without a `rule:<id>`, or a
+  `rule:<id>` that is not a duty of this case's check.
+- `unknown_reference` / `unchecked_reference`: a `ref:<doc>#<section>` that does not resolve in
+  the reference store (`ReferenceStore.check_citations`), or any `ref:` when no index is built.
+- `model_output_as_evidence` / `model_output_citation`: a sentence that cites a record, rule or
+  reference and leans on triage scores, model or SHAP reasons, the calibrated probability or
+  similar alerts; or a bracketed citation of them. Uncited context sentences may mention them.
+
+Each issue goes back to the writer once and, if it remains, becomes an open issue (escalation).
+
 ## The recommendation (never clear or close)
 
 `report.json.recommendation` is `escalate_for_review` or `low_priority_for_review`: a queue
@@ -151,6 +184,9 @@ deterministic fail-safe on top (`recommendation_source` says which applied):
 - no valid lead recommendation -> `escalate_for_review` (`fail_safe:no_valid_lead_recommendation`);
 - no draft, or the final draft fails the citation check -> escalate
   (`fail_safe:draft_failed_citation_check`);
+- the duty check did not run or failed -> escalate (`fail_safe:duties_not_checked`); it found
+  open duties or items that need a human -> escalate (`fail_safe:reporting_duties`). Data
+  warnings never escalate on their own;
 - any open issue -> escalate (`fail_safe:open_issues`);
 - the lead says `low_priority_for_review` but the triage `reranker_percentile` is at or above
   `agents.FAILSAFE_TRIAGE_PERCENTILE` (90.0, the top 10% of alerts;
@@ -216,6 +252,11 @@ Every agent run is one `claude_agent_sdk.query` with:
 - When the agents are done, the orchestrator seals the case's memory notes
   (`MemoryStore.seal_case(case_id, by="orchestrator")`; `report.json.memory`). A human still
   promotes anything to bank knowledge.
+- Memory v2 (docs/memory-v2.md): `--graph-candidates` for the lead and pattern specialist only
+  (never the verifier); `--reference-index` when `OrchestratorConfig.reference_index` is set.
+  After report.json is written, `close_case()` ingests the case's ledgers into the entity graph,
+  then `EpisodeStore.seal_and_record` records the case's episode; the outcome is in
+  `case_close.json`.
 
 ## Case ids, files and the audit head (docs/security-review.md)
 
@@ -238,8 +279,12 @@ Every agent run is one `claude_agent_sdk.query` with:
 
 ## Tests
 
-`nice -n 10 uv run pytest tests/test_assistant*.py` (35 tests, about 15 s), and
-`tests/test_security_review.py` (61 tests, about 3 s).
+`nice -n 10 uv run pytest tests/test_assistant*.py` (35 tests, about 15 s),
+`tests/test_security_review.py` (61 tests, about 3 s) and `tests/test_wiring.py` (34 tests, about
+10 s: per-role upstreams and tokens, the duty check and its fail-safe, the claim rules, case
+close, live events, crash resume, the W1 catalog and W2 memory v2 interfaces). The fakes include
+an obligations server (scriptable result or error) and an analytics server;
+`FakeSDK.tool_client` serves the orchestrator's own gateway calls through the real gateway.
 
 - `test_assistant.py`: a fake SDK query layer (`test_assistant_fakes.FakeSDK`) that scripts the
   model and nothing else. It builds the real `Gateway` in-process from the exact CLI args the

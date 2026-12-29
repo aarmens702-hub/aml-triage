@@ -165,6 +165,86 @@ def evidence_server(case_dir: Path) -> MCPServer:
     return mcp
 
 
+# The duty check every fake case gets (docs/obligations-tool.md result shape). Tests replace it
+# (monkeypatch) to script duties, needs_human items, data warnings or a tool error.
+OBLIGATIONS_RESULT: dict = {
+    "status": "no_obligation_found",
+    "duties_checked": True,
+    "open_duties": 0,
+    "needs_human_count": 0,
+    "duties": [],
+    "needs_human": [],
+    "data_warnings": [
+        {
+            "kind": "eftr_international_unknown",
+            "reason": "the data has no international flag for Wire/ACH",
+            "transaction_ids": [4],
+            "rule_refs": [],
+            "source": "tool",
+        }
+    ],
+    "not_evaluated": [{"rule": "STR", "reason": "judgement"}],
+    "transactions": [],
+    "provenance": {"amlrules_version": "test", "input_sha256": "ab" * 32, "checker_sha256": "cd"},
+}
+OBLIGATIONS_ERROR: str | None = None  # set to make the fake tool fail (duties NOT checked)
+ANALYTICS_TOOLS = (
+    "case_timeline",
+    "flow_summary",
+    "counterparty_risk",
+    "normalise_amounts",
+    "structuring_scan",
+    "entity_owner",
+)
+
+
+def obligations_server(log: str | None) -> MCPServer:
+    """Fake obligations server: returns OBLIGATIONS_RESULT and writes the real server's ledger
+    line (duties_checked, ids) to ``--log``."""
+    mcp = MCPServer("obligations")
+    ledger = EvidenceLedger(log)
+
+    @mcp.tool()
+    def reporting_obligations(response_format: str = "detailed") -> dict:
+        """FINTRAC reporting duties for this case."""
+        import test_assistant_fakes as me
+
+        if me.OBLIGATIONS_ERROR:
+            ledger.write({"tool": "reporting_obligations", "error": me.OBLIGATIONS_ERROR,
+                          "duties_checked": False})  # fmt: skip
+            raise ValueError(me.OBLIGATIONS_ERROR)
+        out = me.OBLIGATIONS_RESULT
+        ledger.write(
+            {
+                "tool": "reporting_obligations",
+                "duties_checked": True,
+                "status": out["status"],
+                "duty_ids": [d["id"] for d in out["duties"]],
+                "returned_tx_ids": [t["tx_id"] for t in out["transactions"]],
+            }
+        )
+        return out
+
+    return mcp
+
+
+def analytics_server() -> MCPServer:
+    """Fake analytics server: the six tool names, each echoing a small code-derived summary."""
+    mcp = MCPServer("analytics")
+
+    def make(name: str):
+        def tool(account: str | None = None, source: str | None = None) -> dict:
+            return {"tool": name, "account": account or source, "n_in_case_tx": 3}
+
+        tool.__name__ = name
+        tool.__doc__ = f"Fake {name}."
+        return tool
+
+    for name in ANALYTICS_TOOLS:
+        mcp.tool(name=name)(make(name))
+    return mcp
+
+
 def triage_server() -> MCPServer:
     mcp = MCPServer("triage")
 
@@ -196,11 +276,15 @@ def inproc_upstream(cmd: list[str]) -> Any:
         return evidence_server(Path(cmd[cmd.index("--case-dir") + 1]))
     if "triage_server" in joined:
         return triage_server()
+    if "obligations_server" in joined:
+        return obligations_server(cmd[cmd.index("--log") + 1] if "--log" in cmd else None)
+    if "analytics_server" in joined:
+        return analytics_server()
     if "memory_server" in joined:  # the real Phase 3 memory server, in-process
         from aml_triage.agent import memory_server as ms
         from aml_triage.core.memory import MemoryStore, Scope
 
-        ns = ms.parse_args(cmd[3:])
+        ns = _memory_args(ms, cmd[3:])
         scope = Scope(
             case_id=ns.case_id,
             accounts=frozenset(ms.read_accounts(ns.case_accounts)),
@@ -210,6 +294,30 @@ def inproc_upstream(cmd: list[str]) -> Any:
         )
         return ms.build_server(MemoryStore(ns.memory_dir), scope)
     raise AssertionError(f"unexpected upstream {cmd}")
+
+
+MEMORY_V2_FLAGS = ("--graph-candidates",)
+
+
+def _memory_args(ms: Any, argv: list[str]) -> Any:
+    """The memory server's own parser. Until the memory server knows the v2 launch flags
+    (docs/memory-v2.md: --graph-candidates, --reference-index), they are dropped here so the v1
+    tools still run; with the flags in place this is the server's parser, unchanged."""
+    try:
+        return ms.parse_args(argv)
+    except SystemExit:
+        out, skip = [], False
+        for a in argv:
+            if skip:
+                skip = False
+                continue
+            if a in MEMORY_V2_FLAGS:
+                continue
+            if a == "--reference-index":
+                skip = True
+                continue
+            out.append(a)
+        return ms.parse_args(out)
 
 
 # Stand-alone stdio servers for the integration test (2A's evidence/triage servers may not exist).
@@ -321,6 +429,8 @@ class FakeSDK:
         self.mode = mode
         self.api_key_source = api_key_source
         self.records: list[RunRecord] = []
+        self.direct: list[Any] = []  # gateway args of the orchestrator's own calls
+        self.direct_tokens: list[str] = []
         self._used: dict[str, int] = {}
 
     def __call__(self, *, prompt: str, options: Any):
@@ -331,6 +441,19 @@ class FakeSDK:
         self._used[role] = i + 1
         lst = self.scripts[role]
         return lst[min(i, len(lst) - 1)]
+
+    def tool_client(self, cfg: dict) -> Client:
+        """``Orchestrator(tool_client=...)``: the orchestrator's own gateway calls (the duty
+        check) through the same real gateway, built from the config it generated."""
+        if cfg["args"][:2] == ["-m", "aml_triage.evals.injection.raw_proxy"]:
+            from aml_triage.evals.injection import raw_proxy
+
+            return self._gateway_client(cfg, raw_proxy.parse_args(cfg["args"][2:]), None)
+        ns = gw_mod.parse_args(cfg["args"][2:])
+        token = Path(ns.token_file).read_text().strip()
+        self.direct.append(ns)
+        self.direct_tokens.append(token)
+        return self._gateway_client(cfg, ns, token)
 
     def _gateway_client(self, cfg: dict, ns: Any, token: str | None) -> Client:
         if self.mode == "stdio":

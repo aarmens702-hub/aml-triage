@@ -37,10 +37,45 @@ EVIDENCE_READ_TOOLS = ("list_evidence", "get_evidence")
 # narrows each call per layer; the token only says which memory tools a role may call at all.
 MEMORY_READ_TOOLS = ("memory_search", "memory_get")
 MEMORY_TOOLS = (*MEMORY_READ_TOOLS, "memory_write")
-WRITE_TOOLS = frozenset({"save_draft", "memory_write"})
+# FINTRAC reporting duties from the Lean AmlRules checker (agent/obligations_server.py,
+# docs/obligations-tool.md). Read by the analyst, the case lead and the verifier (Cedar
+# role-obligations-read); the orchestrator also runs it once per case as a mandatory step.
+OBLIGATIONS_TOOL = "reporting_obligations"
+# Code-derived analytics over the past-only, in-case view (agent/analytics_server.py,
+# docs/analytics-tools.md). The pattern specialist gets the shape tools only.
+ANALYTICS_TOOLS = (
+    "case_timeline",
+    "flow_summary",
+    "counterparty_risk",
+    "normalise_amounts",
+    "structuring_scan",
+    "entity_owner",
+)
+ANALYTICS_PATTERN_TOOLS = ("case_timeline", "flow_summary", "structuring_scan")
+# Memory v2 (docs/memory-v2.md), served by the memory server; one fixed ToolGroup per tool.
+FACTS_TOOL = "memory_facts"
+GRAPH_READ_TOOLS = ("graph_neighbours", "graph_paths")
+GRAPH_PROPOSE_TOOL = "graph_propose_edge"
+GRAPH_CROSSCASE_TOOL = "graph_crosscase"
+EPISODE_SEARCH_TOOL = "episode_search"
+EPISODE_REFLECT_TOOL = "episode_reflect"
+REFERENCE_TOOLS = ("reference_search", "reference_get")
+MEMORY_V2_TOOLS = (
+    FACTS_TOOL,
+    *GRAPH_READ_TOOLS,
+    GRAPH_PROPOSE_TOOL,
+    GRAPH_CROSSCASE_TOOL,
+    EPISODE_SEARCH_TOOL,
+    EPISODE_REFLECT_TOOL,
+    *REFERENCE_TOOLS,
+)
+WRITE_TOOLS = frozenset({"save_draft", "memory_write", GRAPH_PROPOSE_TOOL, EPISODE_REFLECT_TOOL})
 # Sessions that read only structured results run the memory server with --session-label trusted;
 # every other session stays untrusted (the server's default), so its notes are labelled untrusted.
 TRUSTED_MEMORY_ROLES = frozenset({"case_lead", "pattern_specialist"})
+# Memory sessions launched with --graph-candidates (graph_neighbours may then return untrusted
+# same_owner / controls candidates). Never the verifier: it re-checks from records only.
+GRAPH_CANDIDATE_ROLES = frozenset({"case_lead", "pattern_specialist"})
 
 # The two recommendations a case can carry. Both mean "a human reviews it"; neither clears,
 # closes or files anything. Anything else is replaced by the fail-safe (escalate).
@@ -116,7 +151,7 @@ class RoleSpec:
 
     name: str
     tools: tuple[str, ...]  # gateway tools the role's token grants (minimal set)
-    upstreams: tuple[str, ...]  # tool servers its gateway fronts: tx, evidence, triage, memory
+    upstreams: tuple[str, ...]  # tool servers its gateway fronts (ToolServers.command names)
     max_turns: int
     prompt_file: str
     schema: dict[str, Any]
@@ -263,8 +298,19 @@ VERIFIER_SCHEMA: dict[str, Any] = {
 ROLES: dict[str, RoleSpec] = {
     CASE_LEAD: RoleSpec(
         CASE_LEAD,
-        ("triage_score", *EVIDENCE_READ_TOOLS, "save_draft", *MEMORY_TOOLS),
-        ("triage", "evidence", "memory"),
+        (
+            "triage_score",
+            *EVIDENCE_READ_TOOLS,
+            "save_draft",
+            *MEMORY_TOOLS,
+            OBLIGATIONS_TOOL,
+            FACTS_TOOL,
+            *GRAPH_READ_TOOLS,
+            GRAPH_CROSSCASE_TOOL,
+            EPISODE_SEARCH_TOOL,
+            *REFERENCE_TOOLS,
+        ),  # fmt: skip
+        ("triage", "evidence", "memory", "obligations"),
         max_turns=24,
         prompt_file="case_lead.md",
         schema=LEAD_SCHEMA,
@@ -272,16 +318,34 @@ ROLES: dict[str, RoleSpec] = {
     ),
     TRANSACTION_ANALYST: RoleSpec(
         TRANSACTION_ANALYST,
-        (*TX_TOOLS, *MEMORY_TOOLS),
-        ("tx", "memory"),
+        (
+            *TX_TOOLS,
+            *MEMORY_TOOLS,
+            OBLIGATIONS_TOOL,
+            *ANALYTICS_TOOLS,
+            FACTS_TOOL,
+            *GRAPH_READ_TOOLS,
+            GRAPH_PROPOSE_TOOL,
+            *REFERENCE_TOOLS,
+        ),  # fmt: skip
+        ("tx", "memory", "obligations", "analytics"),
         max_turns=18,
         prompt_file="transaction_analyst.md",
         schema=ANALYST_SCHEMA,
     ),
     PATTERN_SPECIALIST: RoleSpec(
         PATTERN_SPECIALIST,
-        (*EVIDENCE_READ_TOOLS, *MEMORY_TOOLS),
-        ("evidence", "memory"),
+        (
+            *EVIDENCE_READ_TOOLS,
+            *MEMORY_TOOLS,
+            *ANALYTICS_PATTERN_TOOLS,
+            FACTS_TOOL,
+            *GRAPH_READ_TOOLS,
+            GRAPH_PROPOSE_TOOL,
+            EPISODE_SEARCH_TOOL,
+            *REFERENCE_TOOLS,
+        ),  # fmt: skip
+        ("evidence", "memory", "analytics"),
         max_turns=10,
         prompt_file="pattern_specialist.md",
         schema=PATTERN_SCHEMA,
@@ -290,7 +354,7 @@ ROLES: dict[str, RoleSpec] = {
         REPORT_WRITER,
         # no memory_write: memory.cedar gives the writer no write permit, so a write grant would
         # only widen the token (and make it non-read-only) for nothing
-        (*EVIDENCE_READ_TOOLS, *MEMORY_READ_TOOLS),
+        (*EVIDENCE_READ_TOOLS, *MEMORY_READ_TOOLS, FACTS_TOOL, *REFERENCE_TOOLS),
         ("evidence", "memory"),
         max_turns=10,
         prompt_file="report_writer.md",
@@ -298,8 +362,18 @@ ROLES: dict[str, RoleSpec] = {
     ),
     VERIFIER: RoleSpec(
         VERIFIER,
-        (*EVIDENCE_READ_TOOLS, *TX_TOOLS, *MEMORY_READ_TOOLS),  # memory: bank knowledge only
-        ("evidence", "tx", "memory"),
+        # memory: bank knowledge only; graph: code-built records only (no candidates); never
+        # episodes, cross-case counts, triage output or memory_facts (ELMI independence)
+        (
+            *EVIDENCE_READ_TOOLS,
+            *TX_TOOLS,
+            *MEMORY_READ_TOOLS,
+            OBLIGATIONS_TOOL,
+            *ANALYTICS_TOOLS,
+            *GRAPH_READ_TOOLS,
+            *REFERENCE_TOOLS,
+        ),  # fmt: skip
+        ("evidence", "tx", "memory", "obligations", "analytics"),
         max_turns=14,
         prompt_file="verifier.md",
         schema=VERIFIER_SCHEMA,
@@ -333,6 +407,8 @@ def system_prompt(role: str, appendix: str | None = None) -> str:
     if set(spec.tools) & set(MEMORY_TOOLS):
         mem_file = "memory_verifier.md" if role == VERIFIER else "memory.md"
         parts.append((PROMPT_DIR / mem_file).read_text(encoding="utf-8").strip())
+    if set(spec.tools) & set(REFERENCE_TOOLS):  # shared, byte-identical in every role
+        parts.append((PROMPT_DIR / "reference.md").read_text(encoding="utf-8").strip())
     parts.append(typ)
     if appendix:
         parts.append(appendix.strip())

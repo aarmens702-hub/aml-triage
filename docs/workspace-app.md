@@ -187,25 +187,32 @@ review timeout; restart reload; audit-record conversion and the audit tail.
 
 ## Integration (for the lead; I did not edit these files)
 
-1. **Workflow events (agent C).** Preferred: give `GraphEngine.start(alert_id, *, on_event=None)`
-   and `resume(case_id, decision=None, *, on_event=None)` an `on_event` keyword and call it with the
-   payloads above. `GraphRunner` detects the keyword and passes the service's `on_event` straight
-   through (then it skips audit tailing). Natural places: `engine.step()` -> `step_started` (and
-   `step_finished` when the node returns); `_CaseRun._hop` / the delegation audit event ->
-   `agent_started` (token tools, read_only, expires_at, hop_signed, n_accounts); the agent run's end
-   -> `agent_finished`; the writer/verifier nodes -> `report_updated` (narrative, citations, checks,
-   typology, open issues); `recommend` -> `report_updated{recommendation}`. Tool calls come from the
-   gateway processes; until the gateway emits them, the audit tail (`from_audit_record`) covers them
-   without arguments or records. To grow the graph live, attach the ledger line's `records`
-   (agent_tx rows) and allow-listed `args` to `tool_call`.
-   Without any change, `GraphRunner` tails `<cases_root>/<new case>/audit.jsonl` (graph_step,
-   delegation, tool_call) and reads `case.json` for `case_opened`.
+Status after the wiring round (2026-12-29, W3): items 1 and 3 are done in
+`workflow/graph.py`, `assistant/orchestrator.py` and `service/runners.py`.
+
+1. **Workflow events (done).** `GraphEngine.start(alert_id, *, on_event=None)` and
+   `resume(case_id, decision=None, *, on_event=None)` take the service's `on_event`, and
+   `GraphRunner` passes it straight through (no audit tailing). The engine emits `case_opened`,
+   `step_started` / `step_finished` for every node (including the new `obligations` node),
+   `agent_started` / `agent_finished` for every agent run and the orchestrator's duty check
+   (agent `case_lead:duty-check`), one `tool_call` per gateway call with allow-listed `args`,
+   `audit_seq`, the first denying `rule` and `denial[{rule, reason}]`, and for transaction tools
+   the ledger line's in-case `records` (agent_tx rows, `<bank>:<account>` ids),
+   `returned_tx_ids`, `returned_accounts` and `truncated`; and `report_updated` at the end. Every
+   payload passes `events.clean_payload` (tested). Still open for the owners of
+   `service/events.py` and `ui/src/live.ts`: add `obligations` to `STEPS` and to the UI step
+   strip, and, if wanted, an `obligations` field on `report_updated` (duties, need-a-human
+   items, data warnings) so the live view shows the duty check; the engine's own
+   `review_requested` / `review_recorded` are service types and are dropped (the service emits
+   them through `ctx.wait_for_review`).
 2. **Review (C).** When `start` returns `awaiting_review`, `GraphRunner` awaits
    `ctx.wait_for_review(review_request)` and calls `engine.resume(case_id, decision)` with
    `{decision, approver, note}` (matches `handoffs.ReviewDecision`). Signed decisions (approver
    Ed25519) are still for the review_decision audit event in `human_review`.
-3. **Crash resume.** Not wired: a run cut by a restart is marked failed. To resume, store the
-   graph `case_id` (already in `run.json`) and call `engine.resume(case_id)` from a new run.
+3. **Crash resume (done).** A new run for an alert whose case stopped part-way (no report.json,
+   a checkpoint with a pending node, found through the private `case_index.jsonl`) continues it
+   with `engine.resume(case_id)` and emits `case_opened` from its case.json. The run that the
+   restart cut still ends in `run_error` (`service/runs.py`); starting the alert again resumes it.
 4. **pyproject.** Optionally pin the transitive packages the service imports as direct deps:
    `uv add starlette==1.10.0 uvicorn==0.56.0` (and `httpx==0.29.0` to the dev group for
    `TestClient`). Same versions as the lockfile, so nothing changes today.

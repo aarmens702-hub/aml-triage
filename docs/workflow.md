@@ -13,6 +13,7 @@ interrupt and a `graph_step` record per node in the audit chain.
 | `src/aml_triage/assistant/orchestrator.py` | `_CaseRun` split into callable steps (`attach`, `writer_draft`, `check_and_verify`, `record_round`, `writer_revision`, `finish_writer`, `failsafe_inputs`, `recommend`, `write_report`) and a `writer_hook`; `run()` composes them as before |
 | `scripts/investigate.py` | `--engine legacy` (default for now) or `--engine graph`; `--review`, `--resume`, `--decision` |
 | `tests/test_workflow.py` | 19 tests with the fake SDK |
+| `tests/test_wiring.py` | 34 tests for the wiring round (duty check, claim checks, case close, live events, crash resume, W1/W2 interfaces) |
 
 Dependencies: `langgraph` 1.3.6 and `langgraph-checkpoint-sqlite` 3.2.0 (`AsyncSqliteSaver`).
 
@@ -34,32 +35,76 @@ Checkpoints are kept in `<cases_root>/workflow.sqlite` (0600), with `thread_id =
 ## The graph
 
 ```
-                 ┌──────────────────── typed writer result ◄────────────────────┐
-                 ▼                                                              │
-open_case ─► triage ─► investigate ──(lead calls delegate(report_writer))──► draft ─► check ─► verify
-                          │                                                     ▲                │
-                          │                                          revise ◄───┼── issues, ≤1 ──┤
-                          │                                            └────────┘                │
+                 ┌──────────────────────────── typed writer result ◄────────────────────┐
+                 ▼                                                                      │
+open_case ─► triage ─► investigate ─(delegate(report_writer))─► [obligations] ─► draft ─► check ─► verify
+                          │                                                       ▲              │
+                          │                                            revise ◄───┼─ issues, ≤1 ─┤
+                          │                                              └────────┘              │
                           │ (lead finished)                                                      │
-                          ▼                                       (no issues / revised) ─────────┘
-                       failsafe ─► recommend ─┬─(review = none)──────────────► finalize ─► END
-                                              └─(optional/required)─► human_review ─┘
-                                                                     (interrupt)
+                          ▼                                        (no issues / revised) ────────┘
+                    [obligations] ─► failsafe ─► recommend ─┬─(review = none)─────────► finalize ─► END
+                                                            └─(optional/required)─► human_review ─┘
+                                                                                    (interrupt)
 ```
+
+`[obligations]` is the mandatory duty check. It runs once per epoch: the first time the lead asks
+for a draft (before `draft`), or right after the lead finishes if it never asked for one. When it
+already ran in this epoch, `investigate` routes straight to `draft` or `failsafe`.
 
 | Node | Kind | What it does | Writes to state | Retry |
 | - | - | - | - | - |
 | `open_case` | deterministic | `attach()`: id check, 0700 dirs, case index (once), accounts file; `handoff/case.json` | `case_ref` | 3× on OSError |
 | `triage` | deterministic | pass-through for now (see "Not done yet") | `triage_source` | 3× |
 | `investigate` | agentic | first visit: mint the root token, start the lead; later visits: hand the writer result to the lead, which is waiting in its `delegate` call | `epoch`, `phase`, `task_ref` or `investigate_ref` | none (a crash restarts the lead span) |
-| `draft` | agent (writer) | writer run with a fresh hop | `draft_ref`, `draft_schema_ok` | none |
-| `check` | deterministic | citation checker on the draft read back from `draft_ref` | `check_ref`, `check_ok`, `n_check_issues` | 3× |
+| `obligations` | deterministic (gateway call, no model) | `_CaseRun.check_obligations()`: `reporting_obligations` through an orchestrator-run gateway; the typed duty check goes to `handoff/e<epoch>_obligations.json` with its hop and call count | `obligations_ref`, `obligations_epoch`, `duties_checked`, `open_duties`, `needs_human_count`, `n_data_warnings` | none (re-running it is safe: the tool is idempotent) |
+| `draft` | agent (writer) | writer run with a fresh hop; the writer's input carries the duty check | `draft_ref`, `draft_schema_ok` | none |
+| `check` | deterministic | citation checker on the draft read back from `draft_ref`, plus the duty, `ref:` and model-output claim rules | `check_ref`, `check_ok`, `n_check_issues` | 3× |
 | `verify` | agent (verifier) | verifier run with a fresh hop; issue list | `verify_ref`, `issues_ref`, `n_writer_issues`, `writer_issue_kinds` | none |
 | `revise` | agent (writer) | the one revision round (`revisions` lives in state, so the cap survives a resume) | `draft_ref`, `revisions` | none |
 | `failsafe` | deterministic | open issues, the lead's triage result, `draft_saved` | `failsafe_ref`, `n_open_issues`, `triage_percentile` | 3× |
-| `recommend` | deterministic | the fail-safe rules over the lead's recommendation | `recommendation`, `recommendation_source` | 3× |
+| `recommend` | deterministic | the fail-safe rules over the lead's recommendation (duty rules included) | `recommendation`, `recommendation_source` | 3× |
 | `human_review` | interrupt | only if `review != none`; one `interrupt()` with a typed `ReviewRequest` | `review` | n/a |
-| `finalize` | deterministic | memory seal, audit summary + head anchor, report.json / report.md | `report_ref` | 3× |
+| `finalize` | deterministic | memory seal, audit summary + head anchor, report.json / report.md, then the memory v2 case close | `report_ref` | 3× |
+
+### The duty check (`obligations`)
+
+- **How it is called.** `_CaseRun.check_obligations` mints a hop from the root token for holder
+  `case_lead:duty-check` with signed role `case_lead`, tools `[reporting_obligations]`,
+  read-only, 30 min. It starts a gateway (`--upstream` = the obligations server only:
+  `--case-dir <case_dir> --log <case_dir>/ledger/obligations.jsonl`), calls the tool once over
+  MCP (no model), and deletes the token file. The hop is in `report.json.hops`, the delegation and
+  the tool call are in the audit chain, and the call counts toward `every_call_audited`
+  (`_CaseRun.direct_calls`). Cedar's `role-obligations-read` permits it as the case lead.
+- **The typed result** (`assistant/duties.py`, `summarise`): `ran`, `duties_checked`, `status`,
+  `open_duties`, `needs_human_count`, `n_data_warnings`, `duties[]` (`id, cite, duty,
+  transaction_ids, total_cad, deadline`), `needs_human[]`, `data_warnings[]`, `not_evaluated[]`,
+  `input_sha256`, `checker_sha256`, `amlrules_version`, `error`, `decision`, `audit_seq`,
+  `agent_id`. A denial, a tool error, or a gateway that does not start gives
+  `duties_checked: false` with the reason in `error`.
+- **Decision 1.** Only real open duties and judgement items (`window_straddle`) block.
+  `eftr_international_unknown` and `scope_incomplete` are data warnings: shown in the report,
+  never blocking. A server that still lists them under `needs_human` has them moved.
+- **Who sees what.** The writer gets `duties.writer_view` (duties with `rule:<id>`, need-a-human
+  kinds, data-warning kinds); the verifier gets `duties.verifier_view` (duty ids, tx ids, totals,
+  kinds; no triage, no agent text); the lead gets `duties.lead_view` inside the writer result
+  (`duties_checked`, `open_duties`, `needs_human`, `n_data_warnings`, `duty_ids`).
+- **Fail-safe.** After the citation-check rule: a lead `low_priority_for_review` becomes
+  `escalate_for_review` with `fail_safe:duties_not_checked` (no check, or it failed) or
+  `fail_safe:reporting_duties` (open duties or need-a-human items).
+- **Report.** `report.json.obligations` holds the whole check; `report.md` has a "Reporting
+  duties" section listing duties, need-a-human items and data warnings ("NOT CHECKED" when it
+  did not run).
+
+### Case close (memory v2)
+
+`finalize` (and legacy `run()`) call `_CaseRun.close_case()` after report.json is written:
+`EntityGraph.ingest_ledger(<case_dir>/ledger, case_id, accounts)`, then
+`EpisodeStore.seal_and_record(MemoryStore, case_dir, review_mode=..., analyst_decision=...)`.
+The outcome goes to `<case_dir>/case_close.json` (not report.json, whose hash the episode pins).
+An existing episode is kept (`already_recorded: true`), so a retried finalize does not record a
+second one. Errors are recorded there and never fail the case. Off when `seal_memory` or
+`close_case` is off.
 
 ### Why the writer loop goes back into `investigate`
 
@@ -138,15 +183,28 @@ anything.
 
 ## Live events (`on_event`)
 
-`GraphEngine(..., on_event=callback)` emits the runner block of `mailo-events/1`
+`GraphEngine(..., on_event=callback)`, or per call `start(alert_id, on_event=...)` /
+`resume(case_id, decision, on_event=...)`, emits the runner block of `mailo-events/1`
 (docs/workspace-app.md) as plain dicts: `case_opened` (alert's whitelisted fields, accounts),
 `step_started` (`step`, `visit`, `attempt`, `epoch`) and `step_finished` (`status` `ok` /
-`error` / `interrupted`) for every node, `review_requested` (with `options`; `skip` only when
-review is `optional`), `review_recorded`, and `report_updated` (recommendation, citations,
-typology, open issues) when the case file is ready. The service adds the envelope (`seq`,
-`run_id`, `ts`) and the `run_*` events itself. Events hold typed fields only, never tokens, and a
-callback that raises never stops a case. `agent_started` / `agent_finished` / `tool_call` are not
-emitted yet: they need a hook in `_CaseRun._run` / `_tool_span` (next step).
+`error` / `interrupted`) for every node, `agent_started` (agent id, role, parent, chain, purpose,
+token tools / read-only / expiry / `hop_signed` / `n_accounts`) and `agent_finished` (`OK` /
+`ERROR` / `CAPPED`) for every agent run and the duty check, `tool_call` for every gateway call
+(decision, first denying rule and `denial[{rule, reason}]`, policy reasons, chain, allow-listed
+`args`, `audit_seq` linked to the audit record, `is_error`, `duration_ms`, and for transaction
+tools the ledger line's in-case `records` as `agent_tx` rows with `<bank>:<account>` ids plus
+`returned_tx_ids`, `returned_accounts`, `truncated`), `review_requested` (with `options`; `skip`
+only when review is `optional`), `review_recorded`, and `report_updated` (recommendation,
+citations, typology, open issues) when the case file is ready. The service adds the envelope
+(`seq`, `run_id`, `ts`) and the `run_*` events itself. Events hold typed fields only, never
+tokens or free text (`ToolCall.args` keeps only the allow-listed keys), and a callback that raises
+never stops a case. `service/runners.py` `GraphRunner` passes the service's `on_event` straight
+through.
+
+**Crash resume in the service.** `GraphRunner` first looks for an unfinished case of the same
+alert (the private `case_index.jsonl`, no report.json, a checkpoint with a pending node). If there
+is one it emits `case_opened` from that case's case.json and calls `engine.resume(case_id)`
+instead of opening a new case. A finished case is never resumed.
 
 ## Not done yet (next half of step 2)
 
@@ -159,3 +217,7 @@ emitted yet: they need a hook in `_CaseRun._run` / `_tool_span` (next step).
 - Checkpoints are not pruned. Per-case workspace, git commit per node and the plan node come
   later (v3 #2, component upgrades §5).
 - `--engine graph` is not the default yet.
+- `episode_reflect` (the lead's one reflection after seal) is not wired: no lead run follows the
+  seal.
+- The service's step list (`service/events.py` `STEPS`, `ui/src/live.ts`) does not name
+  `obligations` yet, so the UI step strip does not show it (events still flow).

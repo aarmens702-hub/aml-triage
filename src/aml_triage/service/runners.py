@@ -4,10 +4,14 @@
   bundle from ``ui/public/cases/`` as live events, with the recorded timing compressed. It calls
   no model. If the alert has no recording, it replays the default recording and says so
   (``run_started.replay_of``), so the workspace never pretends a replay is this alert's result.
-- :class:`GraphRunner`: wraps ``aml_triage.workflow.GraphEngine``. If ``engine.start`` accepts an
-  ``on_event`` keyword it is passed straight through; otherwise the runner tails the case's
-  hash-chained ``audit.jsonl`` (``graph_step``, ``delegation`` and ``tool_call`` records) and
-  converts each record with ``events.from_audit_record``.
+- :class:`GraphRunner`: wraps ``aml_triage.workflow.GraphEngine``. ``GraphEngine.start`` and
+  ``resume`` take an ``on_event`` keyword, and the runner passes the service's ``on_event``
+  straight through (steps, agents, tool calls with allow-listed args and ledger records, review,
+  report). An engine without that keyword falls back to tailing the case's hash-chained
+  ``audit.jsonl`` (``events.from_audit_record``). **Crash resume:** when the alert already has a
+  case whose graph stopped part-way (the process died, or the service restarted while it ran or
+  waited for review), the run continues that case with ``engine.resume(case_id)`` instead of
+  opening a new one.
 """
 
 from __future__ import annotations
@@ -267,12 +271,48 @@ class GraphRunner:
         *,
         poll_s: float = 0.4,
         policies: Mapping[str, str] | None = None,
+        resume_unfinished: bool = True,
     ):
         self.engine = engine
         self.review = getattr(engine, "review", "none")
         self.cases_root = Path(cases_root)
         self.poll_s = poll_s
         self.policies = dict(policies or {})
+        self.resume_unfinished = resume_unfinished
+
+    def _cases_of(self, alert_id: int) -> list[str]:
+        """Case ids opened for this alert, oldest first, from the orchestrator's private case
+        index (the internal alert id never leaves this process)."""
+        index = self.cases_root / "case_index.jsonl"
+        out: list[str] = []
+        if not index.exists():
+            return out
+        for line in index.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("alert_id") == int(alert_id) and rec.get("case_id") not in out:
+                out.append(str(rec["case_id"]))
+        return out
+
+    async def unfinished_case(self, alert_id: int) -> str | None:
+        """The newest case of this alert whose graph has a pending node (crash or restart)."""
+        if not self.resume_unfinished or not hasattr(self.engine, "state"):
+            return None
+        db = getattr(self.engine, "db_path", None)
+        if db is not None and not Path(db).exists():
+            return None
+        for case_id in reversed(self._cases_of(alert_id)):
+            if (self.cases_root / case_id / "report.json").exists():
+                continue
+            try:
+                st = await self.engine.state(case_id)
+            except Exception:
+                continue
+            if getattr(st, "next", ()):
+                return case_id
+        return None
 
     def _accepts_on_event(self, fn: Any) -> bool:
         try:
@@ -284,7 +324,17 @@ class GraphRunner:
         direct = self._accepts_on_event(self.engine.start)
         before = {p.name for p in self.cases_root.glob("case-*")} if not direct else set()
         kw = {"on_event": on_event} if direct else {}
-        task = asyncio.create_task(self.engine.start(alert_id, **kw))
+        pending = await self.unfinished_case(alert_id)
+        if pending is not None:  # crash resume: continue the case from its last checkpoint
+            case_json = self.cases_root / pending / "case.json"
+            try:
+                on_event(case_opened_event(json.loads(case_json.read_text()), pending))
+            except (OSError, json.JSONDecodeError):
+                on_event({"type": "case_opened", "case_id": pending})
+            kw = {"on_event": on_event} if self._accepts_on_event(self.engine.resume) else {}
+            task = asyncio.create_task(self.engine.resume(pending, None, **kw))
+        else:
+            task = asyncio.create_task(self.engine.start(alert_id, **kw))
         tail = _AuditTail(self.cases_root, before, on_event, self.policies)
         while True:
             while not task.done():
@@ -305,6 +355,28 @@ class GraphRunner:
                 case_id=res.case_id,
                 case_dir=Path(case_dir) if case_dir else self.cases_root / res.case_id,
             )
+
+
+def case_opened_event(case: Mapping[str, Any], case_id: str) -> dict[str, Any]:
+    """``case_opened`` from a case.json (the service cleans it: allow-listed fields only)."""
+    alert = case.get("alert") or {}
+    return {
+        "type": "case_opened",
+        "case_id": case.get("case_id") or case_id,
+        "case": {
+            "alert": {
+                "tx_id": alert.get("tx_id"),
+                "timestamp": alert.get("timestamp"),
+                "from_account": alert.get("from_account"),
+                "to_account": alert.get("to_account"),
+                "amount": alert.get("amount_paid", alert.get("amount")),
+                "currency": alert.get("payment_currency", alert.get("currency")),
+                "payment_format": alert.get("payment_format"),
+            },
+            "accounts": case.get("accounts") or case.get("case_accounts") or [],
+            "triage": case.get("triage") or {},
+        },
+    }
 
 
 class _AuditTail:
@@ -332,26 +404,7 @@ class _AuditTail:
                 case = None
             if case is not None:
                 self.opened = True
-                alert = case.get("alert") or {}
-                self.on_event(
-                    {
-                        "type": "case_opened",
-                        "case_id": case.get("case_id") or self.dir.name,
-                        "case": {
-                            "alert": {
-                                "tx_id": alert.get("tx_id"),
-                                "timestamp": alert.get("timestamp"),
-                                "from_account": alert.get("from_account"),
-                                "to_account": alert.get("to_account"),
-                                "amount": alert.get("amount_paid", alert.get("amount")),
-                                "currency": alert.get("payment_currency", alert.get("currency")),
-                                "payment_format": alert.get("payment_format"),
-                            },
-                            "accounts": case.get("accounts") or case.get("case_accounts") or [],
-                            "triage": case.get("triage") or {},
-                        },
-                    }
-                )
+                self.on_event(case_opened_event(case, self.dir.name))
         audit = self.dir / "audit.jsonl"
         if not audit.exists():
             return

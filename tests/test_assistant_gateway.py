@@ -76,6 +76,8 @@ class FixtureServers(ToolServers):
             cmd += ["--threads", "1", "--memory", "256MB"]
         if name == "evidence":
             cmd += ["--tx", str(self.agent_view), "--threads", "1", "--memory", "256MB"]
+        if name in ("obligations", "analytics"):
+            cmd += ["--tx", str(self.agent_view), "--threads", "1", "--memory", "256MB"]
         return cmd
 
 
@@ -161,7 +163,10 @@ def test_orchestrator_with_real_gateway_processes(tmp_path, view):
     # every agent's gateway accepted its signed hop and served its role's tools
     for rec in sdk.records:
         spec = A.ROLES[rec.role]
-        non_memory = {t for t in spec.allowed_tools if "__memory_" not in t}
+        served_by_memory = {f"mcp__aml__{t}" for t in A.MEMORY_V2_TOOLS}
+        non_memory = {
+            t for t in spec.allowed_tools if "__memory_" not in t and t not in served_by_memory
+        }
         assert non_memory <= set(rec.offered) <= set(spec.allowed_tools), rec.role
     # evidence-backed draft passes the deterministic checker
     assert r["checks"][0]["ok"], r["checks"]
@@ -172,7 +177,13 @@ def test_orchestrator_with_real_gateway_processes(tmp_path, view):
     assert au["chain_ok"] and audit_mod.verify(result.case_dir / "audit.jsonl").ok
     assert au["every_call_audited"], au["by_agent"]
     n_calls = sum(1 for rec in sdk.records for t, *_ in rec.results if t != "delegate")
-    assert au["n_tool_call_events"] == n_calls
+    assert len(sdk.direct) == 1  # the orchestrator's duty check, through a real gateway process
+    assert au["n_tool_call_events"] == n_calls + 1
+    # the real obligations server answered (checked, or "NOT checked" if the Lean binary is
+    # missing); either way the result is typed and the report says so
+    ob = r["obligations"]
+    assert ob["agent_id"] == "case_lead:duty-check" and ob["decision"] == "allow"
+    assert ob["duties_checked"] or "NOT checked" in (ob["error"] or "")
     assert ("case_lead", "list_transactions") in {(d["agent_id"], d["tool"]) for d in au["denials"]}
     assert (result.case_dir / "ledger" / "transaction_analyst.jsonl").exists()
     assert r["memory"]["sealed"] is True

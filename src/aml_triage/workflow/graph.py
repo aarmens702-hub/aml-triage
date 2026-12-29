@@ -1,9 +1,13 @@
 """The investigation as a LangGraph ``StateGraph`` (v3 step 2, first half; docs/workflow.md).
 
-    open_case -> triage -> investigate -> draft -> check -> verify -+-> revise -> check ...
-                               ^                                    |   (at most 1 revision)
-                               +------------- writer result --------+
-    investigate (lead finished) -> failsafe -> recommend -> [human_review] -> finalize
+    open_case -> triage -> investigate -> [obligations] -> draft -> check -> verify -+-> revise ...
+                               ^                                                    |
+                               +------------------- writer result ------------------+
+    investigate (lead finished) -> [obligations] -> failsafe -> recommend -> [human_review]
+                                                                              -> finalize
+
+``obligations`` is the mandatory duty check (``_CaseRun.check_obligations``): it runs once per
+epoch, the first time the lead asks for a draft, or right after the lead if it never does.
 
 Behaviour is the legacy orchestrator's (``Orchestrator.investigate``), step for step: the same
 agent runs in the same order with the same prompts, tokens, caps and report. The case lead is
@@ -38,6 +42,7 @@ import json
 import os
 import shutil
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -48,6 +53,7 @@ from typing import Any, TypedDict
 from aml_triage.assistant import agents as A
 from aml_triage.assistant import handoffs as H
 from aml_triage.assistant.orchestrator import (
+    DUTY_CHECK_AGENT,
     CaseResult,
     Hop,
     Orchestrator,
@@ -70,6 +76,7 @@ NODES = (
     "open_case",
     "triage",
     "investigate",
+    "obligations",
     "draft",
     "check",
     "verify",
@@ -110,6 +117,12 @@ class CaseState(TypedDict, total=False):
     writer_issue_kinds: list[str]
     writer_result_ref: dict[str, str]
     investigate_ref: dict[str, str]
+    obligations_ref: dict[str, str]
+    obligations_epoch: int  # the epoch whose lead span the duty check belongs to
+    duties_checked: bool
+    open_duties: int
+    needs_human_count: int
+    n_data_warnings: int
     failsafe_ref: dict[str, str]
     n_open_issues: int
     draft_saved: bool
@@ -180,6 +193,8 @@ def snapshot(cr: _CaseRun, lead: AgentRunResult) -> dict[str, Any]:
         "checks": cr.checks,
         "verifications": cr.verifications,
         "final_draft": cr.final_draft,
+        "obligations": cr.obligations,
+        "direct_calls": dict(cr.direct_calls),
     }
 
 
@@ -192,7 +207,19 @@ def restore(cr: _CaseRun, snap: Mapping[str, Any]) -> AgentRunResult:
     cr.checks = list(snap["checks"])
     cr.verifications = list(snap["verifications"])
     cr.final_draft = snap["final_draft"]
+    cr.obligations = snap.get("obligations")
+    cr.direct_calls = Counter(snap.get("direct_calls") or {})
     return _run_from(snap["lead"])
+
+
+def apply_obligations(cr: _CaseRun, data: Mapping[str, Any]) -> None:
+    """Put a stored duty check back on the case run (after ``restore``): the check, its hop and
+    its gateway call count. Idempotent: a hop that is already there is not added twice."""
+    cr.obligations = data.get("check")
+    hop = data.get("hop")
+    if hop and not any((h.seq, h.agent_id) == (hop["seq"], hop["agent_id"]) for h in cr.hops):
+        cr.hops.append(Hop(**hop))
+    cr.direct_calls[DUTY_CHECK_AGENT] = int(data.get("calls") or 0)
 
 
 # ---- the engine ---------------------------------------------------------------------------------
@@ -235,8 +262,12 @@ class GraphEngine:
 
     # -- public API ------------------------------------------------------------------------------
 
-    async def start(self, alert_id: int) -> GraphResult:
-        with clean_environment(), private_files():
+    async def start(
+        self, alert_id: int, *, on_event: Callable[[dict[str, Any]], None] | None = None
+    ) -> GraphResult:
+        """Open a case for ``alert_id`` and run it. ``on_event`` (default: the engine's) gets
+        the runner block of ``mailo-events/1`` (docs/workspace-app.md)."""
+        with self._events(on_event), clean_environment(), private_files():
             cr = self._new_run(int(alert_id), self.o._open_case(int(alert_id)))
             inputs: CaseState = {
                 "case_id": cr.case.case_id,
@@ -252,12 +283,18 @@ class GraphEngine:
             }
             return await self._drive(cr, inputs)
 
-    async def resume(self, case_id: str, decision: Mapping[str, Any] | None = None) -> GraphResult:
+    async def resume(
+        self,
+        case_id: str,
+        decision: Mapping[str, Any] | None = None,
+        *,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> GraphResult:
         """Continue a case: after a crash (``decision=None``) or with an analyst's decision
         for a pending ``human_review`` interrupt."""
         from langgraph.types import Command
 
-        with clean_environment(), private_files():
+        with self._events(on_event), clean_environment(), private_files():
             cr = self._runs.get(case_id)
             if cr is None:
                 case = self._load_case(case_id)
@@ -280,6 +317,22 @@ class GraphEngine:
         except Exception:
             pass
 
+    def _forward(self, payload: Mapping[str, Any]) -> None:
+        """The case run's events (agents and tool calls) go out through ``emit``."""
+        fields = {k: v for k, v in payload.items() if k != "type"}
+        self.emit(str(payload.get("type")), **fields)
+
+    @contextmanager
+    def _events(self, on_event: Callable[[dict[str, Any]], None] | None) -> Iterator[None]:
+        """Use ``on_event`` for one start/resume call (the service passes its own)."""
+        prev = self.on_event
+        if on_event is not None:
+            self.on_event = on_event
+        try:
+            yield
+        finally:
+            self.on_event = prev
+
     def _finish_step(self, case_id: str, node: str | None, status: str) -> None:
         cur = self._open_step.get(case_id)
         if cur is not None and (node is None or cur["step"] == node):
@@ -295,6 +348,7 @@ class GraphEngine:
         cr = _CaseRun(self.o, alert_id)
         cr._lock = anyio.Lock()
         cr.case = case
+        cr.on_event = self._forward  # agent_started / agent_finished / tool_call
         cr.attach()
         self._runs[case.case_id] = cr
         return cr
@@ -448,7 +502,11 @@ class GraphEngine:
         return H.read_handoff(self.cr(state).case_dir, ref, kind)
 
     def finished_lead(self, state: Mapping[str, Any]) -> AgentRunResult:
-        return restore(self.cr(state), self.read(state, state["investigate_ref"], "investigate"))
+        cr = self.cr(state)
+        lead = restore(cr, self.read(state, state["investigate_ref"], "investigate"))
+        if state.get("obligations_ref") and state.get("obligations_epoch") == state.get("epoch"):
+            apply_obligations(cr, self.read(state, state["obligations_ref"], "obligations"))
+        return lead
 
     # -- the lead session ------------------------------------------------------------------------
 
@@ -457,6 +515,7 @@ class GraphEngine:
         await self._drop_live(cr.case.case_id)
         cr.runs, cr.hops, cr.delegations, cr.checks, cr.verifications = [], [], [], [], []
         cr.outputs, cr.final_draft, cr._abort, cr._linked_seqs = {}, None, None, set()
+        cr.obligations, cr.direct_calls, cr._ledger_pos = None, Counter(), {}
         cr._lead_ctx = None
         cr._audit_start = cr._audit_head_seq()
         cr._tok_dir = Path(tempfile.mkdtemp(prefix="aml-tokens-"))
@@ -587,6 +646,35 @@ def build_graph(engine: GraphEngine) -> Any:
             raise payload
         ref = engine.handoff(state, f"e{epoch}_investigate", "investigate", snapshot(cr, payload))
         return {"visits": visits, "epoch": epoch, "phase": "done", "investigate_ref": ref}
+
+    async def obligations(state: CaseState, runtime: Any) -> dict:
+        live = engine.live(state)
+        if state.get("phase") == "writer" and live is None:
+            return {"phase": "restart"}  # the open lead session is gone: restart the epoch
+        visits = engine.step("obligations", state, runtime)
+        cr, epoch = engine.cr(state), int(state.get("epoch") or 0)
+        with _otel(live.otel_ctx if live is not None else None):
+            check = await cr.check_obligations()
+        hop = next((h for h in reversed(cr.hops) if h.agent_id == DUTY_CHECK_AGENT), None)
+        ref = engine.handoff(
+            state,
+            f"e{epoch}_obligations",
+            "obligations",
+            {
+                "check": check,
+                "hop": hop.to_dict() if hop is not None else None,
+                "calls": cr.direct_calls.get(DUTY_CHECK_AGENT, 0),
+            },
+        )
+        return {
+            "visits": visits,
+            "obligations_ref": ref,
+            "obligations_epoch": epoch,
+            "duties_checked": bool(check.get("duties_checked")),
+            "open_duties": int(check.get("open_duties") or 0),
+            "needs_human_count": int(check.get("needs_human_count") or 0),
+            "n_data_warnings": int(check.get("n_data_warnings") or 0),
+        }
 
     def _abort(live: _Live, exc: BaseException) -> dict:
         live.cr._abort = exc
@@ -784,6 +872,10 @@ def build_graph(engine: GraphEngine) -> Any:
         if engine.fault is not None:
             engine.fault("finalize:after_anchor")
         result = cr.write_report(report)
+        # memory v2 case close, after report.json (the episode pins its hash); idempotent
+        cr.close_case(
+            review_mode=state["review_mode"], decision=(state.get("review") or {}).get("decision")
+        )
         ref = H.FileRef(
             path="report.json",
             sha256=H._sha256(result.report_path.read_bytes()),
@@ -794,6 +886,7 @@ def build_graph(engine: GraphEngine) -> Any:
     g.add_node("open_case", open_case, retry_policy=det_retry)
     g.add_node("triage", triage, retry_policy=det_retry)
     g.add_node("investigate", investigate)
+    g.add_node("obligations", obligations)
     g.add_node("draft", draft)
     g.add_node("check", check, retry_policy=det_retry)
     g.add_node("verify", verify)
@@ -806,10 +899,17 @@ def build_graph(engine: GraphEngine) -> Any:
     g.add_edge(START, "open_case")
     g.add_edge("open_case", "triage")
     g.add_edge("triage", "investigate")
+
+    def after_investigate(s: Mapping[str, Any]) -> str:
+        if s.get("obligations_epoch") != s.get("epoch"):
+            return "obligations"  # mandatory, once per epoch, before the first draft
+        return "draft" if s.get("phase") == "writer" else "failsafe"
+
+    g.add_conditional_edges("investigate", after_investigate, ["obligations", "draft", "failsafe"])
     g.add_conditional_edges(
-        "investigate",
-        lambda s: "draft" if s.get("phase") == "writer" else "failsafe",
-        ["draft", "failsafe"],
+        "obligations",
+        lambda s: {"writer": "draft", "restart": "investigate"}.get(s.get("phase"), "failsafe"),
+        ["draft", "investigate", "failsafe"],
     )
     g.add_conditional_edges(
         "draft", lambda s: "check" if s.get("phase") == "drafted" else "investigate",

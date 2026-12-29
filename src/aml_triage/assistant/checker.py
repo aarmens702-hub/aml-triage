@@ -9,7 +9,23 @@ Inputs:
 - the writer's structured draft (``agents.WRITER_SCHEMA``): ``narrative`` with ``[tx:ID]``
   citations and ``cited_evidence`` entries ``{tx_id, <stated fields>}``;
 - ``ledger_ids``: tx ids the case's tools actually returned (plus the alert's own tx id);
-- ``lookup(tx_id)``: the true record (``agent/store.py`` shape) or None.
+- ``lookup(tx_id)``: the true record (``agent/store.py`` shape) or None;
+- ``duties``: the case's duty check (``assistant/duties.py``), or None when it never ran;
+- ``references``: the reference store (``core.reference_store.ReferenceStore``: its
+  ``check_citations``), or None when no index is available.
+
+Besides the ledger checks, three claim rules (the wiring round, docs/workflow.md):
+
+- a sentence saying there is no reporting duty fails unless the duty check ran and found no duty
+  and nothing that needs a human (``unsupported_no_duty_claim``); a sentence saying something is
+  reportable needs a ``rule:<id>`` citation (``duty_claim_without_rule``), and every ``rule:<id>``
+  must be a duty of this case's check (``unknown_rule``);
+- every ``ref:<doc>#<section>`` must resolve in the pinned reference corpus (``unknown_reference``;
+  ``unchecked_reference`` when no index is available);
+- model output is never evidence: a sentence that cites a record, a rule or a reference may not
+  lean on triage scores, model reasons, the calibrated probability or similar alerts
+  (``model_output_as_evidence``), and a bracketed citation of them is refused
+  (``model_output_citation``). Uncited context sentences may mention them.
 """
 
 from __future__ import annotations
@@ -23,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from aml_triage.agent.prompt import TYPOLOGIES
+from aml_triage.assistant import duties as D
 from aml_triage.assistant.agents import TX_FIELDS, stated_value_ok
 
 # ASCII digits only: ``\d`` would accept Arabic-Indic or fullwidth digits, which int() parses
@@ -137,11 +154,98 @@ def _prose_issues(narrative: str, records: Mapping[int, Mapping[str, Any]]) -> l
     return issues
 
 
+# ---- duty, reference and model-output claims (deterministic, documented patterns) -------------
+
+RULE_RE = re.compile(r"\brule:([A-Za-z0-9](?:[A-Za-z0-9_.:\-]*[A-Za-z0-9])?)")
+REF_RE = re.compile(r"\bref:[a-z0-9][a-z0-9-]{0,63}#[a-z0-9][a-z0-9-]{0,63}")
+_DUTY_WORDS = (
+    r"(?:LCTR|LVCTR|EFTR|STR|large[- ]cash(?:\s+transaction)?|large[- ]virtual[- ]currency)"
+)
+NO_DUTY_RE = re.compile(
+    rf"""\bno\s+(?:FINTRAC\s+)?(?:reporting\s+)?(?:duty|duties|obligations?)\b
+    |\bno\s+{_DUTY_WORDS}s?\s+(?:report\s+)?(?:is\s+|are\s+)?(?:required|due|needed|owed|triggered)
+    |\bno\s+(?:report|filing)s?\s+(?:is\s+|are\s+)?(?:required|due|needed|triggered)
+    |\b(?:not|non)[- ]reportable\b
+    |\bnothing\s+(?:is\s+)?(?:to\s+)?report(?:able)?\b
+    |\b(?:does|do|did)\s+not\s+(?:trigger|require)\s+(?:an?\s+|any\s+)?(?:FINTRAC\s+)?
+        (?:reporting|report|{_DUTY_WORDS})
+    |\b(?:is|are|was|were)\s+not\s+(?:subject\s+to\s+)?(?:reporting|reportable)\b""",
+    re.I | re.X,
+)
+REPORTABLE_RE = re.compile(
+    rf"""\b(?:is|are|was|were|becomes?)\s+reportable\b
+    |\bmust\s+be\s+reported\b
+    |\breporting\s+(?:duty|obligation)\s+(?:applies|arises|is\s+triggered)
+    |\b{_DUTY_WORDS}\s+(?:is\s+|are\s+)?(?:required|due)\b
+    |\btriggers?\s+(?:a|an)\s+{_DUTY_WORDS}""",
+    re.I | re.X,
+)
+MODEL_OUTPUT_RE = re.compile(
+    r"""\bp_laundering\b
+    |\bcalibrated\s+(?:probability|p)\b
+    |\bprobability\s+of\s+(?:money\s+)?laundering\b
+    |\bSHAP\b
+    |\btriage\s+(?:score|model|reason|system|rank|percentile)s?\b
+    |\bre-?ranker\b
+    |\bdetector\s+score\b
+    |\bsimilar\s+(?:past\s+|earlier\s+)?alerts?\b
+    |\bmodel\s+(?:output|reason|score|explanation)s?\b""",
+    re.I | re.X,
+)
+MODEL_CITE_RE = re.compile(
+    r"\[\s*(?:similar|triage|model|shap|score|reason|alert|p_laundering)\s*[:#][^\]]*\]", re.I
+)
+
+
+def _sentences(narrative: str) -> list[str]:
+    protected = _ABBREV.sub(lambda m: m.group(1).replace(".", "․") + "․", narrative)
+    return [x for x in _SENTENCE_SPLIT.split(protected) if x.strip()]
+
+
+def claim_issues(
+    narrative: str, duties: Mapping[str, Any] | None, references: Any = None
+) -> list[Issue]:
+    """The duty, reference and model-output rules (module doc) over one narrative."""
+    issues: list[Issue] = []
+    known_rules = D.duty_ids(duties)
+    for m in RULE_RE.finditer(narrative):
+        if m.group(1) not in known_rules:
+            issues.append(Issue("unknown_rule", stated=f"rule:{m.group(1)}"))
+    refs = list(dict.fromkeys(m.group(0) for m in REF_RE.finditer(narrative)))
+    if refs:
+        if references is None:
+            issues += [Issue("unchecked_reference", stated=r) for r in refs]
+        else:
+            try:
+                unknown = list(references.check_citations(narrative).get("unknown") or [])
+            except Exception:  # an unreadable index fails closed
+                unknown = refs
+            issues += [Issue("unknown_reference", stated=r) for r in unknown]
+    for m in MODEL_CITE_RE.finditer(narrative):
+        issues.append(Issue("model_output_citation", stated=m.group(0)))
+    for sentence in _sentences(narrative):
+        no_duty = NO_DUTY_RE.search(sentence)
+        if no_duty and not D.supports_no_duty(duties):
+            issues.append(Issue("unsupported_no_duty_claim", stated=no_duty.group(0)))
+        elif not no_duty and REPORTABLE_RE.search(sentence) and not RULE_RE.search(sentence):
+            issues.append(
+                Issue("duty_claim_without_rule", stated=REPORTABLE_RE.search(sentence).group(0))
+            )
+        cites = CITE_RE.search(sentence) or RULE_RE.search(sentence) or REF_RE.search(sentence)
+        mo = MODEL_OUTPUT_RE.search(sentence)
+        if cites and mo:
+            issues.append(Issue("model_output_as_evidence", stated=mo.group(0)))
+    return issues
+
+
 @dataclass(frozen=True)
 class Issue:
     kind: str  # not_in_ledger | not_found | field_mismatch | malformed_citation |
     #            cited_without_fields | unknown_field | bad_typology | no_citations |
-    #            duplicate_citation | malformed_field | no_fields_stated | narrative_mismatch
+    #            duplicate_citation | malformed_field | no_fields_stated | narrative_mismatch |
+    #            unsupported_no_duty_claim | duty_claim_without_rule | unknown_rule |
+    #            unknown_reference | unchecked_reference | model_output_as_evidence |
+    #            model_output_citation
     tx_id: int | None = None
     field: str | None = None
     stated: Any = None
@@ -185,6 +289,30 @@ class Issue:
                 f"{self.stated!r}, which matches none of the records cited in that sentence "
                 "(amount_paid, amount_received, or their total or average)"
             )
+        if self.kind == "unsupported_no_duty_claim":
+            return (
+                f"the narrative says {self.stated!r}, but the reporting-duty check found duties "
+                "or items that need a human, or did not run; state only what the duty check "
+                "shows"
+            )
+        if self.kind == "duty_claim_without_rule":
+            return (
+                f"the narrative says {self.stated!r} without a rule:<id> citation; cite the duty "
+                "from the duty check"
+            )
+        if self.kind == "unknown_rule":
+            return f"{self.stated} is not a duty found by this case's reporting-duty check"
+        if self.kind == "unknown_reference":
+            return f"{self.stated} is not a section of the reference corpus"
+        if self.kind == "unchecked_reference":
+            return f"{self.stated} could not be checked (no reference index); remove it"
+        if self.kind == "model_output_as_evidence":
+            return (
+                f"a sentence with a citation relies on model output ({self.stated!r}); triage "
+                "scores, model reasons and similar alerts are leads, not evidence"
+            )
+        if self.kind == "model_output_citation":
+            return f"{self.stated!r} cites model output; cite records as [tx:ID]"
         return self.kind
 
 
@@ -245,8 +373,16 @@ def _tx_id(value: Any) -> int:
     raise ValueError(f"bad tx id {value!r}")
 
 
-def check_draft(draft: Mapping[str, Any], ledger_ids: Iterable[int], lookup: Lookup) -> CheckResult:
-    """Check a writer draft. ``ok`` is True only with no issues at all."""
+def check_draft(
+    draft: Mapping[str, Any],
+    ledger_ids: Iterable[int],
+    lookup: Lookup,
+    *,
+    duties: Mapping[str, Any] | None = None,
+    references: Any = None,
+) -> CheckResult:
+    """Check a writer draft. ``ok`` is True only with no issues at all. ``duties`` None means
+    the duty check never ran (so a "no reporting duty" claim fails)."""
     ledger = {int(i) for i in ledger_ids}
     issues: list[Issue] = []
     narrative = str(draft.get("narrative") or "")
@@ -318,6 +454,7 @@ def check_draft(draft: Mapping[str, Any], ledger_ids: Iterable[int], lookup: Loo
         else:
             verified.append(shown)
     issues += _prose_issues(narrative, records)
+    issues += claim_issues(narrative, duties, references)
     return CheckResult(
         ok=not issues,
         issues=issues,

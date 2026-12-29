@@ -199,11 +199,11 @@ def test_every_node_is_a_graph_step_in_the_audit_chain(tmp_path, authority, keys
     steps = audit_events(case_dir, "graph_step")
     nodes = [s["node"] for s in steps]
     assert nodes == [
-        "open_case", "triage", "investigate", "draft", "check", "verify", "investigate",
-        "failsafe", "recommend", "finalize",
+        "open_case", "triage", "investigate", "obligations", "draft", "check", "verify",
+        "investigate", "failsafe", "recommend", "finalize",
     ]  # fmt: skip
     assert all(s["attempt"] == 1 and s["checkpoint_id"] for s in steps)
-    assert [s["epoch"] for s in steps] == [0, 0] + [1] * 8
+    assert [s["epoch"] for s in steps] == [0, 0] + [1] * 9
     assert "human_review" not in nodes  # review = none never interrupts
     assert out.result.report["audit"]["every_call_audited"]
     st = anyio.run(eng.state, out.case_id)
@@ -213,8 +213,8 @@ def test_every_node_is_a_graph_step_in_the_audit_chain(tmp_path, authority, keys
 
 def test_state_and_handoffs_hold_no_token_and_no_free_text(tmp_path, authority, keys):
     out, sdk, eng = run_graph(tmp_path, authority, keys, default_scripts())
-    tokens = {r.token for r in sdk.records if r.token}
-    assert len(tokens) == 5
+    tokens = {r.token for r in sdk.records if r.token} | set(sdk.direct_tokens)
+    assert len(tokens) == 6  # five agents and the orchestrator's duty check
     blobs = [eng.db_path.read_bytes()]
     blobs += [p.read_bytes() for p in (out.result.case_dir / "handoff").glob("*.json")]
     for tok in tokens:
@@ -321,7 +321,7 @@ def test_resume_after_a_crash_inside_the_lead_span_restarts_it(tmp_path, authori
     ]  # fmt: skip
     assert len(sdk2.records) == 5
     assert r["audit"]["chain_ok"] and r["audit"]["every_call_audited"]
-    assert r["audit"]["n_delegation_events"] == 5  # this epoch's hops only
+    assert r["audit"]["n_delegation_events"] == 6  # this epoch's hops only (with the duty check)
     assert r["recommendation"] == "low_priority_for_review"
     steps = audit_events(out.result.case_dir, "graph_step")
     starts = [s for s in steps if s.get("action") == "start_lead"]
