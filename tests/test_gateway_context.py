@@ -583,6 +583,13 @@ def test_each_low_priority_forbid(make_gw, facts_path, facts, rule):
     assert rule in ev["policy_reasons"]
 
 
+def test_a_tainted_session_cannot_recommend_low_priority(make_gw, facts_path):
+    _write(facts_path)
+    res, ev = _recommend(make_gw, session_taint=["upstream"])
+    assert res.is_error and "taint-no-low-priority" in text(res) and ev["decision"] == "deny"
+    assert ev["session_tainted"] and "taint-no-low-priority" in ev["policy_reasons"]
+
+
 def test_low_priority_with_missing_or_tampered_facts_is_denied(make_gw, facts_path):
     res, ev = _recommend(make_gw)
     assert res.is_error and "duties-must-be-checked" in text(res)
@@ -614,6 +621,8 @@ def test_low_priority_forbids_beat_any_permit(permissive):
     ]:
         d = _decide(permissive, "verifier", LOW, facts=facts)
         assert not d.allow and rule in d.reasons
+    d = _decide(permissive, "case_lead", LOW, facts=clear, tainted=True)
+    assert not d.allow and "taint-no-low-priority" in d.reasons
     # a recommendation-group tool mislabelled as "read" is caught by the same forbids
     spec = ToolSpec("read", ("recommendation",))
     d = permissive.evaluate(

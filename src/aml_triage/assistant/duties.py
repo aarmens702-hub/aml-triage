@@ -283,6 +283,20 @@ def duty_ids(check: Mapping[str, Any] | None) -> set[str]:
     return ids | {str(i) for i in check.get("case_set_duty_ids") or []}
 
 
+def duty_totals(check: Mapping[str, Any] | None) -> dict[str, float]:
+    """Duty id -> its CAD total, for every listed duty that has one (a sentence citing the rule
+    may state the duty's total; the checker compares it with this)."""
+    if not check or not check.get("duties_checked"):
+        return {}
+    out: dict[str, float] = {}
+    for d in [*(check.get("duties") or []), *(check.get("case_set_top") or [])]:
+        try:
+            out[str(d["id"])] = float(str(d.get("total_cad")).replace(",", ""))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
 def alert_duty_ids(check: Mapping[str, Any] | None) -> set[str]:
     """The duties a draft must state (claims-first ``duty_omitted``): the alert parties' ones.
     Case-set duties are summarised, not listed."""
@@ -307,6 +321,23 @@ def stated_counts(check: Mapping[str, Any] | None) -> dict[str, set[int]]:
     out["duties"] = {x, y, x + y}
     x, y = _n(c.get("needs_human_count")), _n(c.get("case_set_needs_human"))
     out["needs_human"] = {x, y, x + y, _n(c.get("needs_human_items"))}
+    return out
+
+
+def case_set_only_counts(check: Mapping[str, Any] | None) -> dict[str, set[int]]:
+    """The duty counts that can only be the other case accounts' (per type and for ``duties``):
+    a sentence stating one summarises routine reporting and needs no rule:<id>. A count that
+    equals the alert parties' count is not in it."""
+    c = check or {}
+    counts = c.get("duty_counts") if isinstance(c.get("duty_counts"), Mapping) else {}
+    a = counts.get(ALERT_PARTY) or {}
+    o = counts.get(CASE_SET) or {}
+    out: dict[str, set[int]] = {}
+    for t in o:
+        x, y = _n((a.get(t) or {}).get("count")), _n((o.get(t) or {}).get("count"))
+        out[t.upper()] = {y} if y and y != x else set()
+    x, y = _n(c.get("open_duties")), _n(c.get("case_set_open_duties"))
+    out["duties"] = {y} if y and y != x else set()
     return out
 
 

@@ -60,6 +60,7 @@
     skills-transaction-analyst-read (permit)
     skills-verifier-read (permit)
     taint-no-external (forbid)
+    taint-no-low-priority (forbid)
     taint-no-trusted-write (forbid)
     taint-no-vendor (forbid)
     triage-blocks-low-priority (forbid)
@@ -518,7 +519,7 @@ def gate (r : Role) (t : Tool) (c : EnvCtx) : Bool :=
   | .case_lead, .save_draft => true
   | .case_lead, .triage_score => true
   | .case_lead, .reporting_obligations => true
-  | .case_lead, .recommend_low_priority => c.dutiesChecked && !c.hasOpenDuties && !c.hasNeedsHuman && !c.triageTop
+  | .case_lead, .recommend_low_priority => !c.sessionTainted && c.dutiesChecked && !c.hasOpenDuties && !c.hasNeedsHuman && !c.triageTop
   | .case_lead, .vendor_screen => !c.sessionTainted
   | .case_lead, .memory_search_case => true
   | .case_lead, .memory_search_customer => true
@@ -640,6 +641,6 @@ def permitted (r : Role) (t : Tool) (c : Ctx) : Bool :=
   base r t c.call && gate r t c.env
 
 /-- Number of (role, tool, context) triples Cedar permits, out of 124416. -/
-def permittedCount : Nat := 21800
+def permittedCount : Nat := 21796
 
 end AmlPolicy

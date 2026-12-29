@@ -97,9 +97,14 @@ _CURRENCY_WORDS = (
     r"Canadian Dollars?|Australian Dollars?|Swiss Francs?|Mexican Pesos?|Brazil Reals?|"
     r"Saudi Riyals?|dollars?"
 )
+# "16 SAR ACH transfers": a bare integer before a currency and a payment noun is a count
+_PAYMENT_NOUN = (
+    r"\s+(?:[A-Za-z-]+\s+)?(?:transfers?|payments?|transactions?|wires?|deposits?|"
+    r"withdrawals?|cheques?|checks?|credits?|debits?|remittances?)\b"
+)
 _CURRENCY_AMOUNT = re.compile(
     rf"(?:[$\u20ac\u00a3]|\b(?:{_CURRENCY_WORDS})\b)\s?([0-9]+)(?![0-9.,])"
-    rf"|(?<![0-9A-Za-z.,])([0-9]+)\s?(?:{_CURRENCY_WORDS})\b",
+    rf"|(?<![0-9A-Za-z.,])([0-9]+)\s?(?:{_CURRENCY_WORDS})\b(?!{_PAYMENT_NOUN})",
     re.I,
 )
 
@@ -118,8 +123,10 @@ def _strip_tokens(sentence: str) -> str:
     return _TOKEN_RE.sub(" ", sentence)
 
 
-def _amounts_in(sentence: str) -> list[tuple[str, float, int]]:
-    """(as written, value, decimals written) for each amount in a sentence (see above)."""
+def _amounts_in(sentence: str, banks: frozenset[str] = frozenset()) -> list[tuple[str, float, int]]:
+    """(as written, value, decimals written) for each amount in a sentence (see above). An
+    integer written exactly as the bank of an account in ``banks`` is a short account name
+    ("paid 14097756 CAD 3760.71"), not an amount."""
     s = _strip_tokens(sentence)
     s = _PROSE_ACCOUNT.sub(" ", s)
     s = _DATETIME.sub(" ", s)
@@ -137,6 +144,8 @@ def _amounts_in(sentence: str) -> list[tuple[str, float, int]]:
         if any(a <= m.start(g) < b for a, b in spans):
             continue
         raw = m.group(g)
+        if raw in banks:
+            continue
         out.append((raw, float(raw), 0))
     return out
 
@@ -156,6 +165,7 @@ def _fact_issues(
     claim_id: int | None = None,
     extra_amounts: Iterable[float] = (),
     extra_accounts: Iterable[str] = (),
+    banks: frozenset[str] = frozenset(),
 ) -> list[Issue]:
     """Account ids and amounts in one sentence vs the records it rests on (heuristic above).
     ``extra_*``: further values the sentence may state (a flow claim's recomputed total and its
@@ -174,22 +184,47 @@ def _fact_issues(
         if len(vals) > 1:
             candidates += [sum(vals), sum(vals) / len(vals)]
     candidates += [float(x) for x in extra_amounts]
-    for raw, value, dec in _amounts_in(sentence):
+    for raw, value, dec in _amounts_in(sentence, banks):
         if not _amount_matches(value, dec, candidates):
             issues.append(Issue("narrative_mismatch", tx_id=tx_id, field="amount", stated=raw,
                                 claim_id=claim_id))  # fmt: skip
     return issues
 
 
-def _prose_issues(narrative: str, records: Mapping[int, Mapping[str, Any]]) -> list[Issue]:
+def _sums(recs: list[Mapping[str, Any]]) -> list[float]:
+    out: list[float] = []
+    for k in ("amount_paid", "amount_received"):
+        vals = [float(r[k]) for r in recs if isinstance(r.get(k), int | float)]
+        if len(vals) > 1:
+            out += [sum(vals), sum(vals) / len(vals)]
+    return out
+
+
+def _prose_issues(
+    narrative: str,
+    records: Mapping[int, Mapping[str, Any]],
+    duties: Mapping[str, Any] | None = None,
+) -> list[Issue]:
+    """Per sentence (module doc). Also allowed: the total or mean of the records cited in one
+    ``;`` clause of the sentence (a list of payees, each with its own total), and the CAD total
+    of a duty whose rule:<id> the sentence cites (the duty check's figure, not the records')."""
     issues: list[Issue] = []
+    totals = D.duty_totals(duties)
+    banks = bank_ids(narrative)
     protected = _ABBREV.sub(lambda m: m.group(1).replace(".", "\u2024") + "\u2024", narrative)
     for sentence in _SENTENCE_SPLIT.split(protected):
         ids = [int(m.group(1)) for m in CITE_RE.finditer(sentence)]
         recs = [records[i] for i in dict.fromkeys(ids) if i in records]
         if not recs:
             continue
-        issues += _fact_issues(sentence, recs, tx_id=ids[0])
+        extra: list[float] = []
+        clauses = sentence.split(";")
+        if len(clauses) > 1:
+            for clause in clauses:
+                cids = dict.fromkeys(int(m.group(1)) for m in CITE_RE.finditer(clause))
+                extra += _sums([records[i] for i in cids if i in records])
+        extra += [totals[m.group(1)] for m in RULE_RE.finditer(sentence) if m.group(1) in totals]
+        issues += _fact_issues(sentence, recs, tx_id=ids[0], extra_amounts=extra, banks=banks)
     return issues
 
 
@@ -245,32 +280,67 @@ def _int(raw: str) -> int:
     return int(raw.replace(",", ""))
 
 
-def _counts(rx: re.Pattern[str], s: str) -> list[re.Match[str]]:
-    """Count phrases in ``s``, leaving out amounts ("the CAD 10,000 duty threshold")."""
-    return [m for m in rx.finditer(s) if not _MONEY_BEFORE.search(s[: m.start(1)])]
+def _counts(
+    rx: re.Pattern[str], s: str, banks: frozenset[str] = frozenset()
+) -> list[re.Match[str]]:
+    """Count phrases in ``s``, leaving out amounts ("the CAD 10,000 duty threshold") and bank
+    ids ("the 91812370 window-straddle items")."""
+    return [
+        m
+        for m in rx.finditer(s)
+        if not _MONEY_BEFORE.search(s[: m.start(1)]) and m.group(1) not in banks
+    ]
 
 
-def _positive_duty_count(sentence: str) -> re.Match[str] | None:
+def _positive_duty_count(
+    sentence: str, routine: Mapping[str, set[int]] | None = None
+) -> re.Match[str] | None:
+    """The first positive duty count in ``sentence``. ``routine`` (``D.case_set_only_counts``):
+    counts that can only be the other case accounts', left out (a summary of routine
+    reporting, checked by count_issues, needs no rule:<id>)."""
     s = _strip_tokens(sentence)
-    return next((m for m in _counts(DUTY_COUNT_RE, s) if _int(m.group(1)) > 0), None)
+    routine = routine or {}
+
+    def owed(m: re.Match[str]) -> bool:
+        key = m.group(2).upper() if m.group(2) else "duties"
+        return _int(m.group(1)) > 0 and _int(m.group(1)) not in routine.get(key, set())
+
+    return next((m for m in _counts(DUTY_COUNT_RE, s) if owed(m)), None)
+
+
+_BANK_IN_ID = re.compile(r"(?<![0-9])([0-9]{3,}):acct[0-9A-Za-z]+", re.I)
+
+
+def bank_ids(text: str) -> frozenset[str]:
+    """The bank part of every account id written in ``text``, inside rule ids too ("the
+    91812370 window-straddle items" names a bank, it is not a count)."""
+    banks = {m.group(0).split(":", 1)[0] for m in _PROSE_ACCOUNT.finditer(_strip_tokens(text))}
+    return frozenset(banks | {m.group(1) for m in _BANK_IN_ID.finditer(text)})
 
 
 def count_issues(
-    sentence: str, duties: Mapping[str, Any] | None, claim_id: int | None = None
+    sentence: str,
+    duties: Mapping[str, Any] | None,
+    claim_id: int | None = None,
+    *,
+    banks: frozenset[str] | None = None,
 ) -> list[Issue]:
-    """Stated duty / judgement-group counts vs the duty check (``duty_count_mismatch``)."""
+    """Stated duty / judgement-group counts vs the duty check (``duty_count_mismatch``). A
+    number written exactly as the bank of an account in ``banks`` (default: the sentence's) is
+    not a count."""
     if not duties or not duties.get("duties_checked"):
         return []
     allowed = D.stated_counts(duties)
+    banks = bank_ids(sentence) if banks is None else banks
     s = _strip_tokens(sentence)
     out: list[Issue] = []
-    for m in _counts(DUTY_COUNT_RE, s):
+    for m in _counts(DUTY_COUNT_RE, s, banks):
         key = m.group(2).upper() if m.group(2) else "duties"
         ok = allowed.get(key, {0})
         if _int(m.group(1)) not in ok:
             out.append(Issue("duty_count_mismatch", stated=m.group(0).strip(),
                              actual=sorted(ok), claim_id=claim_id))  # fmt: skip
-    for m in _counts(NEEDS_COUNT_RE, s):
+    for m in _counts(NEEDS_COUNT_RE, s, banks):
         ok = allowed["needs_human"]
         if _int(m.group(1)) not in ok:
             out.append(Issue("duty_count_mismatch", stated=m.group(0).strip(),
@@ -334,15 +404,17 @@ def claim_issues(
             issues += [Issue("unknown_reference", stated=r) for r in unknown]
     for m in MODEL_CITE_RE.finditer(narrative):
         issues.append(Issue("model_output_citation", stated=m.group(0)))
+    banks = bank_ids(narrative)
+    routine = D.case_set_only_counts(duties) if duties and duties.get("duties_checked") else {}
     for sentence in _sentences(narrative):
         no_duty = NO_DUTY_RE.search(sentence)
-        states = REPORTABLE_RE.search(sentence) or _positive_duty_count(sentence)
+        states = REPORTABLE_RE.search(sentence) or _positive_duty_count(sentence, routine)
         if no_duty:
             if (bad := _no_duty_issue(sentence, no_duty.group(0), duties)) is not None:
                 issues.append(bad)
         elif states and not RULE_RE.search(sentence):
             issues.append(Issue("duty_claim_without_rule", stated=states.group(0).strip()))
-        issues += count_issues(sentence, duties)
+        issues += count_issues(sentence, duties, banks=banks)
         cites = CITE_RE.search(sentence) or RULE_RE.search(sentence) or REF_RE.search(sentence)
         mo = MODEL_OUTPUT_RE.search(sentence)
         if cites and mo:
@@ -604,7 +676,7 @@ def check_draft(
             issues.append(Issue("no_fields_stated", tx_id=i))
         else:
             verified.append(shown)
-    issues += _prose_issues(narrative, records)
+    issues += _prose_issues(narrative, records, duties)
     issues += claim_issues(narrative, duties, references)
     return CheckResult(
         ok=not issues,

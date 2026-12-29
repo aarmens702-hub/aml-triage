@@ -202,12 +202,13 @@ theorem chain_tainted (root : Cap Tool A) (hops : List (Hop Tool A)) r caseAccts
   have hp := ((effective_eq _ r caseAccts t named pii env).mp h).2
   exact tainted_permits r t _ ht hp
 
-/-- Whatever the chain, a low-priority recommendation gets through only on a clear case. -/
+/-- Whatever the chain, a low-priority recommendation gets through only on a clear case, from
+    an untainted session. -/
 theorem chain_low_priority (root : Cap Tool A) (hops : List (Hop Tool A)) r caseAccts
     (named : List A) pii env :
     effective (delegate root hops) r caseAccts .recommend_low_priority named pii env = true →
       r = .case_lead ∧ env.dutiesChecked = true ∧ env.hasOpenDuties = false ∧
-        env.hasNeedsHuman = false ∧ env.triageTop = false := by
+        env.hasNeedsHuman = false ∧ env.triageTop = false ∧ env.sessionTainted = false := by
   intro h
   have hp := ((effective_eq _ r caseAccts .recommend_low_priority named pii env).mp h).2
   exact low_priority_requires_clear_case r _ hp

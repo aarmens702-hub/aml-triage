@@ -36,6 +36,7 @@ from aml_triage.assistant.orchestrator import (
     DUTY_CHECK_AGENT,
     Orchestrator,
     OrchestratorConfig,
+    _CaseRun,
     validate_report,
 )
 from aml_triage.core import identity
@@ -998,8 +999,33 @@ def test_session_taint_propagates_downstream_only(tmp_path, authority, keys):
         log["transaction_analyst"]["sources"]
     )
     assert not log["pattern_specialist"]["tainted"] and not log["case_lead"]["tainted"]
-    # the orchestrator's own one-call gateways always start clean
+    # the orchestrator's own one-call gateways start clean (the low-priority gate never ran:
+    # a tainted span escalates in Python first)
     assert all(ns.session_taint == [] for ns in sdk.direct)
+    assert result.report["recommendation"] == "escalate_for_review"
+    assert result.report["recommendation_source"] == "fail_safe:tainted_session"
+
+
+def test_a_tainted_span_reaches_the_low_priority_gate(tmp_path, authority, keys, monkeypatch):
+    """OWASP ASI01: a memo read anywhere in the span must not lower the case's priority. With
+    the Python fail-safe bypassed, the gate's session starts tainted and Cedar denies
+    (taint-no-low-priority)."""
+    monkeypatch.setattr(
+        _CaseRun, "recommend", lambda self, lead, issues, triage: (
+            "low_priority_for_review", "case_lead"
+        ),
+    )  # fmt: skip
+    scripts = default_scripts(transaction_analyst=_analyst_reads_its_own_note)
+    result, sdk = run_legacy(tmp_path, authority, keys, scripts)
+    (ns,) = [n for n in sdk.direct if n.agent_id == "case_lead:low-priority"]
+    assert ns.session_taint == ["upstream"]
+    gate = result.report["low_priority_gate"]
+    assert gate["allowed"] is False and "taint-no-low-priority" in gate["policy_reasons"]
+    assert result.report["recommendation"] == "escalate_for_review"
+    # an untainted span: the same gate starts clean and allows
+    result, sdk = run_legacy(tmp_path / "clean", authority, keys)
+    (ns,) = [n for n in sdk.direct if n.agent_id == "case_lead:low-priority"]
+    assert ns.session_taint == [] and result.report["low_priority_gate"]["allowed"]
 
 
 def test_the_vendor_tool_server_offers_one_account_per_call(tmp_path, monkeypatch):

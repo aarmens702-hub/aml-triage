@@ -58,6 +58,8 @@ EXPECTED_IDS = {
     # vendor screening (docs/a2a.md)
     "role-case-lead-vendor-screen",
     "taint-no-vendor",
+    # session taint reaches the low-priority gate (OWASP ASI01)
+    "taint-no-low-priority",
 }
 
 TRANSACTION = {"account_summary", "list_transactions", "counterparties", "get_transaction"}
@@ -158,6 +160,7 @@ def test_policies_validate_and_every_policy_has_an_id(engine):
         "ws-write-scratch-only",
         "ws-same-case",
         "taint-no-vendor",
+        "taint-no-low-priority",
     }
 
 

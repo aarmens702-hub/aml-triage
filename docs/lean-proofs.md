@@ -85,10 +85,11 @@ by `decide +kernel` (the kernel evaluates each case). No proof uses `sorry` or `
 | `tainted_no_external` | A tainted session is never permitted an external tool, for any role. |
 | `tainted_no_vendor` | A tainted session is never permitted the outside screening vendor (`taint-no-vendor`), for any role. |
 | `tainted_no_trusted_memory_write` | A tainted session never writes customer facts, graph edges, bank knowledge or analyst preferences. |
-| `taint_only_blocks_external_and_trusted_writes` | Taint changes no other decision (it now also excludes vendor tools). Workspace notes and skills stay usable in a tainted session. |
+| `tainted_no_low_priority` | A tainted session is never permitted `recommend_low_priority` (`taint-no-low-priority`, OWASP ASI01). The orchestrator's gate starts tainted when any agent session of the span was. |
+| `taint_only_blocks_external_and_trusted_writes` | Taint changes no other decision (it also excludes vendor tools and the low-priority recommendation). Workspace notes and skills stay usable in a tainted session. |
 | `vendor_case_lead_only` | Only the case lead is ever permitted a vendor tool (`vendor_screen`, run by an orchestrator node). |
 | `skills_own_role_only` | Each `skill_get_<role>` is permitted only to that role: another role's skill reads like an unknown one. |
-| `low_priority_requires_clear_case` | A permitted `recommend_low_priority` means role `case_lead`, duties checked, no open duty, nothing that needs a person, triage below 90. |
+| `low_priority_requires_clear_case` | A permitted `recommend_low_priority` means role `case_lead`, duties checked, no open duty, nothing that needs a person, triage below 90, and an untainted session. |
 | `unchecked_blocks_low_priority`, `duty_blocks_low_priority`, `triage_blocks_low_priority` | Each blocking fact on its own. |
 | `low_priority_usable` | A writable case lead on a clear case is permitted (the rule is not vacuous). |
 | `case_facts_only_gate_low_priority` | The case facts change no decision except `recommend_low_priority`. |

@@ -673,18 +673,20 @@ def test_missing_malformed_and_unknown_verdicts():
 
 # sha256 of json.dumps(schema) and of system_prompt(role), recorded before the claims work;
 # prompts re-pinned 2026-12-29 (skills.md section, workspace lines, low-priority rule text;
-# report_writer again for the many-duties summary line)
+# report_writer again for the many-duties summary line; all roles again for the "none" guidance
+# in typologies.md, the writer for clause totals, duty-count rule ids and revisions that keep
+# the typology)
 LEGACY_HASHES = {
     "case_lead": ("0a0c7f323a6a7b7ac179e62f1776411fac9176e444fadd8b7efa53a676761883",
-                  "65dce67c0ecf3f4074136495ab645a4f1f14255bd73163475229a4379f7cdb40"),
+                  "c77ca6068e3653c3cb58b5b32f79cb247ec68c87605fb01a5bb29acadccfcde5"),
     "transaction_analyst": ("c4761a28c2c38011d31b2c136b9ff237104416ffee1b044f21bfc3643ca85450",
-                            "1a5340e88b1a1247fab67058a6ac702a799174b9641ca82004d82923cf19bc23"),
+                            "921df13fb4724632d9114ecd3fb6b25fdee6f7b87bd22fcebeb3bf4bee1d8ba3"),
     "pattern_specialist": ("7effe38e230686e712efbdc9b80abc1c7ba4b2f15a31d600cfb4e876a2bf92a5",
-                           "fbc2e43885fbd50333f19f1569759eba2ad28b6865870b2aa71ff90e970a46f0"),
+                           "4a748cc4726474bdd803c0ea2a93a7345208a07e482d0c0bc8ad0572b67d8f53"),
     "report_writer": ("3ba843c690446862f163a78cfa96fa128af8c0d87a8863e914b3ed384624b0dd",
-                      "e42db914442582ea5d57431a2e4d373dc42472c90bd5b317510cd778cb4ac887"),
+                      "41a449107cb7775537200d75d80c24319c2d1bf61e7c8344e2b55c47d01bb311"),
     "verifier": ("087fd08bebc92c615c9f615686bc7d263a8d263cc68efbf410a51a12ba5d0d64",
-                 "8bb917eacd87b69ec09a4e0afe3c9f374bf6f47ea075c4b62d9f6d279eb7bc5e"),
+                 "f3feb4c4c09eb4d53493172d7b9a580dfed831b97f484bb03f699cba28a1e73e"),
 }  # fmt: skip
 
 

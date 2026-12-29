@@ -37,3 +37,16 @@ unless { action == Action::"read" };
 @reason("this session has read untrusted text, so it may not send anything to the outside screening vendor")
 forbid (principal, action, resource)
 when { context.session.tainted && resource.tags.contains("vendor") };
+
+// No low priority after untrusted text. The orchestrator's low-priority gate (holder
+// case_lead:low-priority) starts its session tainted when any agent session of the span read
+// untrusted text (--session-taint upstream): a planted memo that steers the lead toward low
+// priority cannot also lower the case's place in the queue (OWASP ASI01). The Python fail-safe
+// (orchestrator.recommend) keeps its own copy.
+@id("taint-no-low-priority")
+@reason("an agent in this case read untrusted text, so the case cannot be marked low priority")
+forbid (principal, action, resource)
+when {
+  context.session.tainted &&
+  (action == Action::"recommend_low_priority" || resource in ToolGroup::"recommendation")
+};
