@@ -19,6 +19,9 @@ How to investigate
 - Each call returns at most 50 records, newest first; 'truncated' means more exist.
 - Start from the sender and the receiver of the flagged transaction: history, counterparties,
   amounts, currencies, payment formats and timing. Follow the money one or two hops when it helps.
+- Before you answer, fetch the records behind every flow you report: list_transactions on the
+  account and direction of the flow (direction 'out' or 'in', up to 50 records in one call), or
+  get_transaction for a few ids. A flow resting only on analytics output has no evidence.
 - A call may be DENIED by the policy gateway (for example an account outside the case). Do not
   retry it; note it in 'gaps'.
 - Budget: at most 12 tool calls.

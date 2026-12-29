@@ -675,12 +675,12 @@ def test_missing_malformed_and_unknown_verdicts():
 # prompts re-pinned 2026-12-29 (skills.md section, workspace lines, low-priority rule text;
 # report_writer again for the many-duties summary line; all roles again for the "none" guidance
 # in typologies.md, the writer for clause totals, duty-count rule ids and revisions that keep
-# the typology)
+# the typology; the analyst for fetching the records behind its flows)
 LEGACY_HASHES = {
     "case_lead": ("0a0c7f323a6a7b7ac179e62f1776411fac9176e444fadd8b7efa53a676761883",
                   "c77ca6068e3653c3cb58b5b32f79cb247ec68c87605fb01a5bb29acadccfcde5"),
     "transaction_analyst": ("c4761a28c2c38011d31b2c136b9ff237104416ffee1b044f21bfc3643ca85450",
-                            "921df13fb4724632d9114ecd3fb6b25fdee6f7b87bd22fcebeb3bf4bee1d8ba3"),
+                            "09ad5f350433d861331f75f4ffc1b815b06bb3cf40baac3bd8153f73637317a2"),
     "pattern_specialist": ("7effe38e230686e712efbdc9b80abc1c7ba4b2f15a31d600cfb4e876a2bf92a5",
                            "4a748cc4726474bdd803c0ea2a93a7345208a07e482d0c0bc8ad0572b67d8f53"),
     "report_writer": ("3ba843c690446862f163a78cfa96fa128af8c0d87a8863e914b3ed384624b0dd",
