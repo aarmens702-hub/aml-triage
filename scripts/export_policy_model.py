@@ -9,8 +9,9 @@ The real policies (``policies/*.cedar``) are evaluated with the real engine
 - every role in ``policy.ROLE_TOOLS``, the empty role ``""`` (a token with no trusted role) and
   one role string that no policy names;
 - every tool the gateway can classify: ``TOOL_CATALOG``, ``GUARDED_TOOLS``, the three memory
-  tools resolved once per memory layer (``core.memory.memory_tool_spec``), and one tool that is
-  in no list (``UNKNOWN_TOOL``);
+  tools resolved once per memory layer (``core.memory.memory_tool_spec``), the memory v2 tools
+  (``core.memory.memory_v2_tool_spec``, one fixed group each), and one tool that is in no list
+  (``UNKNOWN_TOOL``);
 - every context: ``args_contain_pii`` true/false, the accounts the call names in/out of the
   case's account set, and a read-only token true/false.
 
@@ -76,6 +77,9 @@ def tools() -> list[tuple[str, str, policy.ToolSpec]]:
                 {"item_id": f"m-{layer}-{'0' * 16}"} if tool == "memory_get" else {"layer": layer}
             )
             out.append((f"{tool}_{layer}", tool, memory_mod.memory_tool_spec(tool, args)))
+    # memory v2: one fixed ToolGroup per tool, as the gateway routes them
+    for tool in memory_mod.MEMORY_V2_TOOLS:
+        out.append((tool, tool, memory_mod.memory_v2_tool_spec(tool)))
     out.append((UNKNOWN, UNKNOWN, policy.UNKNOWN_TOOL))
     return out
 
@@ -182,7 +186,8 @@ def render(engine: policy.PolicyEngine | None = None) -> str:
     w("  deriving DecidableEq, Repr")
     w("")
     w("/-- Every tool the gateway can classify. Memory tools are split per layer, as the gateway")
-    w("    resolves them per call (core.memory.memory_tool_spec). `unknown_tool` is in no list. -/")
+    w("    resolves them per call (core.memory.memory_tool_spec); memory v2 tools have one fixed")
+    w("    group each (core.memory.memory_v2_tool_spec). `unknown_tool` is in no list. -/")
     w("inductive Tool where")
     for lname, _, spec in tool_list:
         groups = ",".join(spec.groups) or "-"

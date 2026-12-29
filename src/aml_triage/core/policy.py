@@ -64,8 +64,9 @@ class ToolSpec:
         return {"id": name, "groups": list(self.groups), "tags": list(self.tags)}
 
 
-# The tool catalog: exactly the tools Phase 2 registers. A tool missing from it gets no group, so
-# no permit matches it and Cedar denies it.
+# The tool catalog: every registered non-memory tool (memory v1 and v2 tools are resolved per
+# call by the gateway, core.memory). A tool missing from it gets no group, so no permit matches it
+# and Cedar denies it.
 TOOL_CATALOG: dict[str, ToolSpec] = {
     # transaction tool server (agent/server.py)
     "account_summary": ToolSpec("read", ("transaction",), account_args=("account",)),
@@ -82,6 +83,25 @@ TOOL_CATALOG: dict[str, ToolSpec] = {
     "save_draft": ToolSpec("write_draft", ("drafts",)),
     # triage server (agent/triage_server.py)
     "triage_score": ToolSpec("read", ("triage",)),
+    # reporting-obligations server (agent/obligations_server.py): FINTRAC duties from the Lean
+    # AmlRules checker. Every record in transactions[] is in-case already; the filter is a second
+    # layer.
+    "reporting_obligations": ToolSpec("read", ("obligations",), filter_results=True),
+    # analytics server (agent/analytics_server.py): code-derived, read-only, case-scoped. Each
+    # takes at most one account argument (a single string, so case-scope checks it as is).
+    # "analytics_patterns" marks the three shape tools the pattern specialist may also read.
+    "case_timeline": ToolSpec(
+        "read", ("analytics", "analytics_patterns"), account_args=("account",)
+    ),
+    "flow_summary": ToolSpec("read", ("analytics", "analytics_patterns"), account_args=("source",)),
+    "counterparty_risk": ToolSpec(
+        "read", ("analytics",), account_args=("account",), filter_results=True
+    ),
+    "normalise_amounts": ToolSpec("read", ("analytics",), filter_results=True),
+    "structuring_scan": ToolSpec(
+        "read", ("analytics", "analytics_patterns"), account_args=("account",), filter_results=True
+    ),
+    "entity_owner": ToolSpec("read", ("analytics",), account_args=("account",)),
     # demo only (synthetic data, never in metrics): outside the bank
     "web_search": ToolSpec("read", ("external_research", "screening"), ("external",)),
     "news_fetch": ToolSpec("read", ("external_research",), ("external",)),
@@ -98,24 +118,31 @@ GUARDED_TOOLS: dict[str, ToolSpec] = {
 }
 UNKNOWN_TOOL = ToolSpec("read", ())
 
-# role -> the tools roles.cedar lets it use (documentation and tests; Cedar is the authority)
+# role -> the catalog tools roles.cedar lets it use (documentation and tests; Cedar is the
+# authority). Memory tools (v1 and v2) are resolved by the gateway, not listed here; their role
+# matrix is in policies/memory.cedar and policies/memory-v2.cedar.
+OBLIGATIONS_TOOLS = frozenset({"reporting_obligations"})
+ANALYTICS_TOOLS = frozenset(
+    {
+        "case_timeline",
+        "flow_summary",
+        "counterparty_risk",
+        "normalise_amounts",
+        "structuring_scan",
+        "entity_owner",
+    }
+)
+ANALYTICS_PATTERN_TOOLS = frozenset({"case_timeline", "flow_summary", "structuring_scan"})
+_TRANSACTION_TOOLS = frozenset(
+    {"account_summary", "list_transactions", "counterparties", "get_transaction"}
+)
+_EVIDENCE_TOOLS = frozenset({"list_evidence", "get_evidence"})
 ROLE_TOOLS: dict[str, frozenset[str]] = {
-    "case_lead": frozenset({"triage_score", "list_evidence", "get_evidence", "save_draft"}),
-    "transaction_analyst": frozenset(
-        {"account_summary", "list_transactions", "counterparties", "get_transaction"}
-    ),
-    "pattern_specialist": frozenset({"list_evidence", "get_evidence"}),
-    "report_writer": frozenset({"list_evidence", "get_evidence"}),
-    "verifier": frozenset(
-        {
-            "list_evidence",
-            "get_evidence",
-            "account_summary",
-            "list_transactions",
-            "counterparties",
-            "get_transaction",
-        }
-    ),
+    "case_lead": frozenset({"triage_score", "save_draft"}) | _EVIDENCE_TOOLS | OBLIGATIONS_TOOLS,
+    "transaction_analyst": _TRANSACTION_TOOLS | ANALYTICS_TOOLS | OBLIGATIONS_TOOLS,
+    "pattern_specialist": _EVIDENCE_TOOLS | ANALYTICS_PATTERN_TOOLS,
+    "report_writer": _EVIDENCE_TOOLS,
+    "verifier": _EVIDENCE_TOOLS | _TRANSACTION_TOOLS | ANALYTICS_TOOLS | OBLIGATIONS_TOOLS,
     "screening_agent": frozenset({"web_search"}),
     "news_agent": frozenset({"web_search", "news_fetch"}),
 }

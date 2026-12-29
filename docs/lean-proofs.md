@@ -23,20 +23,21 @@ The exporter asks Cedar about every combination of:
 - **9 roles.** The 7 roles in `policy.ROLE_TOOLS`, the empty role `""` (`no_role`, a token with
   no trusted role), and `"unlisted_role"` (`other_role`, standing for any role string that no
   policy names).
-- **27 tools.** The 10 in `TOOL_CATALOG` and the 4 in `GUARDED_TOOLS` (`close_alert`,
-  `file_report`, `send_email`, `notify_customer`). Then `memory_search`, `memory_get` and
-  `memory_write`, once per memory layer (12 tools, since the gateway resolves a memory call to one
-  layer). Last, `unknown_tool`, a tool in no list.
+- **43 tools.** The 17 in `TOOL_CATALOG` (including `reporting_obligations` and the six
+  analytics tools) and the 4 in `GUARDED_TOOLS` (`close_alert`, `file_report`, `send_email`,
+  `notify_customer`). Then `memory_search`, `memory_get` and `memory_write`, once per memory layer
+  (12 tools, since the gateway resolves a memory call to one layer), and the 9 memory v2 tools
+  (`core.memory.MEMORY_V2_TOOLS`, one fixed group each). Last, `unknown_tool`, a tool in no list.
 - **8 contexts.** `argsContainPii` true or false, `accountsInCase` true or false (every account
   the call names is in the case's account set, or one is not), and `readOnlyToken` true or false.
 
-That is 1,944 Cedar requests. Cedar permits 316 of them (`permittedCount`). The accounts a call
+That is 3,096 Cedar requests. Cedar permits 564 of them (`permittedCount`). The accounts a call
 names come from the tool's `account_args`, as in the gateway. A tool without account arguments
 sends `accounts = []`, so `accountsInCase` has no effect on it.
 
 ## What is proved
 
-Every theorem in `Theorems.lean` covers all 1,944 cases and is closed by `decide`, which makes
+Every theorem in `Theorems.lean` covers all 3,096 cases and is closed by `decide`, which makes
 Lean evaluate the statement on each case. No proof uses `sorry` or `native_decide`. The only
 axioms used are `propext` and `Quot.sound` (checked with `#print axioms`).
 
@@ -60,20 +61,27 @@ axioms used are `propext` and `Quot.sound` (checked with `#print axioms`).
 | `sod_verifier_independent` | The verifier cannot search or get the case's working notes or customer facts. |
 | `no_agent_writes_shared_memory` | No role writes bank knowledge or analyst preferences. |
 | `news_agent_no_memory` | The news agent can use only `web_search` and `news_fetch`. |
+| `obligations_readers_cannot_file` | Only the transaction analyst, case lead and verifier can read `reporting_obligations`, and none of them can `file_report`. |
+| `pattern_specialist_shape_analytics_only` | Of the analytics tools, the pattern specialist can use only `case_timeline`, `flow_summary` and `structuring_scan`. |
+| `crosscase_case_lead_only` | Only the case lead can read `graph_crosscase` (decision 2, 2026-12-29). |
+| `sod_verifier_no_episodes` | The verifier cannot read or write episodes, read cross-case counts, or propose graph edges. |
 | `permittedCount_eq` | The generated count matches the table. |
 
 The intended role table (`intended`, tools usable in some context):
 
 | Role | Tools |
 | - | - |
-| `case_lead` | `triage_score`, `list_evidence`, `get_evidence`, `save_draft`; memory search and get on all 4 layers; `memory_write_case` |
-| `transaction_analyst` | the 4 transaction tools; memory search and get on case, customer, bank knowledge; `memory_write_case`, `memory_write_customer` |
-| `pattern_specialist` | `list_evidence`, `get_evidence`; memory search and get on case, customer, bank knowledge; `memory_write_case` |
-| `report_writer` | `list_evidence`, `get_evidence`; memory search and get on all 4 layers |
-| `verifier` | `list_evidence`, `get_evidence`, the 4 transaction tools; memory search and get on bank knowledge |
+| `case_lead` | `triage_score`, `list_evidence`, `get_evidence`, `save_draft`, `reporting_obligations`; memory search and get on all 4 layers; `memory_write_case`; v2: `memory_facts`, graph reads, `graph_crosscase`, `episode_search`, `episode_reflect`, reference |
+| `transaction_analyst` | the 4 transaction tools, the 6 analytics tools, `reporting_obligations`; memory search and get on case, customer, bank knowledge; `memory_write_case`, `memory_write_customer`; v2: `memory_facts`, graph reads, `graph_propose_edge`, reference |
+| `pattern_specialist` | `list_evidence`, `get_evidence`, the 3 shape analytics tools; memory search and get on case, customer, bank knowledge; `memory_write_case`; v2: `memory_facts`, graph reads, `graph_propose_edge`, `episode_search`, reference |
+| `report_writer` | `list_evidence`, `get_evidence`; memory search and get on all 4 layers; v2: `memory_facts`, reference |
+| `verifier` | `list_evidence`, `get_evidence`, the 4 transaction tools, the 6 analytics tools, `reporting_obligations`; memory search and get on bank knowledge; v2: graph reads, reference |
 | `screening_agent` | `web_search` |
 | `news_agent` | `web_search`, `news_fetch` |
 | `no_role`, `other_role` | nothing |
+
+"Graph reads" are `graph_neighbours` and `graph_paths`; "reference" is `reference_search` and
+`reference_get`.
 
 On the catalog tools (no memory), this matches `policy.ROLE_TOOLS`, which a pytest checks.
 
@@ -114,9 +122,9 @@ The proofs cover the policy decision table and an abstract token model. They do 
 - **The PII detector.** `argsContainPii` is taken as given. The proofs say what happens when the
   detector fires, not that it fires on every customer identifier (it is regex-based, see
   `docs/core-gateway.md`).
-- **Tool labelling.** The proofs trust `TOOL_CATALOG`, `GUARDED_TOOLS` and `memory_tool_spec`.
-  If a tool that leaves the bank is not tagged `external`, or a write tool is labelled `read`, the
-  theorems still hold and the protection is gone. An upstream tool with a new name is
+- **Tool labelling.** The proofs trust `TOOL_CATALOG`, `GUARDED_TOOLS`, `memory_tool_spec` and
+  `memory_v2_tool_spec`. If a tool that leaves the bank is not tagged `external`, or a write
+  tool is labelled `read`, the theorems still hold and the protection is gone. An upstream tool with a new name is
   `unknown_tool` and denied. A tool renamed to a catalog name is not caught.
 - **Identity and Biscuit.** `Token.lean` models what `identity.attenuate` is meant to do. It does
   not verify `identity.py`, Biscuit's Datalog, signatures, expiry, case binding, or how roles are

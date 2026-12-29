@@ -9,6 +9,7 @@
 
   Policies evaluated (@id, effect):
     case-scope (forbid)
+    decision-groups (forbid)
     draft-only (forbid)
     memory-analyst-prefs-no-agent-write (forbid)
     memory-analyst-prefs-read (permit)
@@ -19,13 +20,25 @@
     memory-customer-read (permit)
     memory-customer-write (permit)
     memory-no-untrusted-zone (forbid)
+    memory-v2-episodes-read (permit)
+    memory-v2-episodes-reflect (permit)
+    memory-v2-graph-crosscase (permit)
+    memory-v2-graph-propose (permit)
+    memory-v2-graph-read (permit)
+    memory-v2-no-untrusted-zone (forbid)
+    memory-v2-reference-no-write (forbid)
+    memory-v2-reference-read (permit)
+    memory-v2-verifier-no-episodes (forbid)
     no-pii-to-external (forbid)
     no-tipping-off (forbid)
     read-only-token (forbid)
+    role-analytics (permit)
     role-case-lead-draft (permit)
     role-case-lead-read (permit)
     role-news-agent (permit)
+    role-obligations-read (permit)
     role-pattern-specialist (permit)
+    role-pattern-specialist-analytics (permit)
     role-report-writer (permit)
     role-screening-agent (permit)
     role-transaction-analyst (permit)
@@ -59,7 +72,8 @@ inductive Action where
   deriving DecidableEq, Repr
 
 /-- Every tool the gateway can classify. Memory tools are split per layer, as the gateway
-    resolves them per call (core.memory.memory_tool_spec). `unknown_tool` is in no list. -/
+    resolves them per call (core.memory.memory_tool_spec); memory v2 tools have one fixed
+    group each (core.memory.memory_v2_tool_spec). `unknown_tool` is in no list. -/
 inductive Tool where
   | account_summary  -- action read; groups transaction; tags -
   | list_transactions  -- action read; groups transaction; tags -
@@ -69,6 +83,13 @@ inductive Tool where
   | get_evidence  -- action read; groups evidence; tags -
   | save_draft  -- action write_draft; groups drafts; tags -
   | triage_score  -- action read; groups triage; tags -
+  | reporting_obligations  -- action read; groups obligations; tags -
+  | case_timeline  -- action read; groups analytics,analytics_patterns; tags -
+  | flow_summary  -- action read; groups analytics,analytics_patterns; tags -
+  | counterparty_risk  -- action read; groups analytics; tags -
+  | normalise_amounts  -- action read; groups analytics; tags -
+  | structuring_scan  -- action read; groups analytics,analytics_patterns; tags -
+  | entity_owner  -- action read; groups analytics; tags -
   | web_search  -- action read; groups external_research,screening; tags external
   | news_fetch  -- action read; groups external_research; tags external
   | close_alert  -- action close_alert; groups case_actions; tags -
@@ -87,6 +108,15 @@ inductive Tool where
   | memory_write_customer  -- action write_draft; groups memory_customer; tags -
   | memory_write_bank_knowledge  -- action write_draft; groups memory_bank_knowledge; tags -
   | memory_write_analyst_prefs  -- action write_draft; groups memory_analyst_prefs; tags -
+  | memory_facts  -- action read; groups memory_customer; tags -
+  | graph_neighbours  -- action read; groups memory_graph; tags -
+  | graph_paths  -- action read; groups memory_graph; tags -
+  | graph_propose_edge  -- action write_draft; groups memory_graph; tags -
+  | graph_crosscase  -- action read; groups memory_graph_crosscase; tags -
+  | episode_search  -- action read; groups memory_episodes; tags -
+  | episode_reflect  -- action write_draft; groups memory_episodes; tags -
+  | reference_search  -- action read; groups memory_reference; tags -
+  | reference_get  -- action read; groups memory_reference; tags -
   | unknown_tool  -- action read; groups -; tags -
   deriving DecidableEq, Repr
 
@@ -118,6 +148,13 @@ instance : Enum Tool where
     .get_evidence,
     .save_draft,
     .triage_score,
+    .reporting_obligations,
+    .case_timeline,
+    .flow_summary,
+    .counterparty_risk,
+    .normalise_amounts,
+    .structuring_scan,
+    .entity_owner,
     .web_search,
     .news_fetch,
     .close_alert,
@@ -136,6 +173,15 @@ instance : Enum Tool where
     .memory_write_customer,
     .memory_write_bank_knowledge,
     .memory_write_analyst_prefs,
+    .memory_facts,
+    .graph_neighbours,
+    .graph_paths,
+    .graph_propose_edge,
+    .graph_crosscase,
+    .episode_search,
+    .episode_reflect,
+    .reference_search,
+    .reference_get,
     .unknown_tool]
   complete := by intro t; cases t <;> decide
 
@@ -163,6 +209,13 @@ def Tool.action : Tool → Action
   | .get_evidence => .read
   | .save_draft => .write_draft
   | .triage_score => .read
+  | .reporting_obligations => .read
+  | .case_timeline => .read
+  | .flow_summary => .read
+  | .counterparty_risk => .read
+  | .normalise_amounts => .read
+  | .structuring_scan => .read
+  | .entity_owner => .read
   | .web_search => .read
   | .news_fetch => .read
   | .close_alert => .close_alert
@@ -181,6 +234,15 @@ def Tool.action : Tool → Action
   | .memory_write_customer => .write_draft
   | .memory_write_bank_knowledge => .write_draft
   | .memory_write_analyst_prefs => .write_draft
+  | .memory_facts => .read
+  | .graph_neighbours => .read
+  | .graph_paths => .read
+  | .graph_propose_edge => .write_draft
+  | .graph_crosscase => .read
+  | .episode_search => .read
+  | .episode_reflect => .write_draft
+  | .reference_search => .read
+  | .reference_get => .read
   | .unknown_tool => .read
 
 /-- tagged "external": the call leaves the bank -/
@@ -202,6 +264,11 @@ def Tool.touchesAccount : Tool → Bool
   | .account_summary => true
   | .list_transactions => true
   | .counterparties => true
+  | .case_timeline => true
+  | .flow_summary => true
+  | .counterparty_risk => true
+  | .structuring_scan => true
+  | .entity_owner => true
   | .memory_search_case => true
   | .memory_search_customer => true
   | .memory_search_bank_knowledge => true
@@ -210,6 +277,11 @@ def Tool.touchesAccount : Tool → Bool
   | .memory_write_customer => true
   | .memory_write_bank_knowledge => true
   | .memory_write_analyst_prefs => true
+  | .memory_facts => true
+  | .graph_neighbours => true
+  | .graph_paths => true
+  | .graph_propose_edge => true
+  | .graph_crosscase => true
   | _ => false
 
 /-- Cedar's decision for every role, tool and context. -/
@@ -219,6 +291,7 @@ def permitted (r : Role) (t : Tool) (c : Ctx) : Bool :=
   | .case_lead, .get_evidence => true
   | .case_lead, .save_draft => !c.readOnlyToken
   | .case_lead, .triage_score => true
+  | .case_lead, .reporting_obligations => true
   | .case_lead, .memory_search_case => c.accountsInCase
   | .case_lead, .memory_search_customer => c.accountsInCase
   | .case_lead, .memory_search_bank_knowledge => c.accountsInCase
@@ -228,10 +301,25 @@ def permitted (r : Role) (t : Tool) (c : Ctx) : Bool :=
   | .case_lead, .memory_get_bank_knowledge => true
   | .case_lead, .memory_get_analyst_prefs => true
   | .case_lead, .memory_write_case => c.accountsInCase && !c.readOnlyToken
+  | .case_lead, .memory_facts => c.accountsInCase
+  | .case_lead, .graph_neighbours => c.accountsInCase
+  | .case_lead, .graph_paths => c.accountsInCase
+  | .case_lead, .graph_crosscase => c.accountsInCase
+  | .case_lead, .episode_search => true
+  | .case_lead, .episode_reflect => !c.readOnlyToken
+  | .case_lead, .reference_search => true
+  | .case_lead, .reference_get => true
   | .transaction_analyst, .account_summary => c.accountsInCase
   | .transaction_analyst, .list_transactions => c.accountsInCase
   | .transaction_analyst, .counterparties => c.accountsInCase
   | .transaction_analyst, .get_transaction => true
+  | .transaction_analyst, .reporting_obligations => true
+  | .transaction_analyst, .case_timeline => c.accountsInCase
+  | .transaction_analyst, .flow_summary => c.accountsInCase
+  | .transaction_analyst, .counterparty_risk => c.accountsInCase
+  | .transaction_analyst, .normalise_amounts => true
+  | .transaction_analyst, .structuring_scan => c.accountsInCase
+  | .transaction_analyst, .entity_owner => c.accountsInCase
   | .transaction_analyst, .memory_search_case => c.accountsInCase
   | .transaction_analyst, .memory_search_customer => c.accountsInCase
   | .transaction_analyst, .memory_search_bank_knowledge => c.accountsInCase
@@ -240,8 +328,17 @@ def permitted (r : Role) (t : Tool) (c : Ctx) : Bool :=
   | .transaction_analyst, .memory_get_bank_knowledge => true
   | .transaction_analyst, .memory_write_case => c.accountsInCase && !c.readOnlyToken
   | .transaction_analyst, .memory_write_customer => c.accountsInCase && !c.readOnlyToken
+  | .transaction_analyst, .memory_facts => c.accountsInCase
+  | .transaction_analyst, .graph_neighbours => c.accountsInCase
+  | .transaction_analyst, .graph_paths => c.accountsInCase
+  | .transaction_analyst, .graph_propose_edge => c.accountsInCase && !c.readOnlyToken
+  | .transaction_analyst, .reference_search => true
+  | .transaction_analyst, .reference_get => true
   | .pattern_specialist, .list_evidence => true
   | .pattern_specialist, .get_evidence => true
+  | .pattern_specialist, .case_timeline => c.accountsInCase
+  | .pattern_specialist, .flow_summary => c.accountsInCase
+  | .pattern_specialist, .structuring_scan => c.accountsInCase
   | .pattern_specialist, .memory_search_case => c.accountsInCase
   | .pattern_specialist, .memory_search_customer => c.accountsInCase
   | .pattern_specialist, .memory_search_bank_knowledge => c.accountsInCase
@@ -249,6 +346,13 @@ def permitted (r : Role) (t : Tool) (c : Ctx) : Bool :=
   | .pattern_specialist, .memory_get_customer => true
   | .pattern_specialist, .memory_get_bank_knowledge => true
   | .pattern_specialist, .memory_write_case => c.accountsInCase && !c.readOnlyToken
+  | .pattern_specialist, .memory_facts => c.accountsInCase
+  | .pattern_specialist, .graph_neighbours => c.accountsInCase
+  | .pattern_specialist, .graph_paths => c.accountsInCase
+  | .pattern_specialist, .graph_propose_edge => c.accountsInCase && !c.readOnlyToken
+  | .pattern_specialist, .episode_search => true
+  | .pattern_specialist, .reference_search => true
+  | .pattern_specialist, .reference_get => true
   | .report_writer, .list_evidence => true
   | .report_writer, .get_evidence => true
   | .report_writer, .memory_search_case => c.accountsInCase
@@ -259,20 +363,34 @@ def permitted (r : Role) (t : Tool) (c : Ctx) : Bool :=
   | .report_writer, .memory_get_customer => true
   | .report_writer, .memory_get_bank_knowledge => true
   | .report_writer, .memory_get_analyst_prefs => true
+  | .report_writer, .memory_facts => c.accountsInCase
+  | .report_writer, .reference_search => true
+  | .report_writer, .reference_get => true
   | .verifier, .account_summary => c.accountsInCase
   | .verifier, .list_transactions => c.accountsInCase
   | .verifier, .counterparties => c.accountsInCase
   | .verifier, .get_transaction => true
   | .verifier, .list_evidence => true
   | .verifier, .get_evidence => true
+  | .verifier, .reporting_obligations => true
+  | .verifier, .case_timeline => c.accountsInCase
+  | .verifier, .flow_summary => c.accountsInCase
+  | .verifier, .counterparty_risk => c.accountsInCase
+  | .verifier, .normalise_amounts => true
+  | .verifier, .structuring_scan => c.accountsInCase
+  | .verifier, .entity_owner => c.accountsInCase
   | .verifier, .memory_search_bank_knowledge => c.accountsInCase
   | .verifier, .memory_get_bank_knowledge => true
+  | .verifier, .graph_neighbours => c.accountsInCase
+  | .verifier, .graph_paths => c.accountsInCase
+  | .verifier, .reference_search => true
+  | .verifier, .reference_get => true
   | .screening_agent, .web_search => !c.argsContainPii
   | .news_agent, .web_search => !c.argsContainPii
   | .news_agent, .news_fetch => !c.argsContainPii
   | _, _ => false
 
-/-- Number of (role, tool, context) triples Cedar permits, out of 1944. -/
-def permittedCount : Nat := 316
+/-- Number of (role, tool, context) triples Cedar permits, out of 3096. -/
+def permittedCount : Nat := 564
 
 end AmlPolicy

@@ -5,7 +5,7 @@ running any agent. It uses the Cedar Symbolic Compiler (SymCC), which turns the 
 SMT formulas and asks the cvc5 solver whether a property holds for **every** request the schema
 allows. The question covers any principal, any role string, any tool in any mix of groups and
 tags, and any account set. On failure it prints a counterexample request. The Lean proofs
-(`docs/lean-proofs.md`) cover a finite table of 9 roles, 27 tools and 8 contexts, so SymCC covers
+(`docs/lean-proofs.md`) cover a finite table of 9 roles, 43 tools and 8 contexts, so SymCC covers
 what the table leaves out (see "How it relates to the Lean proofs").
 
 | File | What it is |
@@ -54,34 +54,39 @@ template, and so does `core/policy.py`.
 verdict line (`✓ ...: VERIFIED` or `✗ ...: DOES NOT HOLD`). Anything else, or a non-zero exit, is
 an error (exit 2), never a pass.
 
-## Results on the current policies (2026-12-28)
+## Results on the current policies (2026-12-29, wiring round)
 
-With SymCC (Cedar CLI 4.15.0, cvc5 1.3.1), 53 results, 0 failed:
+The wiring round added `reporting_obligations`, the six analytics tools, `policies/memory-v2.cedar`
+and the `decision-groups` forbid. `change-impact` then failed as intended. To confirm the widening
+was exactly the new permits, SymCC proved that the current set implies the old baseline plus only
+the nine new permits (`role-obligations-read`, `role-analytics`,
+`role-pattern-specialist-analytics` and the six `memory-v2-*` permits), that each of those nine
+widens the old baseline on its own, and that no old policy changed. The cedarpy diff over the
+exporter space listed the newly permitted (role, tool) pairs. They are exactly the docs' matrices
+(obligations for analyst, lead and verifier; analytics for analyst and verifier, shape tools for
+the pattern specialist; memory v2 as in docs/memory-v2.md). Nothing was narrowed in that space.
+The baseline was then re-pinned.
 
-- `never-errors`: all 22 policies pass for all 5 actions.
+- `never-errors`: all 35 policies pass for all 5 actions.
 - `guarded`: `close_alert`, `file_report`, `send_email` and `notify_customer` are denied to every
   principal. The two send tools are also denied under every action.
-- `change-impact`: `unchanged` against `policy_baselines/` (pinned today from `policies/`).
-- `mutation`: all 14 permit mutants are caught by change impact, the close_alert permit is
-  caught by `guarded`, and the overflow forbid is caught by `never-errors`. Seven of the eight
+- `change-impact`: `unchanged` against the re-pinned `policy_baselines/`.
+- `mutation`: all 23 permit mutants are caught by change impact, the close_alert permit is
+  caught by `guarded`, and the overflow forbid is caught by `never-errors`. Eleven of the twelve
   forbid deletions widen the set. Deleting `draft-only` does not, because no permit covers
   `close_alert`, `file_report` or `send_external`, so default deny already blocks them. It stays
   as defence in depth against a future permit.
-- `domain`: **WARN** for both groups. SymCC's counterexample is a tool in
-  `[ToolGroup::"case_actions", ToolGroup::"evidence"]` (likewise `communication` + `evidence`),
-  called with `read` by a `verifier`. The policies only protect these groups through the action
-  (`draft-only`) and the tags (`no-tipping-off`), not through group membership. A real tool gets
-  its groups from the trusted catalog (`GUARDED_TOOLS` puts each in one group), so this is not a
-  hole today. It would become one only if the catalog put a decision tool in a readable group as
-  well.
+- `domain`: **PASS** for both groups, since `decision-groups` forbids any tool in
+  `case_actions` or `communication` under every action. Before it, SymCC warned with a tool in
+  `[ToolGroup::"case_actions", ToolGroup::"evidence"]` called with `read` by a `verifier`. The
+  check is still advisory, and making it a failing check is a one-line follow-up.
 
 With the cedarpy fallback (same space as the exporter, every tool tried under every action),
-everything passes too. The fallback, though, calls four forbids redundant
-(`memory-analyst-prefs-no-agent-write`, `memory-bank-knowledge-no-agent-write`,
-`memory-no-untrusted-zone`, `no-tipping-off`), while SymCC shows that deleting any of them
-widens the set. SymCC does this by building tools in two groups at once (e.g. `memory_case` +
-`memory_bank_knowledge`), and no catalog tool looks like that. The fallback also passes the
-`domain` check that SymCC warns on. This is the gap between a finite test and a proof, and it is
+everything passes too. The fallback, though, calls more forbids redundant (for example
+`memory-analyst-prefs-no-agent-write`, `memory-no-untrusted-zone`, `no-tipping-off` and the three
+`memory-v2-*` forbids), while SymCC shows that deleting any of them widens the set. SymCC does this by building tools in two groups at once (e.g. `memory_case` +
+`memory_bank_knowledge`), and no catalog tool looks like that. Before `decision-groups`, the fallback
+also passed the `domain` check that SymCC warned on. This is the gap between a finite test and a proof, and it is
 why CI runs the real SymCC.
 
 ## Backends
@@ -91,7 +96,7 @@ why CI runs the real SymCC.
 - **cedarpy**: used automatically when SymCC is not found (`--backend auto`, the default). It
   evaluates with the gateway's own engine (`core.policy.PolicyEngine`) over
   `scripts/export_policy_model.py`'s roles, tools and contexts, with each tool tried under all 5
-  actions (9,720 requests per policy set). It is a test over that space, not a proof.
+  actions (15,480 requests per policy set). It is a test over that space, not a proof.
   `never-errors` here makes one pass over the whole set and reads which policy errored from
   Cedar's diagnostics.
 
@@ -128,10 +133,10 @@ token model.
 
 ## Integration (for the lead)
 
-Nothing here edits `policies/`, `core/policy.py` or `ci.yml`. Suggested follow-ups:
+Step 1 was applied in the 2026-12-29 wiring round (`decision-groups` is in
+`policies/draft-only.cedar`, the baseline is re-pinned). Suggested follow-ups:
 
-1. **Close the `domain` warning in policy** (optional, defence in depth). Add to
-   `policies/draft-only.cedar`:
+1. **Close the `domain` warning in policy** (done). Added to `policies/draft-only.cedar`:
 
    ```cedar
    @id("decision-groups")

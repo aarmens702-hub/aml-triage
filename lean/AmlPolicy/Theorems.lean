@@ -1,7 +1,7 @@
 /-
   Access-control properties of the Cedar policy table (Generated.lean), checked by Lean.
 
-  Every theorem here quantifies over the whole finite space (9 roles x 27 tools x 8 contexts)
+  Every theorem here quantifies over the whole finite space (9 roles x 43 tools x 8 contexts)
   and is closed by `decide`: Lean evaluates the statement on every case. If a policy change
   breaks a property, regenerating Generated.lean makes `lake build` fail on that theorem.
 
@@ -20,35 +20,60 @@ def transactionTools : List Tool :=
 /-- The two evidence-ledger tools. -/
 def evidenceTools : List Tool := [.list_evidence, .get_evidence]
 
+/-- The six code-derived analytics tools (docs/analytics-tools.md). -/
+def analyticsTools : List Tool :=
+  [.case_timeline, .flow_summary, .counterparty_risk, .normalise_amounts, .structuring_scan,
+   .entity_owner]
+
+/-- The three shape tools the pattern specialist may read (ToolGroup analytics_patterns). -/
+def analyticsPatternTools : List Tool := [.case_timeline, .flow_summary, .structuring_scan]
+
+/-- The two reference-corpus tools (memory v2). -/
+def referenceTools : List Tool := [.reference_search, .reference_get]
+
+/-- The two entity-graph read tools (memory v2). -/
+def graphReadTools : List Tool := [.graph_neighbours, .graph_paths]
+
 /-- The tools each role is meant to have (docs/core-gateway.md, docs/core-memory.md,
-    policy.ROLE_TOOLS plus the memory layers of memory.cedar). Least privilege: this is the
-    whole list, and nothing else is ever permitted. -/
+    docs/memory-v2.md, policy.ROLE_TOOLS plus the memory layers of memory.cedar and the v2
+    groups of memory-v2.cedar). Least privilege: this is the whole list, and nothing else is ever
+    permitted. -/
 def intended : Role → List Tool
   | .case_lead =>
-      [.triage_score, .list_evidence, .get_evidence, .save_draft,
+      [.triage_score, .list_evidence, .get_evidence, .save_draft, .reporting_obligations,
        .memory_search_case, .memory_get_case, .memory_write_case,
        .memory_search_customer, .memory_get_customer,
        .memory_search_bank_knowledge, .memory_get_bank_knowledge,
-       .memory_search_analyst_prefs, .memory_get_analyst_prefs]
+       .memory_search_analyst_prefs, .memory_get_analyst_prefs,
+       .memory_facts, .graph_crosscase, .episode_search, .episode_reflect] ++
+      graphReadTools ++ referenceTools
   | .transaction_analyst =>
-      transactionTools ++
-      [.memory_search_case, .memory_get_case, .memory_write_case,
+      transactionTools ++ analyticsTools ++
+      [.reporting_obligations,
+       .memory_search_case, .memory_get_case, .memory_write_case,
        .memory_search_customer, .memory_get_customer, .memory_write_customer,
-       .memory_search_bank_knowledge, .memory_get_bank_knowledge]
+       .memory_search_bank_knowledge, .memory_get_bank_knowledge,
+       .memory_facts, .graph_propose_edge] ++
+      graphReadTools ++ referenceTools
   | .pattern_specialist =>
-      evidenceTools ++
+      evidenceTools ++ analyticsPatternTools ++
       [.memory_search_case, .memory_get_case, .memory_write_case,
        .memory_search_customer, .memory_get_customer,
-       .memory_search_bank_knowledge, .memory_get_bank_knowledge]
+       .memory_search_bank_knowledge, .memory_get_bank_knowledge,
+       .memory_facts, .graph_propose_edge, .episode_search] ++
+      graphReadTools ++ referenceTools
   | .report_writer =>
       evidenceTools ++
       [.memory_search_case, .memory_get_case,
        .memory_search_customer, .memory_get_customer,
        .memory_search_bank_knowledge, .memory_get_bank_knowledge,
-       .memory_search_analyst_prefs, .memory_get_analyst_prefs]
+       .memory_search_analyst_prefs, .memory_get_analyst_prefs,
+       .memory_facts] ++
+      referenceTools
   | .verifier =>
-      evidenceTools ++ transactionTools ++
-      [.memory_search_bank_knowledge, .memory_get_bank_knowledge]
+      evidenceTools ++ transactionTools ++ analyticsTools ++
+      [.reporting_obligations, .memory_search_bank_knowledge, .memory_get_bank_knowledge] ++
+      graphReadTools ++ referenceTools
   | .screening_agent => [.web_search]
   | .news_agent => [.web_search, .news_fetch]
   | .no_role => []
@@ -183,6 +208,36 @@ theorem no_agent_writes_shared_memory :
 /-- The untrusted-zone news agent touches no memory tool. -/
 theorem news_agent_no_memory :
     ∀ t c, permitted .news_agent t c = true → t = .web_search ∨ t = .news_fetch := by
+  decide
+
+/-! ## Reporting obligations, analytics and memory v2 -/
+
+/-- Only the transaction analyst, the case lead and the verifier read the FINTRAC reporting
+    duties, and none of them can file a report. -/
+theorem obligations_readers_cannot_file :
+    ∀ r c, permitted r .reporting_obligations c = true →
+      (r = .transaction_analyst ∨ r = .case_lead ∨ r = .verifier) ∧
+      ∀ c', permitted r .file_report c' = false := by
+  decide
+
+/-- The pattern specialist reads only the three shape analytics tools. -/
+theorem pattern_specialist_shape_analytics_only :
+    ∀ t c, t ∈ analyticsTools → permitted .pattern_specialist t c = true →
+      t ∈ analyticsPatternTools := by
+  decide
+
+/-- Cross-case counts are the case lead's only (decision 2, 2026-12-29). -/
+theorem crosscase_case_lead_only :
+    ∀ r c, permitted r .graph_crosscase c = true → r = .case_lead := by
+  decide
+
+/-- ELMI independence for memory v2: the verifier never reads episodes of earlier cases or the
+    cross-case counts, and proposes no graph edges. -/
+theorem sod_verifier_no_episodes :
+    ∀ c, permitted .verifier .episode_search c = false ∧
+      permitted .verifier .episode_reflect c = false ∧
+      permitted .verifier .graph_crosscase c = false ∧
+      permitted .verifier .graph_propose_edge c = false := by
   decide
 
 /-- The generated table and these theorems agree on its size. -/

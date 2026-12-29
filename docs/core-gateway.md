@@ -82,8 +82,10 @@ treated as the writer.
      - URL-encoded text and base64 or hex runs that decode to printable text are scanned again,
        two levels deep.
      - Spelled-out or transliterated ids are not caught (docs/security-review.md, finding 4).
-   The tool's `ToolSpec` comes from the catalog. Memory tools are the exception: their spec is
-   resolved per call from the `layer` argument (`core.memory.memory_tool_spec`).
+   The tool's `ToolSpec` comes from the catalog. Memory tools are the exception: the v1 tools'
+   spec is resolved per call from the `layer` argument (`core.memory.memory_tool_spec`), and
+   each memory v2 tool (`memory_facts`, `graph_*`, `episode_*`, `reference_*`) has one fixed
+   ToolGroup (`core.memory.memory_v2_tool_spec`, see docs/memory-v2.md).
 3. **Policy.** `policy.evaluate(principal, action, resource, context)` returns
    `Decision(allow, reasons)`. The reasons are the `@id`s of the policies that decided it, or
    `default-deny` when no permit matched.
@@ -118,7 +120,8 @@ treated as the writer.
      record, so it is filtered by the same rules.
    - `account_summary` returns aggregates, not records, and is not filtered. The counts
      `total_matching` and `total_counterparties` still count out-of-case rows.
-   - Memory results (`memory_search`, `memory_get`, `memory_write`) get every
+   - Memory results (`memory_search`, `memory_get`, `memory_write` and every memory v2 tool,
+     `gateway.is_memory_tool`) get every
      `<bank>:<account>` id outside the case and every other case's id redacted from every
      string. A `provenance` object from another case loses `case_id`, `agent_id`,
      `promoted_from` and `derived_from` (`core.memory.redact_payload`; the memory server does
@@ -161,6 +164,7 @@ PII. A hidden tool that gets called anyway is still checked, denied and audited.
 | `@id` | File | Rule |
 | - | - | - |
 | `draft-only` | `draft-only.cedar` | No agent may close an alert, file a report, or send anything outside the bank (actions `close_alert`, `file_report`, `send_external`). A person makes those decisions. |
+| `decision-groups` | `draft-only.cedar` | The same rule by tool group: a tool in `case_actions` or `communication` is denied whatever action it claims (so a decision tool mislabelled as `read` is still denied). |
 | `case-scope` | `case-scope.cedar` | Every account a call names must be in the case's account set (need-to-know). |
 | `no-pii-to-external` | `no-pii-external.cedar` | A tool tagged `external` (web search, news fetch) may not be called with arguments that look like customer data. |
 | `no-tipping-off` | `no-tipping-off.cedar` | No agent may use a tool that sends a message outside the bank (tags `external` + `communication`), with or without PII. This is deliberately stricter than the law: as FINTRAC describes PCMLTFA s.8, it bars informing anyone, including the client, of a suspicious transaction report's contents "if the intent is to prejudice a criminal investigation" (similar rules: UK POCA s.333A, EU AMLD art. 39). The policy blocks the channel instead of judging intent. |
@@ -172,7 +176,11 @@ PII. A hidden tool that gets called anyway is still checked, denied and audited.
 | `role-case-lead-read` / `-draft` | `roles.cedar` | Case lead: may read triage scores and evidence, and save the case draft. It never reads raw transactions. |
 | `role-screening-agent` | `roles.cedar` | Demo screening agent: sanctions lookups with `web_search`. |
 | `role-news-agent` | `roles.cedar` | Demo news agent: `web_search`, `news_fetch` (`no-pii-to-external` still applies). |
+| `role-obligations-read` | `roles.cedar` | Transaction analyst, case lead and verifier: may read the FINTRAC reporting duties (`reporting_obligations`). Nobody files (`draft-only`). |
+| `role-analytics` | `roles.cedar` | Transaction analyst and verifier: may read the six code-derived analytics tools. |
+| `role-pattern-specialist-analytics` | `roles.cedar` | Pattern specialist: may read the three shape tools (`case_timeline`, `flow_summary`, `structuring_scan`, group `analytics_patterns`). |
 | `memory-*` | `memory.cedar` | Memory layer rules (Phase 3, `docs/core-memory.md`). |
+| `memory-v2-*` | `memory-v2.cedar` | Memory v2 rules (entity graph, cross-case counts for the case lead only, episodes, reference corpus; `docs/memory-v2.md`, policy matrix there). |
 | (default deny) | `default-deny.cedar` | No policy, just a comment: Cedar denies anything no permit matches. Reported as `default-deny`. |
 
 **Roles.** The role is `principal.role`, the role signed into the agent's capability token (see
@@ -185,7 +193,7 @@ permit matches, so every call is denied by default. The roles are `case_lead`,
 
 **Tool catalog** (`policy.TOOL_CATALOG`). MCP schemas don't say what a tool does, so the catalog
 maps each tool name to a Cedar action, its tool groups, its tags, the arguments that hold
-account ids, and whether its results are filtered. It registers exactly the Phase 2 tools:
+account ids, and whether its results are filtered. It registers every non-memory tool:
 
 | Tool | Action | Groups | Tags | Filtered |
 | - | - | - | - | - |
@@ -194,6 +202,13 @@ account ids, and whether its results are filtered. It registers exactly the Phas
 | `list_evidence`, `get_evidence` | read | evidence | | yes |
 | `save_draft` | write_draft | drafts | | |
 | `triage_score` | read | triage | | |
+| `reporting_obligations` | read | obligations | | yes (defence in depth) |
+| `case_timeline` (`account`) | read | analytics, analytics_patterns | | no (server-scoped) |
+| `flow_summary` (`source`) | read | analytics, analytics_patterns | | no (server-scoped) |
+| `structuring_scan` (`account`) | read | analytics, analytics_patterns | | yes |
+| `counterparty_risk` (`account`) | read | analytics | | yes |
+| `normalise_amounts` | read | analytics | | yes |
+| `entity_owner` (`account`) | read | analytics | | no (server-scoped) |
 | `web_search` (demo) | read | external_research, screening | external | |
 | `news_fetch` (demo) | read | external_research | external | |
 
@@ -204,8 +219,9 @@ against Cedar).
 `file_report`, `send_email` and `notify_customer`, so that if an upstream ever offers one of
 them, the named rule (`draft-only`, `no-tipping-off`) denies it with a clear reason. A tool in
 neither list has no group, so Cedar denies it. Memory tools (`memory_search`, `memory_get`,
-`memory_write`) are resolved per call (see "What happens on each call", step 2). `tools/list` shows a memory tool if any
-memory layer is allowed for the role. To add a tool, add it to the catalog and, if a new role
+`memory_write`, and the v2 tools in `core.memory.MEMORY_V2_TOOLS`) are resolved by the gateway,
+not the catalog (see "What happens on each call", step 2). `tools/list` shows a v1 memory tool
+if any memory layer is allowed for the role, and a v2 tool if its one group is. To add a tool, add it to the catalog and, if a new role
 needs it, add a permit to `roles.cedar`.
 
 ## Running it
@@ -249,6 +265,13 @@ them checks that a signed hop passes and an unsigned one is rejected.
 
 ## Open items
 
+- **Case facts in the Cedar context are not plumbed yet.** The `reporting_obligations` result's
+  `duties_checked`, `open_duties` and `needs_human` (decision 1 of the 2026-12-29 wiring round:
+  only real open duties and judgement items count, `data_warnings` never do) are not read into
+  `context.case`, and there is no `recommend_low_priority` action. So the
+  `duty-blocks-low-priority` and `duties-must-be-checked` rules (docs/obligations-tool.md,
+  Integration step 3) are not written. Adding them needs schema fields on `Case`, the gateway
+  reading the obligations result (never an agent), and a new action.
 - **Aggregates are not filtered.** `account_summary`, `total_matching` and
   `total_counterparties` describe an in-case account's whole history, including activity with
   out-of-case accounts. That is the investigator's view of a customer's profile. Only records

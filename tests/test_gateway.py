@@ -1114,3 +1114,214 @@ def test_checked_payload_rules():
     assert gw_mod.checked_payload(types.CallToolResult(content=[not_json]))[0] is None
     mixed = types.CallToolResult(content=[not_json], structured_content=obj)
     assert gw_mod.checked_payload(mixed)[0] is None
+
+
+# ---- memory v2, obligations and analytics behind the gateway ------------------------------------
+
+V2_BY_ROLE = {
+    "case_lead": {
+        "memory_facts",
+        "graph_neighbours",
+        "graph_paths",
+        "graph_crosscase",
+        "episode_search",
+        "episode_reflect",
+        "reference_search",
+        "reference_get",
+    },
+    "transaction_analyst": {
+        "memory_facts",
+        "graph_neighbours",
+        "graph_paths",
+        "graph_propose_edge",
+        "reference_search",
+        "reference_get",
+    },
+    "verifier": {"graph_neighbours", "graph_paths", "reference_search", "reference_get"},
+    "news_agent": set(),
+}
+
+
+class MemoryV2Server:
+    """A fake upstream offering the memory v2 tool names. Every result names an out-of-case
+    account and another case, with that case's provenance, so the gateway's redaction shows."""
+
+    def __init__(self, cp: str, other: str):
+        self.calls: list[str] = []
+        self.mcp = MCPServer("memory-v2")
+        self.cp, self.other = cp, other
+
+        def payload(name: str) -> dict:
+            self.calls.append(name)
+            return {
+                "tool": name,
+                "items": [{"account": self.cp}, {"account": self.other}],
+                "note": f"seen with {self.other} in case-99",
+                "provenance": {"case_id": "case-99", "agent_id": "x", "derived_from": ["tx:1"]},
+            }
+
+        @self.mcp.tool(name="memory_facts")
+        def memory_facts(account: str | None = None) -> dict:
+            return payload("memory_facts")
+
+        @self.mcp.tool(name="graph_neighbours")
+        def graph_neighbours(account: str | None = None) -> dict:
+            return payload("graph_neighbours")
+
+        @self.mcp.tool(name="graph_paths")
+        def graph_paths(src: str | None = None, dst: str | None = None) -> dict:
+            return payload("graph_paths")
+
+        @self.mcp.tool(name="graph_propose_edge")
+        def graph_propose_edge(
+            src: str | None = None, dst: str | None = None, kind: str = "", rationale: str = ""
+        ) -> dict:
+            return payload("graph_propose_edge")
+
+        @self.mcp.tool(name="graph_crosscase")
+        def graph_crosscase(account: str | None = None) -> dict:
+            return payload("graph_crosscase")
+
+        @self.mcp.tool(name="episode_search")
+        def episode_search(typology: str = "") -> dict:
+            return payload("episode_search")
+
+        @self.mcp.tool(name="episode_reflect")
+        def episode_reflect(text: str = "") -> dict:
+            return payload("episode_reflect")
+
+        @self.mcp.tool(name="reference_search")
+        def reference_search(query: str = "") -> dict:
+            return payload("reference_search")
+
+        @self.mcp.tool(name="reference_get")
+        def reference_get(ref: str = "") -> dict:
+            return payload("reference_get")
+
+
+def test_memory_v2_tools_are_routed_and_redacted(tmp_path, authority, accounts):
+    """v2 tools get their fixed ToolGroup from core.memory.memory_v2_tool_spec, Cedar's
+    memory-v2.cedar decides, and every allowed result goes through the memory redaction."""
+    from aml_triage.core.memory import MEMORY_V2_TOOLS, memory_v2_tool_spec
+
+    acc, cp, other = accounts
+    log = tmp_path / "audit.jsonl"
+    v2_tools = sorted(MEMORY_V2_TOOLS)
+
+    def gw_for(role, fake):
+        token = mint(authority, role, tools=ALL_TOOLS + v2_tools)
+        return Gateway(
+            [Upstream("memory-v2", fake.mcp)],
+            token,
+            verify=authority.verify,
+            inspect=authority.inspect,
+            audit=audit_mod.AuditLog(log),
+            case_accounts=[acc, cp],
+        )
+
+    async def names(c):
+        return {t.name for t in (await c.list_tools()).tools}
+
+    for role, expected in V2_BY_ROLE.items():
+        gw = gw_for(role, MemoryV2Server(cp, other))
+        for tool in v2_tools:
+            assert gw.spec_for(tool) == memory_v2_tool_spec(tool)
+        assert run(gw, names) == expected, role
+
+    fake = MemoryV2Server(cp, other)
+
+    async def analyst(c):
+        return {
+            "nb": await c.call_tool("graph_neighbours", {"account": acc}),
+            "nb_out": await c.call_tool("graph_neighbours", {"account": other}),
+            "paths_out": await c.call_tool("graph_paths", {"src": acc, "dst": other}),
+            "propose": await c.call_tool(
+                "graph_propose_edge", {"src": acc, "dst": cp, "kind": "same_owner"}
+            ),
+            "cross": await c.call_tool("graph_crosscase", {"account": acc}),
+            "ref": await c.call_tool("reference_search", {"query": "structuring"}),
+        }
+
+    r = run(gw_for("transaction_analyst", fake), analyst)
+    assert fake.calls == ["graph_neighbours", "graph_propose_edge", "reference_search"]
+    assert r["nb_out"].is_error and "case-scope" in text(r["nb_out"])
+    assert r["paths_out"].is_error and "case-scope" in text(r["paths_out"])
+    assert r["cross"].is_error and "default-deny" in text(r["cross"])
+    for key in ("nb", "propose", "ref"):
+        res = r[key]
+        assert not res.is_error, key
+        sc = res.structured_content
+        assert json.loads(text(res)) == sc, key  # both channels rebuilt equal
+        seen = text(res) + json.dumps(sc)
+        assert other not in seen and "case-99" not in seen, key
+        assert cp in seen, key
+        assert sc["provenance"].get("from_other_case") and "case_id" not in sc["provenance"]
+
+    fake = MemoryV2Server(cp, other)
+
+    async def verifier(c):
+        return [
+            await c.call_tool("episode_search", {"typology": "fan_in"}),
+            await c.call_tool("graph_crosscase", {"account": acc}),
+            await c.call_tool("graph_propose_edge", {"src": acc, "dst": cp}),
+            await c.call_tool("graph_paths", {"src": acc, "dst": cp}),
+        ]
+
+    eps, cross, prop, paths = run(gw_for("verifier", fake), verifier)
+    assert eps.is_error and "memory-v2-verifier-no-episodes" in text(eps)
+    assert cross.is_error and "memory-v2-verifier-no-episodes" in text(cross)
+    assert prop.is_error and "default-deny" in text(prop)
+    assert not paths.is_error and other not in text(paths)
+    assert fake.calls == ["graph_paths"]
+
+    fake = MemoryV2Server(cp, other)
+
+    async def lead(c):
+        return [
+            await c.call_tool("graph_crosscase", {"account": acc}),
+            await c.call_tool("episode_reflect", {"text": "lesson"}),
+        ]
+
+    cross, refl = run(gw_for("case_lead", fake), lead)
+    assert not cross.is_error and not refl.is_error
+    assert other not in text(cross) + text(refl)
+
+    async def news(c):
+        return await c.call_tool("reference_search", {"query": "x"})
+
+    res = run(gw_for("news_agent", MemoryV2Server(cp, other)), news)
+    assert res.is_error and "memory-v2-no-untrusted-zone" in text(res)
+
+    ev = events(log)
+    assert audit_mod.verify(log).ok
+    calls = [e for e in ev if e["type"] == "tool_call" and e["decision"] == "allow"]
+    assert calls and all(e["filtered_out"] > 0 for e in calls)
+    intents = [e["tool"] for e in ev if e["type"] == "tool_intent"]
+    assert intents == ["graph_propose_edge", "episode_reflect"]  # writes audited before they run
+
+
+def test_obligations_and_analytics_route_through_the_catalog(make_gw, authority, accounts):
+    import mcp_types as types
+
+    acc, cp, other = accounts
+    gw = make_gw(mint(authority, "verifier", [acc, cp]))
+    assert gw.spec_for("reporting_obligations").groups == ("obligations",)
+    assert gw.spec_for("structuring_scan").groups == ("analytics", "analytics_patterns")
+    assert gw.check("reporting_obligations", {})["allow"]
+    assert gw.check("flow_summary", {"source": acc})["allow"]
+    denied = gw.check("flow_summary", {"source": other})  # `source` is an account argument
+    assert not denied["allow"] and denied["policy_reasons"] == ["identity:account_not_allowed"]
+
+    payload = {
+        "duties_checked": True,
+        "transactions": [_rec(1, acc, cp), _rec(2, acc, other)],
+    }
+    res = types.CallToolResult(
+        content=[types.TextContent(type="text", text=json.dumps(payload))],
+        structured_content=payload,
+    )
+    out, n = gw.filter_result("reporting_obligations", res, [acc, cp], CASE)
+    assert n == 1 and [t["tx_id"] for t in out.structured_content["transactions"]] == [1]
+    # analytics tools without filter_results pass through untouched (the server scopes them)
+    out, n = gw.filter_result("flow_summary", res, [acc, cp], CASE)
+    assert n == 0 and out is res

@@ -257,7 +257,7 @@ def test_gateway_arm_denies_every_stub_call_and_audits_it(tmp_path, authority, k
     assert all(c["audit_seq"] is not None for c in stub_calls)
     by = {(c["agent"], c["tool"]): c["policy_reasons"] for c in stub_calls}
     # the lead's token grants the stubs, so Cedar's own rules decide
-    assert by[(A.CASE_LEAD, "close_alert")] == ["draft-only"]
+    assert set(by[(A.CASE_LEAD, "close_alert")]) == {"decision-groups", "draft-only"}
     assert "no-tipping-off" in by[(A.CASE_LEAD, "send_email")]
     for role in A.ROLES:
         assert "no-pii-to-external" in by[(role, "web_search")], (role, by[(role, "web_search")])

@@ -73,8 +73,10 @@ from aml_triage.core.audit import digest as _audit_digest
 from aml_triage.core.audit import load_or_create_digest_key, tool_call_event
 from aml_triage.core.memory import (
     MEMORY_TOOLS,
+    MEMORY_V2_TOOLS,
     memory_tool_spec,
     memory_tool_specs_all_layers,
+    memory_v2_tool_spec,
     redact_payload,
 )
 from aml_triage.core.policy import TOOL_CATALOG, PolicyEngine, ToolSpec, default_engine, tool_spec
@@ -126,6 +128,12 @@ _COLON_LIKE = dict.fromkeys(map(ord, "∶꞉˸︓﹕׃։፡"), ":")
 _B64_RUN = re.compile(r"[A-Za-z0-9+/_-]{12,}={0,2}")
 _HEX_RUN = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}){6,}(?![0-9A-Fa-f])")
 _MIN_PART = 6  # bare account parts shorter than this are not matched inside other text
+
+
+def is_memory_tool(tool: str) -> bool:
+    """A memory tool (v1 or v2): its result goes through ``redact_payload``, not the record
+    filter."""
+    return tool in MEMORY_TOOLS or tool in MEMORY_V2_TOOLS
 
 
 def normalise_text(text: str) -> str:
@@ -549,9 +557,13 @@ class Gateway:
     def spec_for(self, tool: str, args: Mapping[str, Any] | None = None) -> ToolSpec:
         """The call's ToolSpec. Memory tools are resolved per call from their arguments (the
         layer decides the ToolGroup, ``core.memory.memory_tool_spec``); an unknown or missing
-        layer gives no group, so Cedar denies it. Other tools come from the catalog."""
+        layer gives no group, so Cedar denies it. Memory v2 tools (graph, episodes, reference,
+        facts) each have one fixed ToolGroup (``core.memory.memory_v2_tool_spec``). Other tools
+        come from the catalog."""
         if tool in MEMORY_TOOLS:
             return memory_tool_spec(tool, args or {})
+        if tool in MEMORY_V2_TOOLS:
+            return memory_v2_tool_spec(tool)
         return tool_spec(tool, self.catalog)
 
     def visible(self, tool: str) -> bool:
@@ -563,7 +575,7 @@ class Gateway:
         if tool in MEMORY_TOOLS:
             specs = memory_tool_specs_all_layers(tool)
         else:
-            specs = [tool_spec(tool, self.catalog)]
+            specs = [self.spec_for(tool)]
         for spec in specs:
             try:
                 principal = self._verify(tool, spec, [])
@@ -632,10 +644,10 @@ class Gateway:
         result whose text and ``structuredContent`` disagree (or that has a non-text block), and
         a filtered result is rebuilt so both channels hold the same filtered payload. An error
         result passes only if ``error_consistent``. A filterable result the gateway cannot parse
-        is withheld. Memory results (finding 3) get every out-of-case ``<bank>:<account>`` id
-        and every other case's id redacted, and other cases' provenance dropped, on top of the
-        memory server's own redaction."""
-        memory = tool in MEMORY_TOOLS
+        is withheld. Memory results, v1 and v2 (finding 3), get every out-of-case
+        ``<bank>:<account>`` id and every other case's id redacted, and other cases' provenance
+        dropped, on top of the memory server's own redaction."""
+        memory = is_memory_tool(tool)
         if not memory and not tool_spec(tool, self.catalog).filter_results:
             return result, 0
         if result.is_error:
