@@ -19,6 +19,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from aml_triage.service import events as ev
+from aml_triage.service.decisions import DecisionLog
 from aml_triage.service.runs import RunManager
 
 REPO = Path(__file__).resolve().parents[3]
@@ -57,6 +58,7 @@ def create_app(
     recorded: Path | str | None = DEFAULT_RECORDED,
 ) -> Starlette:
     recorded_dir = Path(recorded) if recorded else None
+    decisions = DecisionLog(Path(manager.store) / "decisions.jsonl")
 
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette):
@@ -86,8 +88,11 @@ def create_app(
         offset = _int(request.query_params.get("offset"), 0, 0, max(0, len(q.items)))
         items = []
         recorded_for = getattr(manager.runner, "recorded_alerts", lambda: {})()
+        states = decisions.states()
+        by_alert = decisions.states_by_alert()
         for it in q.items[offset : offset + limit]:
             st = manager.status_of(int(it["alert_tx"])) or {}
+            dec = states.get(str(st.get("case_id"))) or by_alert.get(int(it["alert_tx"])) or {}
             items.append(
                 {
                     **it,
@@ -95,6 +100,8 @@ def create_app(
                     "run_id": st.get("run_id"),
                     "case_id": st.get("case_id"),
                     "recorded": int(it["alert_tx"]) in recorded_for,
+                    "decision": (dec.get("decision") or {}).get("decision"),
+                    "assignee": dec.get("assignee"),
                 }
             )
         return JSONResponse(
@@ -184,12 +191,14 @@ def create_app(
                     "finished_at": e.get("generated_at"),
                 }
             )
+        states = decisions.states()
+        for c in cases:
+            st = states.get(c["case_id"]) or {}
+            c["decision"] = (st.get("decision") or {}).get("decision")
+            c["assignee"] = st.get("assignee")
         return JSONResponse({"cases": cases})
 
-    async def get_case(request: Request) -> Response:
-        cid = request.path_params["case_id"]
-        if not _ID_RE.match(cid):
-            return _err(404, "no such case")
+    def find_bundle(cid: str) -> dict[str, Any] | None:
         bundle = manager.case_bundle(cid)
         if bundle is None:
             for e in _recorded_index(recorded_dir):
@@ -198,6 +207,13 @@ def create_app(
                     if f.parent == recorded_dir.resolve() and f.is_file():
                         bundle = json.loads(f.read_text())
                     break
+        return bundle
+
+    async def get_case(request: Request) -> Response:
+        cid = request.path_params["case_id"]
+        if not _ID_RE.match(cid):
+            return _err(404, "no such case")
+        bundle = find_bundle(cid)
         if bundle is None:
             run = manager.find(cid)
             if run is not None and not run.done:
@@ -206,6 +222,46 @@ def create_app(
         if ev.find_forbidden(bundle):
             return _err(500, "case bundle failed the label check; not served")
         return JSONResponse(bundle)
+
+    async def case_decisions(request: Request) -> Response:
+        """GET: the analyst's decisions on a case file; POST: record one (docs/workspace-app.md)."""
+        cid = request.path_params["case_id"]
+        if not _ID_RE.match(cid):
+            return _err(404, "no such case")
+        bundle = find_bundle(cid)
+        if bundle is None:
+            return _err(404, "no such case file")
+        if request.method == "POST":
+            try:
+                body = await request.json()
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return _err(400, "body must be JSON")
+            if not isinstance(body, dict):
+                return _err(400, "body must be a JSON object")
+            case = bundle.get("case") or {}
+            try:
+                decisions.record(
+                    cid,
+                    decision=body.get("decision"),
+                    analyst=body.get("analyst"),
+                    note=body.get("note", ""),
+                    alert_tx=(case.get("alert") or {}).get("tx_id"),
+                    draft_recommendation=ev.safe_recommendation(case.get("recommendation")),
+                )
+            except ValueError as exc:
+                return _err(400, str(exc))
+        records = decisions.records(cid)
+        return JSONResponse(
+            {
+                "case_id": cid,
+                **decisions.state(cid),
+                "records": [
+                    {k: r.get(k) for k in ("seq", "ts", "decision", "analyst", "note")}
+                    for r in records
+                ],
+                "log_verified": decisions.verified(),
+            }
+        )
 
     async def review(request: Request) -> Response:
         if manager.review == "none":
@@ -236,6 +292,7 @@ def create_app(
         Route("/api/runs/{key}/review", review, methods=["POST"]),
         Route("/api/cases", list_cases),
         Route("/api/cases/{case_id}", get_case),
+        Route("/api/cases/{case_id}/decisions", case_decisions, methods=["GET", "POST"]),
         Route("/api/cases/{key}/events", run_events),
     ]
     if ui_dist is not None and Path(ui_dist).is_dir():

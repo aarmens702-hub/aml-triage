@@ -37,6 +37,9 @@ export interface QueueItem {
   run_id: string | null;
   case_id: string | null;
   recorded: boolean;
+  /** the analyst's latest call on the case file, if any */
+  decision?: AnalystDecision | null;
+  assignee?: string | null;
 }
 
 export interface QueuePage {
@@ -70,6 +73,29 @@ export interface CaseEntry {
   typology?: string | null;
   replay_of: string | null;
   finished_at: string | null;
+  decision?: AnalystDecision | null;
+  assignee?: string | null;
+}
+
+/** The analyst's own call on a case file (service/decisions.py); the agents only draft. */
+export type AnalystDecision = "escalate" | "no_further_action";
+export type DecisionKind = AnalystDecision | "assign" | "note";
+
+export interface DecisionRecord {
+  seq: number;
+  ts: string;
+  decision: DecisionKind;
+  analyst: string;
+  note: string;
+}
+
+export interface DecisionState {
+  case_id: string;
+  decision: { decision: AnalystDecision; analyst: string; ts: string; note: string } | null;
+  assignee: string | null;
+  n_records: number;
+  records: DecisionRecord[];
+  log_verified: boolean;
 }
 
 async function json<T>(res: Response): Promise<T> {
@@ -113,3 +139,13 @@ export const submitReview = (runId: string, decision: string, approver: string, 
   }).then((r) => json<RunInfo>(r));
 
 export const eventsUrl = (runId: string) => `api/runs/${encodeURIComponent(runId)}/events`;
+
+export const getDecisions = (caseId: string) =>
+  fetch(`api/cases/${encodeURIComponent(caseId)}/decisions`).then((r) => json<DecisionState>(r));
+
+export const recordDecision = (caseId: string, decision: DecisionKind, analyst: string, note: string) =>
+  fetch(`api/cases/${encodeURIComponent(caseId)}/decisions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ decision, analyst, note }),
+  }).then((r) => json<DecisionState>(r));

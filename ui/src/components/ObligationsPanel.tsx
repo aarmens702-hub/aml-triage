@@ -7,29 +7,25 @@ const SHOW = 8;
 const cad = (v: number | null): string =>
   v == null ? "–" : `CAD ${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 
-function statusChip(o: NonNullable<Bundle["case"]["obligations"]>) {
-  if (!o.duties_checked) return <span className="chip chip-bad">duties not checked</span>;
-  if ((o.open_duties ?? 0) > 0) return <span className="chip chip-warn">{pretty(o.status) || "obligations found"}</span>;
-  return <span className="chip chip-ok">{pretty(o.status) || "no open duties"}</span>;
-}
-
 function DutyRow({ d, onSelectAccount }: { d: Duty; onSelectAccount: (id: string) => void }) {
   return (
     <tr>
-      <td className="mono" title={d.cite ?? ""}>{d.duty ?? "?"}</td>
+      <td title={d.cite ?? ""}>{d.duty ?? "?"}</td>
       <td>
         {d.party ? (
           <button className="linkish mono" title={d.party} onClick={() => onSelectAccount(d.party as string)}>
             {shortAcct(d.party)}
           </button>
         ) : <span className="muted">–</span>}
-        {d.party_role ? <span className="muted small"> {pretty(d.party_role)}</span> : null}
-        {d.alert_party ? <> <span className="chip chip-alert">alert party</span></> : null}
-        {d.covers_alert ? <> <span className="chip chip-alert">includes the alert</span></> : null}
+        {d.party_role ? <span className="faint"> {pretty(d.party_role)}</span> : null}
+      </td>
+      <td>
+        {d.alert_party ? "Alert party" : <span className="muted">Other case account</span>}
+        {d.covers_alert ? <span className="muted">, includes the alert</span> : null}
       </td>
       <td className="num" title={d.transaction_ids.map((t) => `tx:${t}`).join(" ")}>{d.n_tx}</td>
-      <td className="num">{cad(d.total_cad)}</td>
-      <td className="mono small">{d.deadline ?? "–"}</td>
+      <td className="num strong">{cad(d.total_cad)}</td>
+      <td className="nowrap">{d.deadline ?? "–"}</td>
     </tr>
   );
 }
@@ -43,117 +39,80 @@ export function ObligationsPanel({ bundle, onSelectAccount }: {
   const [all, setAll] = useState(false);
   const duties = o?.duties ?? [];
   const shown = all ? duties : duties.slice(0, SHOW);
+  const head = (
+    <div className="section-h">
+      <h2>Reporting duties</h2>
+    </div>
+  );
+  if (!o) {
+    return <section className="section">{head}<p className="muted" style={{ margin: 0 }}>Not checked in this case file (recorded before the duty check was part of the workflow).</p></section>;
+  }
   return (
-    <section className="panel obligations" aria-labelledby="obl-h">
-      <div className="panel-head">
-        <h2 id="obl-h">Obligations</h2>
-        <span className="muted small">duty check: rules as code, no model</span>
-        {o ? statusChip(o) : null}
-      </div>
-      {!o ? (
-        <p className="muted small">
-          No duty check in this case file (it was recorded before the duty check ran in the
-          workflow).
-        </p>
-      ) : (
+    <section className="section">
+      {head}
+      {o.error ? <p className="bad" style={{ marginTop: 0 }}>The duty check failed: {o.error}</p> : null}
+      {!o.duties_checked ? <p className="bad" style={{ marginTop: 0 }}>Duties were not checked.</p> : null}
+      <dl className="kv" style={{ marginBottom: 16 }}>
+        <dt>Alert's parties</dt>
+        <dd>{o.open_duties ?? 0} open, {o.needs_human_count ?? 0} to review</dd>
+        {o.case_set_open_duties != null ? <>
+          <dt>Other accounts</dt>
+          <dd className="muted">{o.case_set_open_duties} open, {o.case_set_needs_human ?? 0} to review (routine, not part of this decision)</dd>
+        </> : null}
+        {o.n_data_warnings ? <><dt>Data warnings</dt><dd>{o.n_data_warnings}</dd></> : null}
+      </dl>
+      {duties.length ? (
         <>
-          {o.error ? <p className="bad small">The duty check failed: {o.error}</p> : null}
-          <div className="tiles">
-            <div className="tile">
-              <div className="tile-label">Open duties (alert)</div>
-              <div className="tile-value">{o.open_duties ?? "–"}</div>
-              <div className="tile-sub">
-                {o.case_set_open_duties != null
-                  ? `+ ${o.case_set_open_duties} on other case accounts (routine, not this alert's decision)`
-                  : o.n_alert_party_duties != null
-                    ? `${o.n_alert_party_duties} on the alert's parties`
-                    : "reporting duties"}
-              </div>
-            </div>
-            <div className="tile">
-              <div className="tile-label">Need a human</div>
-              <div className="tile-value">{o.needs_human_count ?? "–"}</div>
-              <div className="tile-sub">
-                {o.case_set_needs_human != null
-                  ? `judgement groups on the alert's parties (+ ${o.case_set_needs_human} elsewhere)`
-                  : "judgement items"}
-              </div>
-            </div>
-            <div className="tile">
-              <div className="tile-label">Data warnings</div>
-              <div className="tile-value">{o.n_data_warnings ?? "–"}</div>
-              <div className="tile-sub">inputs the rules lacked</div>
-            </div>
+          <div className="table-wrap">
+            <table className="table compact duties">
+              <thead>
+                <tr><th>Duty</th><th>Party</th><th>Whose</th><th className="num">Payments</th><th className="num">Total</th><th>Due</th></tr>
+              </thead>
+              <tbody>
+                {shown.map((d, i) => <DutyRow key={`${d.cite ?? ""}-${i}`} d={d} onSelectAccount={onSelectAccount} />)}
+              </tbody>
+            </table>
           </div>
-
-          {duties.length ? (
-            <>
-              <div className="subhead">
-                <h3>Duties</h3>
-                <span className="muted small">
-                  alert's parties first · {duties.length < (o.open_duties ?? 0)
-                    ? `${duties.length} of ${o.open_duties} in this file`
-                    : `${duties.length}`}
-                </span>
-              </div>
-              <div className="table-wrap">
-                <table className="table duties">
-                  <thead>
-                    <tr><th>Duty</th><th>Party</th><th className="num">Tx</th><th className="num">Total</th><th>Due</th></tr>
-                  </thead>
-                  <tbody>
-                    {shown.map((d, i) => <DutyRow key={`${d.cite ?? ""}-${i}`} d={d} onSelectAccount={onSelectAccount} />)}
-                  </tbody>
-                </table>
-              </div>
-              {duties.length > SHOW ? (
-                <button className="btn ghost small" onClick={() => setAll((v) => !v)}>
-                  {all ? "Show fewer" : `Show all ${duties.length}`}
-                </button>
-              ) : null}
-            </>
+          {duties.length > SHOW ? (
+            <button className="btn small" style={{ marginTop: 10 }} onClick={() => setAll((v) => !v)}>
+              {all ? "Show fewer" : `Show all ${duties.length}${duties.length < (o.open_duties ?? 0) ? ` of ${o.open_duties}` : ""}`}
+            </button>
           ) : null}
-
-          {o.needs_human?.length ? (
-            <>
-              <div className="subhead"><h3>Needs a human</h3></div>
-              <ul className="issues">
-                {o.needs_human.map((g, i) => (
-                  <li key={i} className="issue sev-medium">
-                    <span className="sev">{g.n_items}</span>
-                    <div>
-                      <div><strong>{pretty(g.kind) || "item"}</strong>{g.reason ? `: ${g.reason}` : ""}</div>
-                      <div className="muted small">
-                        {g.n_items} item{g.n_items === 1 ? "" : "s"} · {g.n_tx} transaction{g.n_tx === 1 ? "" : "s"}
-                        {g.covers_alert ? " · includes the alert" : ""}
-                      </div>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : null}
-
-          {o.data_warnings?.length ? (
-            <>
-              <div className="subhead"><h3>Data warnings</h3></div>
-              <ul className="plain small">
-                {o.data_warnings.map((w, i) => (
-                  <li key={i}>
-                    <span className="warn">{pretty(w.kind) || "warning"}</span>
-                    {w.reason ? <span className="muted"> · {pretty(w.reason)}</span> : null}
-                    {w.n_tx ? <span className="muted"> · {w.n_tx} transaction{w.n_tx === 1 ? "" : "s"}</span> : null}
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : null}
-          {o.not_evaluated?.length ? (
-            <p className="muted small">Not evaluated by the rules: {o.not_evaluated.map(pretty).join(", ")}.</p>
-          ) : null}
-          <p className="muted small">The duty check lists duties for a person to weigh. Filing is a human decision.</p>
         </>
-      )}
+      ) : null}
+      {o.needs_human?.length ? (
+        <>
+          <div className="sources-h">Needs review</div>
+          <ul className="issues">
+            {o.needs_human.map((g, i) => (
+              <li key={i} className="issue">
+                <div style={{ color: "var(--fg)" }}><span className="strong">{pretty(g.kind) || "Item"}.</span> {g.reason ?? ""}</div>
+                <div className="faint small">
+                  {g.n_items} item{g.n_items === 1 ? "" : "s"}, {g.n_tx} payment{g.n_tx === 1 ? "" : "s"}
+                  {g.covers_alert ? ", includes the alert" : ""}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {o.data_warnings?.length ? (
+        <>
+          <div className="sources-h">Data warnings</div>
+          <ul className="plain">
+            {o.data_warnings.map((w, i) => (
+              <li key={i}>
+                {pretty(w.kind) || "Warning"}
+                {w.reason ? <span className="muted">: {pretty(w.reason)}</span> : null}
+                {w.n_tx ? <span className="faint"> ({w.n_tx} payment{w.n_tx === 1 ? "" : "s"})</span> : null}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {o.not_evaluated?.length ? (
+        <p className="faint small">Not evaluated: {o.not_evaluated.map(pretty).join(", ")}.</p>
+      ) : null}
     </section>
   );
 }

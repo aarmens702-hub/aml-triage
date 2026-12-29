@@ -51,4 +51,37 @@ export function txReceived(t: Tx): string | null {
   return money(t.amount_received, t.receiving_currency);
 }
 
-export const pretty = (s: string | null | undefined): string => (s ?? "").replaceAll("_", " ");
+/** "case_lead" -> "case lead"; a one-call hop "case_lead:duty-check" -> "case lead (duty check)". */
+export const pretty = (s: string | null | undefined): string => {
+  const hop = /^([a-z_]+):([a-z-]+)$/.exec(s ?? "");
+  if (hop) return `${(hop[1] ?? "").replaceAll("_", " ")} (${(hop[2] ?? "").replaceAll("-", " ")})`;
+  return (s ?? "").replaceAll("_", " ");
+};
+
+/** A re-ranker percentile as the share of alerts it beats: 99.6 -> "Top 1%". */
+export function topShare(pctl: number | null | undefined): string {
+  if (pctl == null) return "–";
+  const share = 100 - pctl;
+  return share < 1 ? "Top 1%" : `Top ${Math.ceil(share)}%`;
+}
+
+/** "2022-09-10 00:52" -> "Sep 10, 00:52" */
+export function shortDate(ts: string | null | undefined): string {
+  if (!ts) return "";
+  const d = new Date(ts.replace(" ", "T"));
+  if (Number.isNaN(d.getTime())) return ts;
+  return `${d.toLocaleString("en-US", { month: "short", day: "numeric" })}, ${ts.slice(11, 16)}`;
+}
+
+/** "2022-09-10 00:52" -> "Sep 10, 2022, 00:52" */
+export function longDate(ts: string | null | undefined): string {
+  if (!ts) return "";
+  const d = new Date(ts.replace(" ", "T"));
+  if (Number.isNaN(d.getTime())) return ts;
+  return `${d.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric" })}, ${ts.slice(11, 16)}`;
+}
+
+export const DECISION_LABEL: Record<string, string> = {
+  escalate: "Escalated",
+  no_further_action: "No further action",
+};

@@ -763,3 +763,70 @@ def test_graph_runner_adds_duty_check_counts(tmp_path):
     }
     assert ev.clean_payload(got[-1])["obligations"]["open_duties"] == 5
     assert obligations_from_facts({})["status"] == "not_checked"
+
+
+# ---- analyst decisions (always on) --------------------------------------------------------------
+
+
+def test_analyst_decisions_are_recorded_in_a_hash_chain(replay_client, tmp_path):
+    c, mgr = replay_client
+    cid = c.get("/api/cases").json()["cases"][0]["case_id"]
+    url = f"/api/cases/{cid}/decisions"
+    assert c.get(url).json() == {
+        "case_id": cid,
+        "decision": None,
+        "assignee": None,
+        "n_records": 0,
+        "records": [],
+        "log_verified": True,
+    }
+    assert (
+        c.post(url, json={"decision": "assign", "analyst": "ana-1"}).json()["assignee"] == "ana-1"
+    )
+    r = c.post(url, json={"decision": "escalate", "analyst": "ana-1", "note": "funds pass through"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["decision"]["decision"] == "escalate" and body["decision"]["analyst"] == "ana-1"
+    assert body["decision"]["draft_recommendation"] in (
+        "escalate_for_review",
+        "low_priority_for_review",
+    )
+    assert [x["decision"] for x in body["records"]] == ["assign", "escalate"]
+    assert body["log_verified"] is True
+    # a later call replaces the earlier one; the history stays
+    body = c.post(url, json={"decision": "no_further_action", "analyst": "ana-2"}).json()
+    assert body["decision"]["decision"] == "no_further_action" and body["n_records"] == 3
+    listed = {x["case_id"]: x for x in c.get("/api/cases").json()["cases"]}
+    assert listed[cid]["decision"] == "no_further_action" and listed[cid]["assignee"] == "ana-1"
+    # the queue row for the case's alert shows it too
+    alert = listed[cid]["alert_tx"]
+    rows = {i["alert_tx"]: i for i in c.get("/api/queue").json()["items"]}
+    if alert in rows:
+        assert rows[alert]["decision"] == "no_further_action"
+    # the log is a verifiable chain: editing a line breaks it
+    log = Path(mgr.store) / "decisions.jsonl"
+    lines = log.read_text().splitlines()
+    lines[1] = lines[1].replace("escalate", "no_further_action")
+    log.write_text("\n".join(lines) + "\n")
+    assert c.get(url).json()["log_verified"] is False
+
+
+def test_analyst_decision_validation(replay_client):
+    c, _ = replay_client
+    cid = c.get("/api/cases").json()["cases"][0]["case_id"]
+    url = f"/api/cases/{cid}/decisions"
+    assert c.post(url, json={"decision": "file_str", "analyst": "a"}).status_code == 400
+    assert c.post(url, json={"decision": "escalate", "analyst": "a b"}).status_code == 400
+    assert c.post(url, json={"decision": "note", "analyst": "a", "note": " "}).status_code == 400
+    assert (
+        c.post(url, json={"decision": "note", "analyst": "a", "note": "x" * 2001}).status_code
+        == 400
+    )
+    assert c.post(url, content=b"not json").status_code == 400
+    assert (
+        c.post(
+            "/api/cases/no-such-case/decisions", json={"decision": "escalate", "analyst": "a"}
+        ).status_code
+        == 404
+    )
+    assert c.get(url).json()["n_records"] == 0

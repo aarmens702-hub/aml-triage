@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, Bundle, DelegationEvent, Token, ToolCallEvent, TraceEvent } from "../bundle";
-import { pretty, secs, shortAcct } from "../format";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import type { Agent, Bundle, Token, TraceEvent } from "../bundle";
+import { pretty, shortAcct } from "../format";
 
 interface Props {
   bundle: Bundle;
@@ -16,26 +16,13 @@ interface Props {
   live?: boolean;
 }
 
-function Chain({ chain }: { chain: string[] }) {
-  return (
-    <span className="chain" title={`token chain: ${chain.join(" → ")}`}>
-      {chain.map((c, i) => (
-        <span key={i} className={i === chain.length - 1 ? "hop last" : "hop"}>
-          {i > 0 ? <span className="arrow" aria-hidden>→</span> : null}
-          {pretty(c)}
-        </span>
-      ))}
-    </span>
-  );
-}
-
 function tokenSummary(t: Token): string {
   const parts = [`${t.tools.length} tool${t.tools.length === 1 ? "" : "s"}`];
   if (t.read_only != null) parts.push(t.read_only ? "read-only" : "can write drafts");
   if (t.n_accounts != null) parts.push(`${t.n_accounts} accounts`);
-  if (t.hop_signed != null) parts.push(t.hop_signed ? "signed hop ✓" : "unsigned hop");
+  if (t.hop_signed != null) parts.push(t.hop_signed ? "signed" : "unsigned");
   if (t.expires_at) parts.push(`expires ${t.expires_at.slice(11, 16)}Z`);
-  return parts.join(" · ");
+  return parts.join(", ");
 }
 
 function argText(args: Record<string, string | number | null>): string {
@@ -45,84 +32,55 @@ function argText(args: Record<string, string | number | null>): string {
     .join(", ");
 }
 
-function ToolRow({ e, onSelectTx }: { e: ToolCallEvent; onSelectTx: (id: number) => void }) {
-  const denied = e.decision === "deny";
-  return (
-    <>
-      <div className="ev-main">
-        <Chain chain={e.chain} />
-        <code className="tool">
-          {e.tool}({argText(e.args)})
-        </code>
-        <span className={`chip ${denied ? "chip-deny" : "chip-ok"}`}>{denied ? "DENIED" : "allow"}</span>
-        {!denied && e.is_error ? (
-          <span className="chip chip-warn" title="The gateway allowed the call; the tool returned an error">
-            tool error
-          </span>
-        ) : null}
-        {e.audit_seq != null ? <span className="muted small mono">audit #{e.audit_seq}</span> : null}
-        {e.audit_match === "mismatch" ? <span className="chip chip-bad">span ≠ audit</span> : null}
-      </div>
-      {denied && e.denial ? (
-        <div className="denial">
-          {e.denial.map((d) => (
-            <div key={d.rule}>
-              <strong className="mono">{d.rule}: denied</strong> · {d.reason}
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {!denied && (e.returned_tx_ids.length > 0 || e.returned_accounts.length > 0) ? (
-        <div className="returned small">
-          returned{" "}
-          {e.returned_tx_ids.slice(0, 8).map((id) => (
-            <button key={id} className="linkish mono" onClick={(ev) => { ev.stopPropagation(); onSelectTx(id); }}>
-              {id}
-            </button>
-          ))}
-          {e.returned_tx_ids.length > 8 ? <span className="muted"> +{e.returned_tx_ids.length - 8}</span> : null}
-          {e.returned_accounts.length ? (
-            <span className="muted"> · {e.returned_accounts.length} accounts</span>
-          ) : null}
-          {e.truncated ? <span className="muted"> · truncated</span> : null}
-        </div>
-      ) : null}
-    </>
-  );
+/** Elapsed time as m:ss from the start of the investigation. */
+function clock(ms: number | null | undefined): string {
+  if (ms == null) return "";
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-function DelegationRow({ e }: { e: DelegationEvent }) {
-  return (
-    <div className="ev-main">
-      {e.kind === "agent_start" ? (
-        <span><strong>{pretty(e.target)}</strong> starts the case</span>
-      ) : (
-        <span>
-          <strong>{pretty(e.agent_id)}</strong> delegates to <strong>{pretty(e.target)}</strong>
-        </span>
-      )}
-      <span className="muted small" title={e.token.tools.join(", ")}>{tokenSummary(e.token)}</span>
-    </div>
-  );
-}
+/** The acting agent: the last hop of the token chain ("case lead → verifier" acts as verifier). */
+const actor = (e: TraceEvent): string =>
+  e.kind === "tool_call" ? pretty(e.chain[e.chain.length - 1] ?? e.agent_id) : pretty(e.agent_id);
 
 function EventRow({ e, current, onClick, onSelectTx }: {
   e: TraceEvent; current: boolean; onClick: () => void; onSelectTx: (id: number) => void;
 }) {
   const denied = e.kind === "tool_call" && e.decision === "deny";
   const cls = ["ev", `ev-${e.kind}`, denied ? "ev-denied" : "", current ? "ev-current" : ""].join(" ");
+  let what: ReactNode = null;
+  let sub: ReactNode = null;
+  if (e.kind === "tool_call") {
+    const ids = e.returned_tx_ids;
+    what = <><span className="strong">{actor(e)}</span> called <code>{e.tool}({argText(e.args)})</code>
+      {denied ? <span className="bad"> (denied)</span> : e.is_error ? <span className="warn"> (tool error)</span> : null}
+      {e.audit_match === "mismatch" ? <span className="bad"> (span differs from the audit log)</span> : null}</>;
+    if (denied && e.denial) {
+      sub = e.denial.map((d) => <div key={d.rule} className="bad">{d.rule}: {d.reason}</div>);
+    } else if (ids.length) {
+      sub = (
+        <>
+          Returned {ids.length} payment{ids.length === 1 ? "" : "s"}{e.truncated ? " (truncated)" : ""}:{" "}
+          {ids.slice(0, 6).map((id, i) => (
+            <span key={id}>{i ? ", " : ""}<button className="linkish" onClick={(ev) => { ev.stopPropagation(); onSelectTx(id); }}>{id}</button></span>
+          ))}
+          {ids.length > 6 ? ` and ${ids.length - 6} more` : ""}
+        </>
+      );
+    }
+  } else if (e.kind === "delegation" || e.kind === "agent_start") {
+    what = e.kind === "agent_start"
+      ? <><span className="strong">{pretty(e.target)}</span> opened the case</>
+      : <><span className="strong">{pretty(e.agent_id)}</span> handed off to <span className="strong">{pretty(e.target)}</span></>;
+    sub = <span title={e.token.tools.join(", ")}>Its token: {tokenSummary(e.token)}</span>;
+  } else {
+    what = <>{pretty(e.agent_id)} finished{e.kind === "agent_end" && e.status === "ERROR" ? " with an error" : ""}</>;
+  }
   return (
     <li className={cls} data-cur={current ? "1" : undefined} onClick={onClick}>
-      <span className="ev-t mono">{secs(e.t_ms)}</span>
-      <div className="ev-body">
-        {e.kind === "tool_call" ? <ToolRow e={e} onSelectTx={onSelectTx} /> : null}
-        {e.kind === "delegation" || e.kind === "agent_start" ? <DelegationRow e={e} /> : null}
-        {e.kind === "agent_end" ? (
-          <div className="ev-main muted">
-            {pretty(e.agent_id)} finished{e.status === "ERROR" ? " with an error" : ""}
-          </div>
-        ) : null}
-      </div>
+      <div className="ev-what">{what}</div>
+      <span className="ev-t">{clock(e.t_ms)}</span>
+      {sub ? <div className="ev-sub">{sub}</div> : null}
     </li>
   );
 }
@@ -130,6 +88,8 @@ function EventRow({ e, current, onClick, onSelectTx }: {
 /** `complete`: the whole recorded case is shown (not live), so every agent that started is done
  *  even if its bundle has no end marker (older exports of the orchestrator's one-call hops). */
 function AgentTree({ agents, shown, complete }: { agents: Agent[]; shown: TraceEvent[]; complete: boolean }) {
+  const nCallsAll = shown.filter((e) => e.kind === "tool_call").length;
+  const nDeniedAll = shown.filter((e) => e.kind === "tool_call" && e.decision === "deny").length;
   // in event order, so an agent that runs again (writer revision, second verify round) is
   // active again until that run ends
   const states = new Map<string, "active" | "done">();
@@ -143,23 +103,24 @@ function AgentTree({ agents, shown, complete }: { agents: Agent[]; shown: TraceE
     }
   }
   return (
-    <ul className="agents">
+    <dl className="kv" style={{ marginBottom: 16 }}>
+      <dt>Agents</dt>
+      <dd className="agents">
       {agents.map((a) => {
         const seen = states.get(a.agent_id);
         const state = seen === "done" || (complete && seen) ? "done" : seen ?? "waiting";
         const n = denials.get(a.agent_id) ?? 0;
         return (
-          <li key={a.agent_id} className={`agent st-${state}`}
-            style={{ paddingLeft: `${Math.max(0, a.chain.length - 1) * 14 + 6}px` }}
+          <span key={a.agent_id} className={n ? "bad" : state === "active" ? "strong" : state === "waiting" ? "faint" : ""}
             title={`${a.chain.join(" → ")}\n${tokenSummary(a.token)}\ntools: ${a.token.tools.join(", ")}`}>
-            <span className="dot" aria-hidden />
-            <span className="agent-name">{pretty(a.agent_id)}</span>
-            <span className="muted small">{state}</span>
-            {n ? <span className="chip chip-deny">{n} denied</span> : null}
-          </li>
+            {pretty(a.agent_id)}{state === "active" ? " (working)" : ""}{n ? ` (${n} denied)` : ""}
+          </span>
         );
       })}
-    </ul>
+      </dd>
+      <dt>Tool calls</dt>
+      <dd>{nCallsAll}{nDeniedAll ? <span className="bad">, {nDeniedAll} denied by the policy gateway</span> : ", none denied"}</dd>
+    </dl>
   );
 }
 
@@ -174,8 +135,6 @@ export function Trace({
   const rows = deniedOnly
     ? shown.filter((e) => e.kind === "tool_call" && e.decision === "deny")
     : shown;
-  const nDenied = shown.filter((e) => e.kind === "tool_call" && e.decision === "deny").length;
-  const nCalls = shown.filter((e) => e.kind === "tool_call").length;
   const auditOnly = events.some((e) => e.kind === "tool_call" && e.audit_match === "audit_only");
 
   useEffect(() => {
@@ -189,66 +148,45 @@ export function Trace({
   }, [cursor, deniedOnly]);
 
   return (
-    <section className="panel trace" aria-labelledby="trace-h">
-      <div className="panel-head">
-        <h2 id="trace-h">Live trace</h2>
-        {live ? <span className="chip chip-live">● live</span> : null}
-        <span className="muted small">
-          {nCalls} tool calls · <span className={nDenied ? "bad" : ""}>{nDenied} denied</span>
-        </span>
+    <section className="section">
+      <div className="section-h">
+        <h2>Agent activity</h2>
+        {live ? <span className="badge info">Live</span> : null}
+        <label className="toggle push">
+          <input type="checkbox" checked={deniedOnly} onChange={(e) => setDeniedOnly(e.target.checked)} />
+          Denied only
+        </label>
       </div>
-
-      <div className="controls" role="group" aria-label="Replay controls">
-        <button className="btn icon" onClick={() => { setPlaying(false); setCursor(0); }} title="Back to start" aria-label="Back to start">⏮</button>
-        <button className="btn icon" onClick={() => { setPlaying(false); setCursor(Math.max(0, cursor - 1)); }} title="Step back (←)" aria-label="Step back">◀</button>
-        <button className="btn primary" onClick={() => {
+      <AgentTree agents={bundle.trace.agents} shown={shown} complete={!live && cursor >= n} />
+      <div className="player" role="group" aria-label="Replay controls">
+        <button className="btn primary" style={{ minWidth: 72 }} onClick={() => {
           if (!playing && cursor >= n) setCursor(0);
           setPlaying(!playing);
         }} aria-label={playing ? "Pause" : "Play"} title="Play / pause (space)">
-          {playing ? "❚❚ Pause" : cursor >= n ? "▶ Replay" : "▶ Play"}
+          {playing ? "Pause" : cursor >= n ? "Replay" : "Play"}
         </button>
-        <button className="btn icon" onClick={() => { setPlaying(false); setCursor(Math.min(n, cursor + 1)); }} title="Step (→)" aria-label="Step forward">▶</button>
-        <button className="btn icon" onClick={() => { setPlaying(false); setCursor(n); }} title="Jump to end" aria-label="Jump to end">⏭</button>
-        <label className="speed small muted">
-          Speed
-          <select className="btn" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}
-            aria-label="Replay speed">
-            {speeds.map((v) => <option key={v} value={v}>{v}×</option>)}
-          </select>
-        </label>
+        <button className="btn icon" onClick={() => { setPlaying(false); setCursor(Math.max(0, cursor - 1)); }} title="Step back (←)" aria-label="Step back">‹</button>
+        <button className="btn icon" onClick={() => { setPlaying(false); setCursor(Math.min(n, cursor + 1)); }} title="Step forward (→)" aria-label="Step forward">›</button>
         <input type="range" min={0} max={n} value={cursor} className="scrub"
           onChange={(e) => { setPlaying(false); setCursor(Number(e.target.value)); }}
           aria-label="Replay position" />
-        <span className="mono small step">{cursor}/{n}</span>
+        <span className="step">{cursor} / {n}</span>
+        <select className="btn" value={speed} onChange={(e) => setSpeed(Number(e.target.value))} aria-label="Replay speed">
+          {speeds.map((v) => <option key={v} value={v}>{v}×</option>)}
+        </select>
       </div>
-
-      <div className="trace-grid">
-        <div>
-          <h3 className="mini">Agents and token hops</h3>
-          <AgentTree agents={bundle.trace.agents} shown={shown} complete={!live && cursor >= n} />
-          <label className="small toggle">
-            <input type="checkbox" checked={deniedOnly} onChange={(e) => setDeniedOnly(e.target.checked)} />
-            Denials only
-          </label>
-          {auditOnly ? (
-            <p className="small muted note">
-              This run predates per-call spans, so its tool calls come from the audit log (times are
-              the gateway's decision times).
-            </p>
-          ) : null}
-        </div>
-        <ol className="events" ref={listRef}>
-          {rows.length === 0 ? (
-            <li className="muted small empty">{cursor === 0
-              ? (live ? "Waiting for the first agent or tool call…" : "Press Play to replay the investigation.")
-              : "No denied calls yet."}</li>
-          ) : null}
-          {rows.map((e) => (
-            <EventRow key={e.idx} e={e} current={e.idx === cursor - 1}
-              onClick={() => { setPlaying(false); setCursor(e.idx + 1); }} onSelectTx={onSelectTx} />
-          ))}
-        </ol>
-      </div>
+      {auditOnly ? <p className="small faint" style={{ marginTop: 0 }}>Tool calls from the audit log (this run predates per-call spans).</p> : null}
+      <ol className="timeline" ref={listRef}>
+        {rows.length === 0 ? (
+          <li className="empty">{cursor === 0
+            ? (live ? "Waiting for the first agent…" : "Press Play to replay the investigation step by step.")
+            : "No denied calls."}</li>
+        ) : null}
+        {rows.map((e) => (
+          <EventRow key={e.idx} e={e} current={e.idx === cursor - 1}
+            onClick={() => { setPlaying(false); setCursor(e.idx + 1); }} onSelectTx={onSelectTx} />
+        ))}
+      </ol>
     </section>
   );
 }

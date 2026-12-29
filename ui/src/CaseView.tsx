@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bundle } from "./bundle";
 import { AuditPanel } from "./components/AuditPanel";
-import { CaseBoard } from "./components/CaseBoard";
+import { CaseHeader, CaseSide, TypologyVotes } from "./components/CaseBoard";
+import { DecisionBar, DecisionHistory, type Decisions } from "./components/DecisionBar";
 import { ChecksPanel } from "./components/ChecksPanel";
 import { MoneyGraph, type Selection } from "./components/MoneyGraph";
 import { ObligationsPanel } from "./components/ObligationsPanel";
@@ -23,11 +24,19 @@ interface Props {
   startAt?: number;
   /** live: the cursor follows new events unless the analyst scrubs back */
   live?: boolean;
+  /** where the case comes from (recorded run, fixture, workspace run), shown in the details */
+  source?: string;
+  /** breadcrumb and status line above the title */
+  crumbs?: ReactNode;
+  /** the analyst's decision buttons and history */
+  decisions?: Decisions;
 }
+
+type Tab = "summary" | "log";
 
 /** The case panels (board, money flow, audit, trace, report) for one bundle, with the replay
  *  cursor. Used by the replay page, the live investigation view and the finished case file. */
-export function CaseView({ bundle, themeKey, startAt, live = false }: Props) {
+export function CaseView({ bundle, themeKey, startAt, live = false, source, crumbs, decisions }: Props) {
   const n = bundle.trace.events.length;
   const [cursor, setCursorRaw] = useState(() =>
     startAt != null && startAt > 0 ? Math.min(n, Math.floor(startAt)) : n,
@@ -37,6 +46,7 @@ export function CaseView({ bundle, themeKey, startAt, live = false }: Props) {
   const [speed, setSpeed] = useState(readSpeed);
   const [selection, setSelection] = useState<Selection>(null);
   const [focusKey, setFocusKey] = useState(0);
+  const [tab, setTab] = useState<Tab>(startAt != null ? "log" : "summary");
   const graphRef = useRef<HTMLDivElement>(null);
 
   const setCursor = useCallback((c: number) => {
@@ -110,30 +120,56 @@ export function CaseView({ bundle, themeKey, startAt, live = false }: Props) {
     setFocusKey((k) => k + 1);
   }, []);
 
+  const nDenied = bundle.trace.events.filter((e) => e.kind === "tool_call" && e.decision === "deny").length;
   return (
-    <main className="grid">
-      <div className="area-board">
-        <CaseBoard bundle={bundle} onSelectTx={focusTx} onSelectAccount={focusAccount} />
-      </div>
-      <div className="area-graph" ref={graphRef}>
-        <MoneyGraph bundle={bundle} visibleTx={visibleTx} freshTx={freshTx} cursor={cursor}
-          selection={selection}
-          focusKey={focusKey} themeKey={themeKey}
-          onSelect={(s, fromGraph) => { setSelection(s); if (!fromGraph) setFocusKey((k) => k + 1); }}
-          onJumpToEvent={(idx) => { setPlaying(false); setCursor(idx + 1); }} />
-      </div>
-      <div className="area-audit"><AuditPanel audit={bundle.audit} live={live} /></div>
-      <div className="area-trace">
-        <Trace bundle={bundle} cursor={cursor} setCursor={setCursor} playing={playing}
-          setPlaying={setPlaying} speed={speed} setSpeed={setSpeed} speeds={SPEEDS}
-          onSelectTx={focusTx} live={live} />
-      </div>
-      <div className="area-report">
-        <ReportView bundle={bundle} onCite={focusTx}
-          selectedTx={selection?.type === "tx" ? selection.id : null} />
-      </div>
-      <div className="area-obl"><ObligationsPanel bundle={bundle} onSelectAccount={focusAccount} /></div>
-      <div className="area-checks"><ChecksPanel bundle={bundle} /></div>
-    </main>
+    <>
+      <CaseHeader bundle={bundle} crumbs={crumbs} onSelectTx={focusTx} onSelectAccount={focusAccount}
+        actions={decisions ? <DecisionBar d={decisions} /> : null}
+        decided={decisions?.state?.decision?.decision ?? null} />
+      <nav className="tabs" role="tablist">
+        <button role="tab" aria-selected={tab === "summary"} className={`tab ${tab === "summary" ? "on" : ""}`} onClick={() => setTab("summary")}>Summary</button>
+        <button role="tab" aria-selected={tab === "log"} className={`tab ${tab === "log" ? "on" : ""}`} onClick={() => setTab("log")}>
+          Investigation log{nDenied ? <span className="bad"> ({nDenied} denied)</span> : null}
+        </button>
+      </nav>
+      {tab === "summary" ? (
+        <div className="layout">
+          <div>
+            <ReportView bundle={bundle} onCite={focusTx} onAccount={focusAccount}
+              selectedTx={selection?.type === "tx" ? selection.id : null} />
+            <section className="section" ref={graphRef}>
+              <MoneyGraph bundle={bundle} visibleTx={visibleTx} freshTx={freshTx} cursor={cursor}
+                selection={selection}
+                focusKey={focusKey} themeKey={themeKey}
+                onSelect={(s, fromGraph) => { setSelection(s); if (!fromGraph) setFocusKey((k) => k + 1); }}
+                onJumpToEvent={(idx) => { setPlaying(false); setCursor(idx + 1); setTab("log"); }} />
+            </section>
+            <ObligationsPanel bundle={bundle} onSelectAccount={focusAccount} />
+          </div>
+          <aside className="side">
+            {decisions ? (
+              <section className="section">
+                <div className="section-h"><h2>Decision</h2></div>
+                <DecisionHistory d={decisions} />
+              </section>
+            ) : null}
+            <CaseSide bundle={bundle} source={source} />
+          </aside>
+        </div>
+      ) : (
+        <div className="layout">
+          <div>
+            <Trace bundle={bundle} cursor={cursor} setCursor={setCursor} playing={playing}
+              setPlaying={setPlaying} speed={speed} setSpeed={setSpeed} speeds={SPEEDS}
+              onSelectTx={focusTx} live={live} />
+          </div>
+          <aside className="side">
+            <TypologyVotes bundle={bundle} />
+            <ChecksPanel bundle={bundle} />
+            <AuditPanel audit={bundle.audit} live={live} />
+          </aside>
+        </div>
+      )}
+    </>
   );
 }

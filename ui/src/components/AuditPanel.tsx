@@ -19,79 +19,39 @@ export function AuditPanel({ audit, live = false }: { audit: Audit; live?: boole
   };
 
   return (
-    <section className="panel audit" aria-labelledby="audit-h">
-      <div className="panel-head">
-        <h2 id="audit-h">Audit log</h2>
-        <span className="muted small">hash-chained, one record per tool call</span>
-      </div>
+    <section className="section">
+      <div className="section-h"><h2>Audit log</h2></div>
       {live ? (
-        <div className="audit-status is-pending" role="status">
-          <span className="big" aria-hidden>…</span>
-          <div>
-            <strong>Run in progress</strong>
-            <div className="small muted">
-              {audit.n_allow} allowed · {audit.n_deny} denied so far. The hash chain and its
-              anchored head are checked when the case file is ready.
-            </div>
-          </div>
-        </div>
-      ) : null}
-      {live ? null : <>
-      <div className={`audit-status ${audit.verified ? "is-ok" : "is-bad"}`} role="status">
-        <span className="big" aria-hidden>{audit.verified ? "✓" : "✗"}</span>
-        <div>
-          <strong>
-            {audit.verified ? "Chain verified" : audit.present ? "Chain NOT verified" : "No audit log"}
-          </strong>
-          {!audit.verified && audit.reason ? (
-            <div className="small">
-              {audit.first_bad_seq != null ? `at record ${audit.first_bad_seq}: ` : ""}
-              {audit.reason}
-            </div>
-          ) : null}
-        </div>
-      </div>
-      <dl className="kv">
-        <dt>Events</dt>
-        <dd>
-          {audit.n_events}{" "}
-          <span className="muted">
-            ({audit.n_allow} allowed · <span className={audit.n_deny ? "bad" : ""}>{audit.n_deny} denied</span>)
-          </span>
-        </dd>
-        <dt>Head</dt>
-        <dd>
-          {audit.head_hash ? (
-            <span className="hash">
-              <code title={audit.head_hash}>
-                #{audit.head_seq} {audit.head_hash.slice(0, 12)}…{audit.head_hash.slice(-6)}
-              </code>
-              <button className="btn ghost small" onClick={copy}>{copied ? "copied" : "copy"}</button>
-            </span>
-          ) : (
-            <span className="muted">–</span>
-          )}
-        </dd>
-        <dt>Stored head</dt>
-        <dd>
-          {audit.expected_head == null ? (
-            <span className="muted">none given (truncation not checked)</span>
-          ) : headMatches ? (
-            <span className="ok">
-              ✓ matches
-              {anchoredMidChain ? (
-                <span className="muted">
-                  {" "}(anchored at #{audit.anchor_seq}; {audit.n_after_anchor} later workflow record
-                  {audit.n_after_anchor === 1 ? "" : "s"} not covered by the anchor)
-                </span>
-              ) : null}
-            </span>
-          ) : (
-            <span className="bad">✗ differs</span>
-          )}
-        </dd>
-      </dl>
-      </>}
+        <p className="muted" style={{ margin: 0 }}>Checked when the investigation finishes.</p>
+      ) : (
+        <dl className="kv">
+          <dt>Hash chain</dt>
+          <dd>
+            {audit.verified ? "Verified"
+              : <span className="bad">{audit.present ? "Not verified" : "No audit log"}</span>}
+            {!audit.verified && audit.reason ? (
+              <div className="bad small">{audit.first_bad_seq != null ? `Record ${audit.first_bad_seq}: ` : ""}{audit.reason}</div>
+            ) : null}
+          </dd>
+          <dt>Records</dt>
+          <dd>{audit.n_events}</dd>
+          <dt>Denied calls</dt>
+          <dd className={audit.n_deny ? "bad" : ""}>{audit.n_deny}</dd>
+          <dt>Anchored head</dt>
+          <dd>
+            {audit.expected_head == null ? <span className="muted">None stored</span>
+              : headMatches ? "Matches" : <span className="bad">Differs</span>}
+          </dd>
+          <dt>Head</dt>
+          <dd>
+            {audit.head_hash ? (
+              <button className="linkish mono" style={{ fontSize: 12 }} onClick={copy} title={`${audit.head_hash}\nClick to copy`}>
+                {copied ? "Copied" : `${audit.head_hash.slice(0, 12)}…`}
+              </button>
+            ) : <span className="muted">–</span>}
+          </dd>
+        </dl>
+      )}
     </section>
   );
 }

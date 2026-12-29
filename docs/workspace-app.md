@@ -111,6 +111,8 @@ internal alert id anywhere in a string. The recommendation is coerced to the two
 | `GET /api/cases` | workspace case files (newest first) plus the recorded bundles in `ui/public/cases/` |
 | `GET /api/cases/{case_id}` | the case bundle (`mailo-case-bundle/1`); 409 while the run is still going |
 | `POST /api/runs/{id}/review {"decision", "approver", "note"}` | only when review != none (else 409); `decision` must be one of the request's `options`; approver `[A-Za-z0-9_.:@-]{1,64}` |
+| `GET /api/cases/{case_id}/decisions` | the analyst's decisions on a case file: `decision{decision, analyst, ts, note, draft_recommendation}` (latest final call) or null, `assignee`, `records[]`, `log_verified` |
+| `POST /api/cases/{case_id}/decisions {"decision", "analyst", "note"}` | always on. `decision` = `escalate` / `no_further_action` / `assign` / `note`; analyst `[A-Za-z0-9_.:@-]{1,64}`; note ≤ 2,000 characters, required for `note`; 404 unknown case. Appended to `<store>/decisions.jsonl`, a hash-chained `core.audit.AuditLog`; a later call supersedes an earlier one and the history stays. `/api/cases` and `/api/queue` rows carry `decision` and `assignee` |
 
 **Queue source.** `outputs/triage_scores.parquet` (agent H now writes `p_laundering` = the
 isotonic-calibrated probability, and `reasons` = TreeSHAP structs with `text`), joined with
@@ -147,32 +149,42 @@ The built `ui/dist/` still works as the static replay page (GitHub Pages): with 
 
 ## UI
 
-- **Queue** (`#/queue`, the start page when the backend is up): rank, alert tx and parties, amount
-  and format, detector, re-ranker, percentile, calibrated probability and the top 3 model reasons
-  (▲ raises / ▼ lowers the score; shown only when the parquet has them), status, and Investigate /
-  Watch / Case file. Polls every 3 s while something is active. A "demo runner" banner says when
-  runs are replays.
-- **Live investigation** (`#/runs/<run_id>`): an `EventSource` on the run's stream; `live.ts`
-  folds the events into a partial bundle, so the existing case board, money-flow graph, trace and
-  report panels render the run as it happens (the graph grows from `tool_call.records`, counterparty
-  links from `counterparties` calls). A step strip shows the graph nodes (`human_review` only when
-  review is on). The cursor follows new events unless the analyst scrubs back. The audit panel says
-  the chain is verified when the case file is ready. On `run_finished`, "Open case file".
-  Replays of another alert say so ("this alert has no recording, the board shows tx X").
-- **Case files** (`#/cases`, `#/case/<id>`): in-progress and failed runs, then workspace and recorded
-  case files; a case file is the full verified bundle in the replay panels.
-- **Review** (only when `review != none` and a `review_requested` is pending): the draft
-  recommendation, approver id, note, and one button per allowed decision (Accept the draft
-  recommendation / Escalate for review / Low priority for review / Skip review, the last only in
-  `optional` mode).
-- **Replay** (`#/replay`): the old dashboard, unchanged in behaviour (`?case=`, `?step=`, `?speed=`).
+Layout conventions follow the Stripe Dashboard (the screen Stripe's own fraud reviewers use): a
+left sidebar, list pages with one row per object, a detail page titled by the amount with one
+status badge, a facts row, a main column and a right column of label/value rows. The system font,
+one dark-blue accent, sentence-case headings, no explanatory captions.
 
-Checked: `npm run build` (tsc + vite) passes; the fold run in Node over a captured stream of the
-4455549 replay reproduces the recorded bundle (28 trace events, 89 transactions, 24 counterparty
-links, 5 agents, 15 citation checks). Not checked in a browser: the sandboxed shell's localhost was
-not reachable from Chrome, so the screens have not been looked at yet.
+- **Alerts** (`#/queue`, the start page when the backend is up): amount, status (the analyst's
+  decision when there is one), alert and method, parties, date, model risk as "Top n%", the main
+  model signal (the full SHAP list is the cell's tooltip), owner (only when someone took a case),
+  and Investigate / Watch / View case. Polls every 3 s while something is active.
+- **Case page** (`#/case/<id>`, `#/runs/<run_id>` while it runs, `#/replay` for recorded runs):
+  the amount and case status ("Awaiting decision", "Escalated", "No further action"), the
+  analyst's actions top right (Assign to me, Add note, No further action, Escalate; then Change
+  decision and Next case), and a facts row (from, to, the agents' recommendation, typology,
+  model risk, citations, reporting duties). Two tabs:
+  - **Summary:** the agents' draft report with numbered citations (a citation the checker found
+    wrong is red; the source list is folded under the report), the money-flow graph (one box per
+    account and one edge per account pair, in columns that follow the money; it opens on the
+    alert's accounts; clicking an account or edge lists its payments), the reporting duties, and
+    on the right the decision history, open issues and case details.
+  - **Investigation log:** the agent timeline with the replay player (tool calls, denials,
+    handoffs and their tokens), each agent's typology call and the raw scores, the workflow
+    controls (vendor screen, low-priority gate, session taint, models) and the audit chain.
+  The decision buttons are off while a run is still going and on the static build (no backend).
+- **Case files** (`#/cases`): status, alert, the agents' recommendation, owner, source, finished;
+  "Next case" walks the files that have no decision yet.
+- **Review** (only when `review != none` and a `review_requested` is pending): the in-run gate,
+  unchanged.
 
-## Tests (`tests/test_service.py`, 17)
+The UI never says a case is cleared or closed (`test_ui_never_says_cleared_or_closed`); the
+analyst's own call is "No further action".
+
+Checked with Playwright (Chrome for Testing) on 2026-12-29: queue, case page, Escalate with a
+reason, Investigation log, case list, dark mode, 390 px width (no horizontal scroll); no console
+errors.
+
+## Tests (`tests/test_service.py`, 24)
 
 Queue ranking, opaque ids and paging; parquet loading (tx-id mapping, reasons, label-column
 refusal, forbidden reason features); the real queue (skipped without data); start validation; a full

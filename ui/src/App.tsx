@@ -2,22 +2,12 @@ import { type ChangeEvent, type ReactNode, useCallback, useEffect, useState } fr
 import { getHealth, type Health } from "./api";
 import { parseBundle, type Bundle, type IndexEntry } from "./bundle";
 import { CaseView } from "./CaseView";
-import { Guide } from "./components/Guide";
-import { CaseFileView, CasesView, LiveRunView, QueueView, go } from "./workspace";
+import { go } from "./nav";
+import { useDecisions } from "./useDecisions";
+import { CaseFileView, CasesView, LiveRunView, QueueView } from "./workspace";
 
 type ThemePref = "system" | "light" | "dark";
 const THEME_KEY = "mailo-theme";
-const GUIDE_KEY = "mailo-guide-hidden";
-
-function readGuide(): boolean {
-  const q = new URLSearchParams(window.location.search).get("guide");
-  if (q === "0" || q === "1") return q === "1";
-  try {
-    return localStorage.getItem(GUIDE_KEY) !== "1";
-  } catch {
-    return true;
-  }
-}
 
 /** Real recorded runs first (the default case on top), the synthetic fixture last. */
 function sortIndex(list: IndexEntry[]): IndexEntry[] {
@@ -26,10 +16,10 @@ function sortIndex(list: IndexEntry[]): IndexEntry[] {
 }
 
 function caseLabel(e: IndexEntry): string {
-  const typ = e.typology ? ` · ${e.typology}` : "";
-  if (e.fixture) return `Synthetic fixture${typ}`;
-  const alert = e.alert_tx != null ? `alert tx ${e.alert_tx}` : e.case_id;
-  return `Recorded run · ${alert}${typ}`;
+  const typ = e.typology ? `, ${e.typology}` : "";
+  if (e.fixture) return `Fixture (synthetic)${typ}`;
+  const alert = e.alert_tx != null ? `Alert ${e.alert_tx}` : e.case_id;
+  return `${alert}${typ}`;
 }
 
 function readTheme(): ThemePref {
@@ -99,13 +89,12 @@ function useRoute(): Route | null {
 }
 
 /** The static replay page (docs/dashboard.md): recorded bundles from cases/index.json. */
-function ReplayView({ themeKey, toolbar }: { themeKey: string; toolbar: (node: ReactNode) => void }) {
+function ReplayView({ themeKey, toolbar, workspace }: { themeKey: string; toolbar: (node: ReactNode) => void; workspace: boolean }) {
   const [index, setIndex] = useState<IndexEntry[]>([]);
   const [current, setCurrent] = useState<string>("");
   const [bundle, setBundle] = useState<Bundle | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [guide, setGuide] = useState(readGuide);
   const [loadKey, setLoadKey] = useState(0);
 
   const load = useCallback((raw: unknown, label: string) => {
@@ -115,7 +104,7 @@ function ReplayView({ themeKey, toolbar }: { themeKey: string; toolbar: (node: R
       setWarnings(w);
       setError(null);
       setLoadKey((k) => k + 1);
-      document.title = `${b.case.case_id} · Mailo Case Replay`;
+      document.title = `${b.case.case_id} – Mailo`;
     } catch (e) {
       setError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -162,21 +151,11 @@ function ReplayView({ themeKey, toolbar }: { themeKey: string; toolbar: (node: R
     }
   };
 
-  const showGuide = (on: boolean) => {
-    setGuide(on);
-    try {
-      if (on) localStorage.removeItem(GUIDE_KEY);
-      else localStorage.setItem(GUIDE_KEY, "1");
-    } catch {
-      /* storage blocked: the choice lasts for this visit only */
-    }
-  };
-
   useEffect(() => {
     toolbar(
       <>
         {index.length > 0 ? (
-          <select className="btn" value={current} aria-label="Case"
+          <select className="btn" style={{ width: "100%" }} value={current} aria-label="Case"
             onChange={(e) => e.target.value && loadFile(e.target.value)}>
             {current === "" ? <option value="">(opened file)</option> : null}
             {index.map((c) => (
@@ -184,42 +163,28 @@ function ReplayView({ themeKey, toolbar }: { themeKey: string; toolbar: (node: R
             ))}
           </select>
         ) : null}
-        {!guide ? <button className="btn" onClick={() => showGuide(true)}>How to read this</button> : null}
-        <label className="btn">
-          Open bundle…
+        <label className="btn" style={{ width: "100%" }}>
+          Open a case file…
           <input type="file" accept="application/json,.json" onChange={onFile} hidden />
         </label>
       </>,
     );
     return () => toolbar(null);
-  }, [index, current, guide, loadFile, toolbar]);
+  }, [index, current, loadFile, toolbar]);
 
-  const run = bundle?.case.run;
   const step = Number(new URLSearchParams(window.location.search).get("step"));
+  const decisions = useDecisions(bundle?.case.case_id ?? null, workspace ? null : "Decisions need the workspace (scripts/serve.py).");
   return (
     <>
-      {bundle?.fixture ? (
-        <div className="banner" role="note">
-          <strong>Synthetic fixture.</strong> Hand-made demo data in the shape of a real case, not a
-          recorded run. No real customers, no labels.
-        </div>
-      ) : bundle ? (
-        <div className="banner banner-real" role="note">
-          <strong>Recorded run.</strong> The agent team investigated this alert
-          {run?.model ? <> ({run.model}{run.n_agent_runs ? `, ${run.n_agent_runs} agent runs` : ""}
-            {run.wall_s ? `, ${Math.round(run.wall_s)} s` : ""})</> : null} on the HI-Small AML
-          benchmark, a synthetic bank dataset. This page replays the recorded bundle and calls no
-          model. No labels are included.
-        </div>
-      ) : null}
-      {guide && bundle ? <Guide onClose={() => showGuide(false)} /> : null}
-      {error ? <div className="banner banner-bad" role="alert">{error}</div> : null}
-      {warnings.map((w) => <div key={w} className="banner" role="note">{w}</div>)}
+      {error ? <div className="notice bad" role="alert">{error}</div> : null}
+      {warnings.map((w) => <div key={w} className="notice" role="note">{w}</div>)}
       {bundle ? (
         <CaseView key={loadKey} bundle={bundle} themeKey={themeKey}
+          source={bundle.fixture ? "Synthetic fixture" : "Recorded run"}
+          crumbs={<span>Recorded runs</span>} decisions={decisions}
           startAt={Number.isFinite(step) && step > 0 ? step : undefined} />
       ) : !error ? (
-        <p className="loading muted">Loading case…</p>
+        <p className="loading">Loading case…</p>
       ) : null}
     </>
   );
@@ -247,66 +212,61 @@ export default function App() {
   const workspace = health != null;
   const view: Route = route ?? (workspace ? { view: "queue" } : { view: "replay" });
   useEffect(() => {
-    if (view.view === "queue") document.title = "Queue · Mailo workspace";
-    else if (view.view === "cases") document.title = "Case files · Mailo workspace";
-    else if (view.view === "run") document.title = `Live · ${view.id} · Mailo workspace`;
+    if (view.view === "queue") document.title = "Alerts – Mailo";
+    else if (view.view === "cases") document.title = "Case files – Mailo";
+    else if (view.view === "run") document.title = `Investigation ${view.id} – Mailo`;
   }, [view]);
 
   const nextTheme: Record<ThemePref, ThemePref> = { system: "light", light: "dark", dark: "system" };
-  const tab = (v: Route["view"], label: string, hash: string) => (
-    <button className={`tab ${view.view === v || (v === "cases" && view.view === "case") ? "tab-on" : ""}`}
-      aria-current={view.view === v ? "page" : undefined} onClick={() => go(hash)}>{label}</button>
+
+  const icon = (d: string) => (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden><path d={d} /></svg>
+  );
+  const nav = (label: string, hash: string, d: string, on: boolean) => (
+    <button className={`nav-item ${on ? "on" : ""}`} aria-current={on ? "page" : undefined} onClick={() => go(hash)}>
+      {icon(d)}{label}
+    </button>
   );
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <span className="logo" aria-hidden>◆</span>
-          <div>
-            <div className="title">Mailo v2</div>
-            <div className="subtitle">{workspace ? "AML analyst workspace" : "AML investigation replay"}</div>
-          </div>
-        </div>
-        {workspace ? (
-          <nav className="tabs" aria-label="Workspace">
-            {tab("queue", "Queue", "#/queue")}
-            {tab("cases", "Case files", "#/cases")}
-            {tab("replay", "Replay", "#/replay")}
-          </nav>
-        ) : null}
-        <div className="top-actions">
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="org">Mailo</div>
+        {workspace ? <>
+          {nav("Alerts", "#/queue", "M2 4h12M2 8h12M2 12h8", view.view === "queue" || view.view === "run")}
+          {nav("Case files", "#/cases", "M2 3.5h4l1.5 1.5H14v8H2z", view.view === "cases" || view.view === "case")}
+        </> : null}
+        {nav("Recorded runs", "#/replay", "M5 3.5v9l7-4.5z", view.view === "replay")}
+        <div className="side-foot">
           {view.view === "replay" ? toolbar : null}
-          <button className="btn" onClick={() => theme.setPref(nextTheme[theme.pref])}
-            title="Theme: system, light, dark" aria-label={`Theme: ${theme.pref}`}>
-            {theme.pref === "system" ? "◐ Auto" : theme.pref === "light" ? "☀ Light" : "☾ Dark"}
+          {health?.runner === "replay" ? <span title="Investigations replay recorded runs; no model is called.">Demo mode</span> : null}
+          <button className="linkish" style={{ color: "var(--muted)" }} onClick={() => theme.setPref(nextTheme[theme.pref])}
+            title="Theme: system, light, dark">
+            Theme: {theme.pref === "system" ? "system" : theme.pref}
           </button>
         </div>
-      </header>
+      </aside>
 
-      {health === undefined && route && route.view !== "replay" ? (
-        <p className="loading muted">Connecting to the workspace…</p>
-      ) : !workspace && view.view !== "replay" ? (
-        <div className="banner banner-bad" role="alert">
-          The workspace backend is not running (start it with <code>scripts/serve.py</code>).{" "}
-          <button className="linkish" onClick={() => go("#/replay")}>Open the replay page</button>
-        </div>
-      ) : view.view === "replay" ? (
-        <ReplayView themeKey={theme.resolved} toolbar={setToolbar} />
-      ) : view.view === "queue" && health ? (
-        <QueueView health={health} />
-      ) : view.view === "cases" ? (
-        <CasesView />
-      ) : view.view === "run" ? (
-        <LiveRunView runId={view.id} themeKey={theme.resolved} />
-      ) : view.view === "case" ? (
-        <CaseFileView caseId={view.id} themeKey={theme.resolved} />
-      ) : null}
-
-      <footer className="foot small muted">
-        ML triages · agents investigate behind a policy gateway · a person decides
-        {health ? <> · runner {health.runner} · review {health.review}</> : null}
-      </footer>
+      <main className="page">
+        {health === undefined && route && route.view !== "replay" ? (
+          <p className="loading">Connecting…</p>
+        ) : !workspace && view.view !== "replay" ? (
+          <div className="notice bad" role="alert">
+            The workspace backend is not running (<code>scripts/serve.py</code>).{" "}
+            <button className="linkish" onClick={() => go("#/replay")}>Open recorded runs</button>
+          </div>
+        ) : view.view === "replay" ? (
+          <ReplayView themeKey={theme.resolved} toolbar={setToolbar} workspace={workspace} />
+        ) : view.view === "queue" && health ? (
+          <QueueView health={health} />
+        ) : view.view === "cases" ? (
+          <CasesView />
+        ) : view.view === "run" ? (
+          <LiveRunView runId={view.id} themeKey={theme.resolved} />
+        ) : view.view === "case" ? (
+          <CaseFileView caseId={view.id} themeKey={theme.resolved} />
+        ) : null}
+      </main>
     </div>
   );
 }
