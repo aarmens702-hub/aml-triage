@@ -203,6 +203,12 @@ class OrchestratorConfig:
     session_taint: bool = True
     # the lead's low_priority_for_review must also pass the gateway (policies/low-priority.cedar)
     low_priority_gate: bool = True
+    # a span in which any agent session read untrusted text (a memo, an outside result) cannot
+    # end in low priority: the gate starts tainted (taint-no-low-priority) and the Python
+    # fail-safe escalates (OWASP ASI01). Off: taint still closes outside tools and trusted
+    # memory, but low priority rests on the case facts alone (open decision, 2026-12-29:
+    # with real data, where memos are common, this makes low priority rare)
+    taint_blocks_low_priority: bool = True
     case_facts_key_file: Path | None = None  # default <key_dir>/case_facts.key (as the gateway)
     # ---- outside screening vendor over A2A (docs/a2a.md; demo only). None = not configured:
     # the node records "vendor screening unavailable" as a data warning and never blocks.
@@ -1317,6 +1323,10 @@ class _CaseRun:
             out.add(A.CASE_LEAD)
         return out
 
+    def _taint_blocks_low_priority(self) -> bool:
+        cfg = self.cfg
+        return cfg.session_taint and cfg.taint_blocks_low_priority and bool(self._tainted_roles())
+
     def _launch_taint(self, role: str) -> tuple[str, ...]:
         """``--session-taint`` for an agent's gateway: ``upstream`` when the agent's own input
         carries tainted content (lead decision, 2026-12-29), so the session starts tainted;
@@ -1940,9 +1950,7 @@ class _CaseRun:
             gateway={
                 "case_facts": True,
                 "recommendation_tool": True,
-                "session_taint": (
-                    ("upstream",) if self.cfg.session_taint and self._tainted_roles() else ()
-                ),
+                "session_taint": (("upstream",) if self._taint_blocks_low_priority() else ()),
             },
         )
         allowed = reached and decision == "allow" and error is None and payload is not None
@@ -2527,7 +2535,7 @@ class _CaseRun:
             # percentile counts as top decile (lead decision 2026-12-29; the gateway reads a
             # missing one as 100 too).
             rec, source = A.FAIL_SAFE_RECOMMENDATION, "failsafe_triage"
-        elif rec != A.FAIL_SAFE_RECOMMENDATION and self._tainted_roles():
+        elif rec != A.FAIL_SAFE_RECOMMENDATION and self._taint_blocks_low_priority():
             # an agent read untrusted text (a memo that may steer the lead): never low priority
             # (the gateway's taint-no-low-priority is the first line)
             rec, source = A.FAIL_SAFE_RECOMMENDATION, "fail_safe:tainted_session"

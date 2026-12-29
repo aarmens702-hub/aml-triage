@@ -1056,3 +1056,14 @@ def test_the_vendor_tool_server_offers_one_account_per_call(tmp_path, monkeypatc
     tools, res = anyio.run(go)
     assert tools == ["vendor_screen"] and not res.is_error
     assert seen == [([A1], "hop", b"k" * 32, "case_lead:vendor-screen")]
+
+
+def test_taint_blocks_low_priority_can_be_switched_off(tmp_path, authority, keys):
+    """Open decision (2026-12-29): with the switch off, a tainted span is judged on the case
+    facts alone; taint still closes outside tools and trusted memory."""
+    scripts = default_scripts(transaction_analyst=_analyst_reads_its_own_note)
+    result, sdk = run_legacy(tmp_path, authority, keys, scripts, taint_blocks_low_priority=False)
+    assert result.report["recommendation"] == "low_priority_for_review"
+    (ns,) = [n for n in sdk.direct if n.agent_id == "case_lead:low-priority"]
+    assert ns.session_taint == [] and result.report["low_priority_gate"]["allowed"]
+    assert any(t["tainted"] for t in result.report["session_taint"])

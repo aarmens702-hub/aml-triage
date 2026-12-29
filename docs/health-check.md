@@ -206,7 +206,28 @@ model is scripted):
 - three infrastructure failures in a row stop with nothing recorded; resuming with another model
   is refused.
 
-No real model runs were made.
+No real model runs were made by the tests; real runs are under Runs below.
+
+## Runs (2026-12-29)
+
+Sample `sample-s30` (seed 29): 16 laundering alerts, 2 per typology, and 8 clean ones; K = 1.
+List prices are the SDK's client-side estimate; the runs used the subscription.
+
+| Run | Laundering escalated | Clean low priority | Typology right | Citations all pass (L / C) | Fail-safe (citations) | $/case | s/case |
+| - | - | - | - | - | - | - | - |
+| `haiku-base` (all Haiku) | 16/16 | 0/8 | 18.8% | 69% / 88% | 6 | 0.046 | 193 |
+| `sonnet-writer-verifier` | 16/16 | 0/8 | 18.8% | 56% / 62.5% | 10 | 0.301 | 127 |
+
+- **Model per role:** Haiku for every role stays the default. Sonnet for the writer and the
+  verifier was better on no metric and cost 6.6x.
+- **Clean 0/8:** four clean alerts have real LCTR duties on their own parties and one is in the
+  top decile, so low priority is correctly blocked. The other three had no duty and a low
+  percentile, but every agent named a typology for an ordinary shape. The typology prompt now
+  says a shape alone is not a pattern.
+- **Fail-safe escalations:** replaying the final drafts showed most were checker false
+  positives (bank ids read as counts or amounts, "16 SAR transfers", duty totals beside their
+  rule id, `;` list totals, the other accounts' duty count without a rule id). After the fixes
+  the replay leaves 1 of 24 (Haiku) and 4 of 24 (Sonnet) failing, all real writer errors.
 
 ## Integration (for the lead)
 

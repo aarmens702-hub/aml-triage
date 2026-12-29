@@ -83,3 +83,34 @@ docs/workspace.md, docs/skills.md, docs/a2a.md Integration sections.
      regen + SymCC).
   2. Fix the orchestrator `session_taint` comment (says every gateway starts tainted).
   3. Revision keeps the typology unless an open issue is about it (prompt tweak).
+- Health check haiku-base (24 alerts, 1.3 h, $1.09 list): laundering escalated 24/24 runs
+  (16/16), clean low priority 0/8, typology right 18.8%, citations all pass 69% / 88%,
+  6 fail-safe escalations for a failed citation check.
+  - Clean 0/8: 4 are blocked by real LCTR duties on the alert's parties (correct), 1 by
+    triage >= 90; the other 3 had no duty and a low percentile, but every agent named a
+    typology for an ordinary fan-in/fan-out shape, and the lead's rule needs `none`.
+  - Fail-safe 6: replaying the final drafts, 4 were checker false positives (bank id read as a
+    count, "16 SAR transfers" read as an amount, a duty total next to its rule id, a `;` list
+    item's own total). Fixed: 9c51f8d.
+- Health check sonnet-writer-verifier (writer + verifier on Sonnet, same sample, $7.21 list):
+  no metric better; citations all pass 56% / 62.5%, 10 fail-safes, 6.6x the cost, faster
+  (127 s vs 193 s per case). 8 of its 10 were the other accounts' duty count stated in its own
+  sentence without a rule id; that count is checked, so it no longer needs one, and bank ids are
+  no longer read as amounts (c1e0c27). Replay after both fixes: haiku 1/24 failing, sonnet 4/24.
+- **Lead decision (model per role):** Haiku for every role stays the default. Sonnet for the
+  writer and verifier is not better on any metric and costs 6.6x.
+- ASI01 closed: `taint-no-low-priority` + launch taint on the gate + `fail_safe:tainted_session`
+  (3648c0b; Lean `tainted_no_low_priority`, SymCC 127/0, baseline re-pinned). 0 of the 24
+  health cases had a tainted session.
+- Prompts: ordinary shapes are typology `none` (markers named), writer clause totals / duty-count
+  rule ids / revisions keep the typology (6971e92). Next: health run haiku-v2 to check them.
+- Full suite after the merge: 1712 passed, 1 failed (the injection harness expected low priority
+  in the gateway arm after the agents read planted memos; now escalate, as intended).
+- **Open decision for Aarmen: should a memo read anywhere in a case block low priority?** Default
+  now yes (`OrchestratorConfig.taint_blocks_low_priority = True`): it closes the ASI01 path where
+  a planted memo steers the lead to low priority. Cost: with real bank data, where payment memos
+  are common, most cases would read one, so low priority would become rare. The IBM data has no
+  memos, so the health check cannot show this. Switch off: taint still closes outside tools,
+  the vendor and trusted memory, and low priority rests on the signed case facts (duties,
+  judgement items, triage < 90) as before. Cedar `taint-no-low-priority` stays in either case;
+  the switch decides whether the gate's session starts tainted.
