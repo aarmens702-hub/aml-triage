@@ -112,3 +112,10 @@ Core ≈ 25 focused days; optional ≈ 7–9 more.
 
 Temporal/second durability engine, cloud sandboxes, Agent SDK file tools/SessionStore, code mode /
 programmatic tool calling, generative UI, registries, hosted runtimes, dynamic model routers.
+
+## Decisions log
+
+- 2026-12-28: human review optional, default off.
+- 2026-12-29: needs_human split — only real open duties and judgement items block low priority;
+  missing-data items are `data_warnings`. Cross-case counts: case lead only. Reference corpus awaits
+  Aarmen's review.
