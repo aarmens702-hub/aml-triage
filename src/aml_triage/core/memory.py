@@ -31,6 +31,15 @@ Triggers make ``history`` append-only and items undeletable, and each history ro
 
 Search uses SQLite FTS5 (BM25 ranking, porter stemming). No embedding model.
 
+**Time validity (memory v2, docs/memory-v2.md).** Customer facts carry ``valid_from`` /
+``valid_to``. A newer fact *supersedes* an older one (``write(..., supersedes=<id>)``): the old
+item's validity is closed and it is kept, never deleted. An untrusted fact may not close a trusted
+one. Untrusted customer notes expire ``UNTRUSTED_TTL_DAYS`` after they were written unless a
+trusted fact confirms them (``confirm``); expiry closes their validity (``expire_unconfirmed``)
+and searches leave expired or superseded facts out. ``facts`` returns current facts in time
+order with an ``as_of`` date. Trusted facts get a ``review_at`` date ``TRUSTED_REVIEW_YEARS``
+out (PCMLTFA record keeping). Stores made before these columns existed are migrated on open.
+
 Human CLI (promotion, sealing and seeding are never agent tools)::
 
     python -m aml_triage.core.memory promote <item_id> --approver alice [--text "..."]
@@ -39,6 +48,8 @@ Human CLI (promotion, sealing and seeding are never agent tools)::
     python -m aml_triage.core.memory set-pref --analyst alice --text "..."
     python -m aml_triage.core.memory show <item_id>
     python -m aml_triage.core.memory verify
+    python -m aml_triage.core.memory expire [--by alice]
+    python -m aml_triage.core.memory due-review
 """
 
 from __future__ import annotations
@@ -54,7 +65,7 @@ import sys
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +82,23 @@ LABELS = (TRUSTED, UNTRUSTED)
 MAX_TEXT = 4000
 MAX_REFS = 50
 MAX_LIMIT = 20
+
+# Time validity (memory v2). Untrusted customer notes expire unless a trusted fact confirms them;
+# trusted facts get a review date matching PCMLTFA's 5-year record keeping.
+UNTRUSTED_TTL_DAYS = 90
+TRUSTED_REVIEW_YEARS = 5
+VALIDITY_COLUMNS = (
+    "valid_from",
+    "valid_to",
+    "supersedes",
+    "superseded_by",
+    "expires_at",
+    "review_at",
+    "confirmed_by",
+    "closed_reason",
+    "closed_at",
+)
+CLOSED_REASONS = ("superseded", "expired")
 
 # Agent roles (policy.principal_role convention). An approver id with one of these prefixes is
 # an agent, not a person, and may not promote.
@@ -148,6 +176,94 @@ def _canonical(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def norm_ts(value: Any) -> str:
+    """A timestamp in the store's one format (UTC, ISO 8601, microseconds), so that stored
+    times compare correctly as strings. Accepts a ``datetime`` or an ISO string (a date, or a
+    date and time, with or without an offset; naive values are taken as UTC)."""
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        s = str(value).strip()
+        if not s:
+            raise ValueError("empty timestamp")
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError(f"bad timestamp {value!r}: use ISO 8601") from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _plus(ts: str, *, days: int = 0, years: int = 0) -> str:
+    dt = datetime.fromisoformat(ts)
+    if years:
+        try:
+            dt = dt.replace(year=dt.year + years)
+        except ValueError:  # 29 February
+            dt = dt.replace(year=dt.year + years, day=28)
+    return (dt + timedelta(days=days)).isoformat(timespec="microseconds")
+
+
+# ---- hash-chained history, shared with the memory v2 stores (entity graph, episodes) -------
+
+HISTORY_SQL = """
+CREATE TABLE IF NOT EXISTS history (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  op TEXT NOT NULL,
+  item_id TEXT,
+  actor TEXT NOT NULL,
+  record TEXT NOT NULL,
+  prev_hash TEXT NOT NULL,
+  hash TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS history_no_update BEFORE UPDATE ON history BEGIN
+  SELECT RAISE(ABORT, 'history is append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS history_no_delete BEFORE DELETE ON history BEGIN
+  SELECT RAISE(ABORT, 'history is append-only');
+END;
+"""
+
+
+def chain_append(
+    con: sqlite3.Connection, op: str, item_id: str | None, actor: str, record: Mapping
+) -> None:
+    """Append one hash-chained row to ``history``. The caller holds the write transaction."""
+    row = con.execute("SELECT hash FROM history ORDER BY seq DESC LIMIT 1").fetchone()
+    prev = row[0] if row else "0" * 64
+    ts = _now()
+    rec = _canonical(record)
+    h = hashlib.sha256(_canonical([prev, ts, op, item_id, actor, rec]).encode("utf-8")).hexdigest()
+    con.execute(
+        "INSERT INTO history(ts, op, item_id, actor, record, prev_hash, hash) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (ts, op, item_id, actor, rec, prev, h),
+    )
+
+
+def chain_verify(con: sqlite3.Connection) -> tuple[bool, int | None]:
+    """Recompute a ``history`` hash chain. Returns (ok, first bad seq or None)."""
+    prev = "0" * 64
+    for r in con.execute(
+        "SELECT seq, ts, op, item_id, actor, record, prev_hash, hash FROM history ORDER BY seq"
+    ):
+        seq, ts, op, item_id, actor, record, prev_hash, hsh = tuple(r)
+        h = hashlib.sha256(
+            _canonical([prev, ts, op, item_id, actor, record]).encode("utf-8")
+        ).hexdigest()
+        if prev_hash != prev or hsh != h:
+            return False, seq
+        prev = h
+    return True, None
+
+
+def private_connect(path: Path) -> sqlite3.Connection:
+    """Open (creating if needed) a private SQLite file: 0700 directory, 0600 file, WAL."""
+    return _connect(path)
+
+
 def layer_of(item_id: str) -> str | None:
     """The layer encoded in an item id (``m-<layer>-<16 hex>``), or None if malformed."""
     m = _ITEM_ID.match(str(item_id))
@@ -218,10 +334,55 @@ class MemoryItem:
     promoted_from: str | None = None
     sealed: bool = False
     session_tainted: bool = False  # written by a session that had read untrusted items
+    # time validity (memory v2; customer facts). valid_* is event time, created_at is when the
+    # store learned it, closed_at when its validity was closed.
+    valid_from: str | None = None
+    valid_to: str | None = None
+    supersedes: str | None = None
+    superseded_by: str | None = None
+    expires_at: str | None = None
+    review_at: str | None = None
+    confirmed_by: str | None = None
+    closed_reason: str | None = None
+    closed_at: str | None = None
 
     @property
     def trusted(self) -> bool:
         return self.label == TRUSTED
+
+    def status(self, now: str | None = None) -> str:
+        """``current``, ``superseded`` or ``expired`` (an untrusted, unconfirmed note past its
+        expiry date counts as expired even before ``expire_unconfirmed`` has closed it)."""
+        if self.closed_reason:
+            return self.closed_reason
+        if self.valid_to is not None:
+            return "superseded"
+        if (
+            self.label == UNTRUSTED
+            and self.confirmed_by is None
+            and self.expires_at is not None
+            and self.expires_at <= (now or _now())
+        ):
+            return "expired"
+        return "current"
+
+    def validity(self) -> dict[str, Any] | None:
+        if self.valid_from is None:
+            return None
+        out: dict[str, Any] = {"valid_from": self.valid_from, "valid_to": self.valid_to}
+        for k in (
+            "supersedes",
+            "superseded_by",
+            "expires_at",
+            "review_at",
+            "confirmed_by",
+            "closed_at",
+        ):
+            v = getattr(self, k)
+            if v is not None:
+                out[k] = v
+        out["status"] = self.status()
+        return out
 
     def to_dict(self) -> dict[str, Any]:
         """What a reader sees: text, label and full provenance. Untrusted items carry a warning
@@ -252,9 +413,28 @@ class MemoryItem:
         }
         if self.layer == "case":
             out["sealed"] = self.sealed
+        validity = self.validity()
+        if validity is not None:
+            out["validity"] = validity
         if self.label == UNTRUSTED:
             out["warning"] = UNTRUSTED_WARNING
         return out
+
+
+@dataclass(frozen=True)
+class FactsResult:
+    """Customer facts valid at ``as_of``, oldest first (``MemoryStore.facts``)."""
+
+    as_of: str
+    items: tuple[MemoryItem, ...]
+
+    def to_view(self, scope: Scope) -> dict[str, Any]:
+        return {
+            "as_of": self.as_of,
+            "order": "oldest first (valid_from)",
+            "facts": [item_view(i, scope) for i in self.items],
+            "untrusted_count": sum(1 for i in self.items if not i.trusted),
+        }
 
 
 # ---- SQLite schema --------------------------------------------------------------------------
@@ -370,6 +550,27 @@ END;
 """,
 }
 
+# Memory v2 time validity. Run after the columns exist (old stores get them by ALTER first).
+# Validity fields are set once: a closed fact stays closed, a supersession or confirmation is
+# never rewritten, and a closed fact's text can't change (it is history).
+_VALIDITY_SQL = (
+    "".join(
+        f"""
+CREATE TRIGGER IF NOT EXISTS items_{col}_set_once BEFORE UPDATE OF {col} ON items
+WHEN OLD.{col} IS NOT NULL AND NEW.{col} IS NOT OLD.{col} BEGIN
+  SELECT RAISE(ABORT, 'validity fields are set once');
+END;"""
+        for col in VALIDITY_COLUMNS
+    )
+    + """
+CREATE TRIGGER IF NOT EXISTS items_closed_is_history BEFORE UPDATE OF text, derived_from ON items
+WHEN OLD.valid_to IS NOT NULL BEGIN
+  SELECT RAISE(ABORT, 'a closed fact is history and cannot be edited');
+END;
+CREATE INDEX IF NOT EXISTS items_validity ON items(account, valid_to, valid_from);
+"""
+)
+
 
 def _connect(path: Path) -> sqlite3.Connection:
     """Open a layer file, private (finding 10): the directory 0700, the database 0600 (SQLite
@@ -424,7 +625,51 @@ class MemoryStore:
                 con.execute(
                     "ALTER TABLE items ADD COLUMN session_tainted INTEGER NOT NULL DEFAULT 0"
                 )
+            for col in VALIDITY_COLUMNS:  # memory v2 time validity
+                if col not in cols:
+                    con.execute(f"ALTER TABLE items ADD COLUMN {col} TEXT")
+            con.executescript(_VALIDITY_SQL)
             self._layers[name] = _Layer(name, path, con)
+        self._migrate_validity()
+
+    def _migrate_validity(self) -> None:
+        """Give customer facts written before memory v2 their validity: ``valid_from`` = when
+        they were written, an expiry date for untrusted ones and a review date for trusted ones
+        (both counted from when they were written). Idempotent; logged once in history."""
+        con = self._con("customer")
+        todo = con.execute(
+            "SELECT item_id, label, created_at FROM items WHERE valid_from IS NULL"
+        ).fetchall()
+        if not todo:
+            return
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            for r in todo:
+                expires, review = self._validity_dates(r["label"], r["created_at"])
+                con.execute(
+                    "UPDATE items SET valid_from = ?, expires_at = ?, review_at = ? "
+                    "WHERE item_id = ? AND valid_from IS NULL",
+                    (r["created_at"], expires, review, r["item_id"]),
+                )
+            chain_append(
+                con,
+                "migrate_validity",
+                None,
+                "system",
+                {"items": [r["item_id"] for r in todo], "ttl_days": UNTRUSTED_TTL_DAYS},
+            )
+            con.execute("COMMIT")
+        except BaseException:
+            if con.in_transaction:
+                con.execute("ROLLBACK")
+            raise
+
+    @staticmethod
+    def _validity_dates(label: str, created_at: str) -> tuple[str | None, str | None]:
+        """(expires_at, review_at) for a customer fact written at ``created_at``."""
+        if label == UNTRUSTED:
+            return _plus(created_at, days=UNTRUSTED_TTL_DAYS), None
+        return None, _plus(created_at, years=TRUSTED_REVIEW_YEARS)
 
     def close(self) -> None:
         for layer in self._layers.values():
@@ -447,18 +692,7 @@ class MemoryStore:
         self, con: sqlite3.Connection, op: str, item_id: str | None, actor: str, record: dict
     ) -> None:
         """Append one hash-chained history row. Caller holds the write transaction."""
-        row = con.execute("SELECT hash FROM history ORDER BY seq DESC LIMIT 1").fetchone()
-        prev = row["hash"] if row else "0" * 64
-        ts = _now()
-        rec = _canonical(record)
-        h = hashlib.sha256(
-            _canonical([prev, ts, op, item_id, actor, rec]).encode("utf-8")
-        ).hexdigest()
-        con.execute(
-            "INSERT INTO history(ts, op, item_id, actor, record, prev_hash, hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (ts, op, item_id, actor, rec, prev, h),
-        )
+        chain_append(con, op, item_id, actor, record)
 
     def _sealed(self, case_id: str | None) -> bool:
         if case_id is None:
@@ -489,6 +723,7 @@ class MemoryStore:
             promoted_from=row["promoted_from"],
             sealed=layer == "case" and self._sealed(row["case_id"]),
             session_tainted=bool(row["session_tainted"]),
+            **{col: row[col] for col in VALIDITY_COLUMNS},
         )
 
     def _fetch(self, item_id: str) -> MemoryItem | None:
@@ -500,15 +735,33 @@ class MemoryStore:
         )
         return self._row_to_item(layer, row) if row else None
 
-    def _insert(self, item: MemoryItem, actor: str, op: str = "create") -> MemoryItem:
+    def _insert(
+        self, item: MemoryItem, actor: str, op: str = "create", supersede: str | None = None
+    ) -> MemoryItem:
         con = self._con(item.layer)
         try:
             con.execute("BEGIN IMMEDIATE")
+            if supersede is not None:
+                # close the old fact in the same transaction; it must still be open
+                cur = con.execute(
+                    "UPDATE items SET valid_to = ?, superseded_by = ?, closed_reason = "
+                    "'superseded', closed_at = ? WHERE item_id = ? AND valid_to IS NULL",
+                    (item.valid_from, item.item_id, item.created_at, supersede),
+                )
+                if cur.rowcount != 1:
+                    raise sqlite3.IntegrityError(f"{supersede} is no longer current")
+                self._history(
+                    con,
+                    "supersede",
+                    supersede,
+                    actor,
+                    {"superseded_by": item.item_id, "valid_to": item.valid_from},
+                )
             con.execute(
                 "INSERT INTO items(item_id, layer, case_id, account, analyst_id, text, source, "
                 "derived_from, agent_id, label, created_at, updated_at, version, approver, "
-                "promoted_from, session_tainted) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "promoted_from, session_tainted, " + ", ".join(VALIDITY_COLUMNS) + ") "
+                "VALUES (" + ", ".join("?" * (16 + len(VALIDITY_COLUMNS))) + ")",
                 (
                     item.item_id,
                     item.layer,
@@ -526,6 +779,7 @@ class MemoryStore:
                     item.approver,
                     item.promoted_from,
                     int(item.session_tainted),
+                    *(getattr(item, col) for col in VALIDITY_COLUMNS),
                 ),
             )
             rec = item.to_dict()
@@ -602,11 +856,21 @@ class MemoryStore:
         source: str,
         derived_from: Sequence[str] = (),
         account: str | None = None,
+        *,
+        valid_from: str | datetime | None = None,
+        supersedes: str | None = None,
     ) -> MemoryItem:
         """An agent's write. Case layer: this case only, not once sealed. Customer layer: only
         an account in the case's account set. Other layers: refused. The label is computed:
         untrusted if the source is ``untrusted_text``, the session is untrusted, or any
-        reference is untrusted."""
+        reference is untrusted.
+
+        Customer facts get time validity: ``valid_from`` (event time, default now; not in the
+        future) and, with ``supersedes=<item id>``, the new fact replaces a current fact about
+        the same account, whose validity is closed at this one's ``valid_from`` (kept, never
+        deleted). An untrusted fact can't supersede a trusted one (``would_downgrade``)."""
+        if (valid_from is not None or supersedes is not None) and layer != "customer":
+            raise ValueError("valid_from and supersedes apply to customer facts only")
         if layer not in LAYERS:
             raise ValueError(f"unknown layer {layer!r}; expected one of {LAYERS}")
         if layer not in AGENT_WRITABLE:
@@ -643,11 +907,26 @@ class MemoryStore:
             or scope.tainted
         )
         now = _now()
+        label = UNTRUSTED if untrusted else TRUSTED
+        validity: dict[str, Any] = {}
+        if layer == "customer":
+            vf = norm_ts(valid_from) if valid_from is not None else now
+            if vf > now:
+                raise ValueError("valid_from may not be in the future")
+            expires, review = self._validity_dates(label, now)
+            validity = {
+                "valid_from": vf,
+                "expires_at": expires,
+                "review_at": review,
+                "supersedes": supersedes,
+            }
+            if supersedes is not None:
+                self._check_supersede(supersedes, scope, account, label, vf)
         item = MemoryItem(
             item_id=_new_id(layer),
             layer=layer,
             text=text,
-            label=UNTRUSTED if untrusted else TRUSTED,
+            label=label,
             source=source,
             derived_from=tuple(refs),
             agent_id=scope.agent_id,
@@ -657,8 +936,30 @@ class MemoryStore:
             version=1,
             account=account,
             session_tainted=scope.tainted,
+            **validity,
         )
-        return self._insert(item, scope.agent_id)
+        return self._insert(item, scope.agent_id, supersede=supersedes)
+
+    def _check_supersede(
+        self, old_id: str, scope: Scope | None, account: str | None, label: str, valid_from: str
+    ) -> MemoryItem:
+        old = self._fetch(str(old_id))
+        if old is None or (scope is not None and not self.readable(old, scope)):
+            raise NotFound(f"no memory item {old_id!r} in scope")
+        if old.layer != "customer":
+            raise MemoryDenied("only customer facts can be superseded", "bad_layer")
+        if old.account != account:
+            raise MemoryDenied("a fact can only supersede a fact about the same account", "account")
+        if old.valid_to is not None or old.status() != "current":
+            raise MemoryDenied(f"{old_id} is not current ({old.status()})", "not_current")
+        if old.trusted and label == UNTRUSTED:
+            raise MemoryDenied(
+                "an untrusted fact cannot supersede a trusted one; write it as a separate claim",
+                "would_downgrade",
+            )
+        if valid_from < (old.valid_from or old.created_at):
+            raise ValueError("the new fact's valid_from is before the old fact's valid_from")
+        return old
 
     def get(self, item_id: str, scope: Scope | None = None) -> MemoryItem:
         """One item. With ``scope``, items the agent may not read raise ``NotFound`` too."""
@@ -674,12 +975,26 @@ class MemoryStore:
         limit: int = 10,
         scope: Scope | None = None,
         account: str | None = None,
+        *,
+        current_only: bool = True,
+        order: str = "relevance",
+        as_of: str | datetime | None = None,
     ) -> list[MemoryItem]:
         """FTS5 search in one layer, best match first (an empty query lists the newest items).
-        With ``scope``, results are limited to what the agent may read."""
+        With ``scope``, results are limited to what the agent may read.
+
+        Customer layer (memory v2): with ``current_only`` (the default) superseded and expired
+        facts are left out; with ``as_of`` the facts valid at that time are returned instead.
+        ``order="time"`` returns the hits oldest first by ``valid_from`` (MERIT: facts shown in
+        time order are acted on correctly more often)."""
+        if order not in ("relevance", "time"):
+            raise ValueError("order must be 'relevance' or 'time'")
         con = self._con(layer)
         limit = max(1, min(int(limit), MAX_LIMIT))
         where, params = self._scope_filter(layer, scope, account)
+        if layer == "customer" and (current_only or as_of is not None):
+            vw, vp = self._validity_filter(as_of)
+            where, params = f"{where} AND {vw}", [*params, *vp]
         match = _fts_query(query)
         if match:
             sql = (
@@ -691,7 +1006,143 @@ class MemoryStore:
         else:
             sql = f"SELECT * FROM items WHERE {where} ORDER BY created_at DESC LIMIT ?"
             rows = con.execute(sql, [*params, limit]).fetchall()
-        return [self._row_to_item(layer, r) for r in rows]
+        items = [self._row_to_item(layer, r) for r in rows]
+        if order == "time":
+            items.sort(key=lambda i: (i.valid_from or i.created_at, i.created_at))
+        return items
+
+    @staticmethod
+    def _validity_filter(as_of: str | datetime | None) -> tuple[str, list[Any]]:
+        """SQL for "valid at ``as_of``" (default now): started, not closed by then, and not an
+        untrusted unconfirmed note past its expiry."""
+        now = _now()
+        at = norm_ts(as_of) if as_of is not None else now
+        return (
+            "(COALESCE(items.valid_from, items.created_at) <= ? "
+            "AND (items.valid_to IS NULL OR items.valid_to > ?) "
+            "AND NOT (items.label = 'untrusted' AND items.confirmed_by IS NULL "
+            "AND items.expires_at IS NOT NULL AND items.expires_at <= ?))",
+            [at, at, at],
+        )
+
+    def facts(
+        self,
+        scope: Scope,
+        account: str | None = None,
+        query: str = "",
+        as_of: str | datetime | None = None,
+        limit: int = 10,
+    ) -> FactsResult:
+        """Customer facts for in-scope accounts valid at ``as_of`` (default now), oldest first.
+        ``FactsResult.items`` are the stored items (for taint on read); ``to_view(scope)`` is
+        what the agent sees: ``item_view`` of each, the ``as_of`` date and ``untrusted_count``."""
+        if account is not None and account not in scope.accounts:
+            raise NotFound(f"account {account!r} is not in this case")
+        at = norm_ts(as_of) if as_of is not None else _now()
+        items = self.search("customer", query, limit, scope, account, order="time", as_of=at)
+        return FactsResult(as_of=at, items=tuple(items))
+
+    def fact_history(self, item_id: str, scope: Scope | None = None) -> list[MemoryItem]:
+        """A customer fact and every fact it superseded or that superseded it, oldest first."""
+        item = self.get(item_id, scope)
+        chain = [item]
+        seen = {item.item_id}
+        cur = item
+        while cur.supersedes and cur.supersedes not in seen:
+            cur = self.get(cur.supersedes)
+            seen.add(cur.item_id)
+            chain.insert(0, cur)
+        cur = item
+        while cur.superseded_by and cur.superseded_by not in seen:
+            cur = self.get(cur.superseded_by)
+            seen.add(cur.item_id)
+            chain.append(cur)
+        if scope is not None:
+            chain = [i for i in chain if self.readable(i, scope)]
+        return chain
+
+    def confirm(
+        self, item_id: str, confirming_item_id: str, actor: str, scope: Scope | None = None
+    ) -> MemoryItem:
+        """Mark an untrusted customer note as confirmed by a trusted fact about the same
+        account, so it no longer expires. The note stays untrusted: trust never rises because
+        sources agree. The confirming fact must be trusted, current and not written by a
+        tainted session (so it can't cite the note itself: citing it would make it untrusted)."""
+        actor = _check_id(actor, "actor")
+        item = self.get(item_id, scope)
+        by = self.get(confirming_item_id, scope)
+        if item.layer != "customer" or by.layer != "customer":
+            raise MemoryDenied("confirmation applies to customer facts", "bad_layer")
+        if item.trusted:
+            raise MemoryDenied("only untrusted notes need confirming", "already_trusted")
+        if not by.trusted or by.session_tainted:
+            raise MemoryDenied("the confirming fact must be trusted", "untrusted")
+        if by.account != item.account:
+            raise MemoryDenied("the confirming fact is about another account", "account")
+        if item.status() != "current" or by.status() != "current":
+            raise MemoryDenied("both facts must be current", "not_current")
+        con = self._con("customer")
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute(
+                "UPDATE items SET confirmed_by = ? WHERE item_id = ? AND confirmed_by IS NULL",
+                (by.item_id, item.item_id),
+            )
+            self._history(con, "confirm", item.item_id, actor, {"confirmed_by": by.item_id})
+            con.execute("COMMIT")
+        except sqlite3.DatabaseError as exc:
+            if con.in_transaction:
+                con.execute("ROLLBACK")
+            raise MemoryDenied(
+                f"storage refused the confirmation: {exc}", "storage_refused"
+            ) from exc
+        return self.get(item.item_id)
+
+    def expire_unconfirmed(
+        self, now: str | datetime | None = None, actor: str = "system"
+    ) -> list[str]:
+        """Close every untrusted, unconfirmed customer note past its expiry date (validity
+        closed at the expiry date, reason ``expired``; the note is kept). Searches already leave
+        such notes out; this records the closure. Returns the closed item ids."""
+        at = norm_ts(now) if now is not None else _now()
+        actor = _check_id(actor, "actor")
+        con = self._con("customer")
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            rows = con.execute(
+                "SELECT item_id, expires_at FROM items WHERE label = 'untrusted' "
+                "AND confirmed_by IS NULL AND valid_to IS NULL AND expires_at IS NOT NULL "
+                "AND expires_at <= ? ORDER BY expires_at",
+                (at,),
+            ).fetchall()
+            closed = _now()
+            for r in rows:
+                con.execute(
+                    "UPDATE items SET valid_to = ?, closed_reason = 'expired', closed_at = ? "
+                    "WHERE item_id = ?",
+                    (r["expires_at"], closed, r["item_id"]),
+                )
+                self._history(con, "expire", r["item_id"], actor, {"valid_to": r["expires_at"]})
+            con.execute("COMMIT")
+        except BaseException:
+            if con.in_transaction:
+                con.execute("ROLLBACK")
+            raise
+        return [r["item_id"] for r in rows]
+
+    def due_for_review(self, now: str | datetime | None = None) -> list[MemoryItem]:
+        """Current trusted customer facts whose 5-year review date has passed."""
+        at = norm_ts(now) if now is not None else _now()
+        rows = (
+            self._con("customer")
+            .execute(
+                "SELECT * FROM items WHERE valid_to IS NULL AND review_at IS NOT NULL "
+                "AND review_at <= ? ORDER BY review_at",
+                (at,),
+            )
+            .fetchall()
+        )
+        return [self._row_to_item("customer", r) for r in rows]
 
     @staticmethod
     def _scope_filter(
@@ -739,6 +1190,11 @@ class MemoryStore:
             raise MemoryDenied(f"{item.layer} items are not editable", "layer_read_only")
         if item.layer == "case" and item.sealed:
             raise MemoryDenied(f"case {item.case_id} is sealed (read-only)", "sealed")
+        if item.valid_to is not None:
+            raise MemoryDenied(
+                f"{item_id} is {item.status()}: closed facts are history; write a new fact",
+                "closed",
+            )
         text = self._check_text(text)
         refs = list(item.derived_from)
         ref_untrusted = False
@@ -807,6 +1263,25 @@ class MemoryStore:
 
     def is_sealed(self, case_id: str) -> bool:
         return self._sealed(case_id)
+
+    def case_label_counts(self, case_id: str) -> dict[str, int]:
+        """Items written in one case (case and customer layers): total, untrusted, and written
+        by a tainted session. Episodes use this to label themselves."""
+        out = {"items": 0, "untrusted": 0, "session_tainted": 0}
+        for layer in AGENT_WRITABLE:
+            r = (
+                self._con(layer)
+                .execute(
+                    "SELECT count(*), coalesce(sum(label = 'untrusted'), 0), "
+                    "coalesce(sum(session_tainted), 0) FROM items WHERE case_id = ?",
+                    (str(case_id),),
+                )
+                .fetchone()
+            )
+            out["items"] += int(r[0])
+            out["untrusted"] += int(r[1])
+            out["session_tainted"] += int(r[2])
+        return out
 
     def lineage(self, item_id: str) -> list[MemoryItem]:
         """The item and every item it derives from, transitively (breadth first). Raises
@@ -1117,6 +1592,33 @@ def memory_tool_specs_all_layers(tool: str) -> list[Any]:
     return [memory_tool_spec(tool, {"layer": layer}) for layer in LAYERS]
 
 
+# Memory v2 tools (docs/memory-v2.md, "Integration"). Each has a fixed ToolGroup, so the gateway
+# can resolve them without looking at arguments. Not yet served or permitted: until the gateway
+# routes them through ``memory_v2_tool_spec`` and Cedar has the permits, default deny holds.
+MEMORY_V2_TOOLS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    # tool: (action, ToolGroup, account arguments checked by case-scope)
+    "memory_facts": ("read", "memory_customer", ("account",)),
+    "graph_neighbours": ("read", "memory_graph", ("account",)),
+    "graph_paths": ("read", "memory_graph", ("src", "dst")),
+    "graph_propose_edge": ("write_draft", "memory_graph", ("src", "dst")),
+    "graph_crosscase": ("read", "memory_graph_crosscase", ("account",)),
+    "episode_search": ("read", "memory_episodes", ()),
+    "episode_reflect": ("write_draft", "memory_episodes", ()),
+    "reference_search": ("read", "memory_reference", ()),
+    "reference_get": ("read", "memory_reference", ()),
+}
+
+
+def memory_v2_tool_spec(tool: str) -> Any:
+    """``policy.ToolSpec`` for a memory v2 tool (unknown tools get no group: Cedar denies)."""
+    from aml_triage.core.policy import ToolSpec
+
+    if tool not in MEMORY_V2_TOOLS:
+        return ToolSpec("read", ())
+    action, group, account_args = MEMORY_V2_TOOLS[tool]
+    return ToolSpec(action, (group,), account_args=account_args)
+
+
 # ---- human CLI --------------------------------------------------------------------------------
 
 
@@ -1149,6 +1651,9 @@ def main(argv: Iterable[str] | None = None) -> int:
     sh = sub.add_parser("show", help="show an item with its full lineage and history")
     sh.add_argument("item_id")
     sub.add_parser("verify", help="check every layer's history hash chain")
+    ex = sub.add_parser("expire", help="close untrusted, unconfirmed customer notes past expiry")
+    ex.add_argument("--by", default="system")
+    sub.add_parser("due-review", help="list trusted customer facts past their review date")
     ns = p.parse_args(list(argv) if argv is not None else None)
 
     with MemoryStore(ns.dir) as store:
@@ -1172,6 +1677,10 @@ def main(argv: Iterable[str] | None = None) -> int:
                         "history": store.history(layer, ns.item_id),
                     }
                 )
+            elif ns.cmd == "expire":
+                _print({"expired": store.expire_unconfirmed(actor=ns.by)})
+            elif ns.cmd == "due-review":
+                _print([i.to_dict() for i in store.due_for_review()])
             elif ns.cmd == "verify":
                 res = {layer: store.verify_history(layer) for layer in LAYERS}
                 _print({k: {"ok": ok, "first_bad_seq": bad} for k, (ok, bad) in res.items()})

@@ -1,0 +1,15 @@
+{
+  "files": {
+    "amlworld-typologies.md": "sha256:0c74632117f8f801c2544b1f8d758a3ba355628f2e1559ec871210d142ef298c",
+    "fintrac-24-hour-rule.md": "sha256:c6f782d15229a2336fa97e65385a258c936cf22ea7388e60f4186d80d977dcbb",
+    "fintrac-eftr.md": "sha256:f18cf07213afe2dfac9b4d54c004547046e38fc55286a89e572f00d70927759d",
+    "fintrac-lctr.md": "sha256:ec15f65945556abee1e39f16b6b35caadd155336ce20be2082b7f3a76232edd9",
+    "fintrac-lvctr.md": "sha256:6099ebf7200c9fc8c6549d8de35fbd439055f40d03bfeda10685a9fb52e6085a",
+    "fintrac-ministerial-directives.md": "sha256:283ab20b1fa58cc794faf5169d05fec86f85bcdca017e56826059b2cbd42114f",
+    "fintrac-str.md": "sha256:db65d15640843e3e5493f4ae198c2fa4144cab47d8751c2a307648a6f44270c1",
+    "fintrac-travel-rule.md": "sha256:f2875269656c49c027d8d1ba8d41e42563effdf03c004a66c1ac0437fb9c87ae"
+  },
+  "pinned_at": "2026-12-29T01:00:39.025875+00:00",
+  "pinned_by": "unreviewed-draft",
+  "version": 1
+}
