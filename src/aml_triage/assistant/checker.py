@@ -97,9 +97,14 @@ _CURRENCY_WORDS = (
     r"Canadian Dollars?|Australian Dollars?|Swiss Francs?|Mexican Pesos?|Brazil Reals?|"
     r"Saudi Riyals?|dollars?"
 )
+# "16 SAR ACH transfers": a bare integer before a currency and a payment noun is a count
+_PAYMENT_NOUN = (
+    r"\s+(?:[A-Za-z-]+\s+)?(?:transfers?|payments?|transactions?|wires?|deposits?|"
+    r"withdrawals?|cheques?|checks?|credits?|debits?|remittances?)\b"
+)
 _CURRENCY_AMOUNT = re.compile(
     rf"(?:[$\u20ac\u00a3]|\b(?:{_CURRENCY_WORDS})\b)\s?([0-9]+)(?![0-9.,])"
-    rf"|(?<![0-9A-Za-z.,])([0-9]+)\s?(?:{_CURRENCY_WORDS})\b",
+    rf"|(?<![0-9A-Za-z.,])([0-9]+)\s?(?:{_CURRENCY_WORDS})\b(?!{_PAYMENT_NOUN})",
     re.I,
 )
 
@@ -181,15 +186,39 @@ def _fact_issues(
     return issues
 
 
-def _prose_issues(narrative: str, records: Mapping[int, Mapping[str, Any]]) -> list[Issue]:
+def _sums(recs: list[Mapping[str, Any]]) -> list[float]:
+    out: list[float] = []
+    for k in ("amount_paid", "amount_received"):
+        vals = [float(r[k]) for r in recs if isinstance(r.get(k), int | float)]
+        if len(vals) > 1:
+            out += [sum(vals), sum(vals) / len(vals)]
+    return out
+
+
+def _prose_issues(
+    narrative: str,
+    records: Mapping[int, Mapping[str, Any]],
+    duties: Mapping[str, Any] | None = None,
+) -> list[Issue]:
+    """Per sentence (module doc). Also allowed: the total or mean of the records cited in one
+    ``;`` clause of the sentence (a list of payees, each with its own total), and the CAD total
+    of a duty whose rule:<id> the sentence cites (the duty check's figure, not the records')."""
     issues: list[Issue] = []
+    totals = D.duty_totals(duties)
     protected = _ABBREV.sub(lambda m: m.group(1).replace(".", "\u2024") + "\u2024", narrative)
     for sentence in _SENTENCE_SPLIT.split(protected):
         ids = [int(m.group(1)) for m in CITE_RE.finditer(sentence)]
         recs = [records[i] for i in dict.fromkeys(ids) if i in records]
         if not recs:
             continue
-        issues += _fact_issues(sentence, recs, tx_id=ids[0])
+        extra: list[float] = []
+        clauses = sentence.split(";")
+        if len(clauses) > 1:
+            for clause in clauses:
+                cids = dict.fromkeys(int(m.group(1)) for m in CITE_RE.finditer(clause))
+                extra += _sums([records[i] for i in cids if i in records])
+        extra += [totals[m.group(1)] for m in RULE_RE.finditer(sentence) if m.group(1) in totals]
+        issues += _fact_issues(sentence, recs, tx_id=ids[0], extra_amounts=extra)
     return issues
 
 
@@ -245,9 +274,16 @@ def _int(raw: str) -> int:
     return int(raw.replace(",", ""))
 
 
-def _counts(rx: re.Pattern[str], s: str) -> list[re.Match[str]]:
-    """Count phrases in ``s``, leaving out amounts ("the CAD 10,000 duty threshold")."""
-    return [m for m in rx.finditer(s) if not _MONEY_BEFORE.search(s[: m.start(1)])]
+def _counts(
+    rx: re.Pattern[str], s: str, banks: frozenset[str] = frozenset()
+) -> list[re.Match[str]]:
+    """Count phrases in ``s``, leaving out amounts ("the CAD 10,000 duty threshold") and bank
+    ids ("the 91812370 window-straddle items")."""
+    return [
+        m
+        for m in rx.finditer(s)
+        if not _MONEY_BEFORE.search(s[: m.start(1)]) and m.group(1) not in banks
+    ]
 
 
 def _positive_duty_count(sentence: str) -> re.Match[str] | None:
@@ -255,22 +291,39 @@ def _positive_duty_count(sentence: str) -> re.Match[str] | None:
     return next((m for m in _counts(DUTY_COUNT_RE, s) if _int(m.group(1)) > 0), None)
 
 
+_BANK_IN_ID = re.compile(r"(?<![0-9])([0-9]{3,}):acct[0-9A-Za-z]+", re.I)
+
+
+def bank_ids(text: str) -> frozenset[str]:
+    """The bank part of every account id written in ``text``, inside rule ids too ("the
+    91812370 window-straddle items" names a bank, it is not a count)."""
+    banks = {m.group(0).split(":", 1)[0] for m in _PROSE_ACCOUNT.finditer(_strip_tokens(text))}
+    return frozenset(banks | {m.group(1) for m in _BANK_IN_ID.finditer(text)})
+
+
 def count_issues(
-    sentence: str, duties: Mapping[str, Any] | None, claim_id: int | None = None
+    sentence: str,
+    duties: Mapping[str, Any] | None,
+    claim_id: int | None = None,
+    *,
+    banks: frozenset[str] | None = None,
 ) -> list[Issue]:
-    """Stated duty / judgement-group counts vs the duty check (``duty_count_mismatch``)."""
+    """Stated duty / judgement-group counts vs the duty check (``duty_count_mismatch``). A
+    number written exactly as the bank of an account in ``banks`` (default: the sentence's) is
+    not a count."""
     if not duties or not duties.get("duties_checked"):
         return []
     allowed = D.stated_counts(duties)
+    banks = bank_ids(sentence) if banks is None else banks
     s = _strip_tokens(sentence)
     out: list[Issue] = []
-    for m in _counts(DUTY_COUNT_RE, s):
+    for m in _counts(DUTY_COUNT_RE, s, banks):
         key = m.group(2).upper() if m.group(2) else "duties"
         ok = allowed.get(key, {0})
         if _int(m.group(1)) not in ok:
             out.append(Issue("duty_count_mismatch", stated=m.group(0).strip(),
                              actual=sorted(ok), claim_id=claim_id))  # fmt: skip
-    for m in _counts(NEEDS_COUNT_RE, s):
+    for m in _counts(NEEDS_COUNT_RE, s, banks):
         ok = allowed["needs_human"]
         if _int(m.group(1)) not in ok:
             out.append(Issue("duty_count_mismatch", stated=m.group(0).strip(),
@@ -334,6 +387,7 @@ def claim_issues(
             issues += [Issue("unknown_reference", stated=r) for r in unknown]
     for m in MODEL_CITE_RE.finditer(narrative):
         issues.append(Issue("model_output_citation", stated=m.group(0)))
+    banks = bank_ids(narrative)
     for sentence in _sentences(narrative):
         no_duty = NO_DUTY_RE.search(sentence)
         states = REPORTABLE_RE.search(sentence) or _positive_duty_count(sentence)
@@ -342,7 +396,7 @@ def claim_issues(
                 issues.append(bad)
         elif states and not RULE_RE.search(sentence):
             issues.append(Issue("duty_claim_without_rule", stated=states.group(0).strip()))
-        issues += count_issues(sentence, duties)
+        issues += count_issues(sentence, duties, banks=banks)
         cites = CITE_RE.search(sentence) or RULE_RE.search(sentence) or REF_RE.search(sentence)
         mo = MODEL_OUTPUT_RE.search(sentence)
         if cites and mo:
@@ -604,7 +658,7 @@ def check_draft(
             issues.append(Issue("no_fields_stated", tx_id=i))
         else:
             verified.append(shown)
-    issues += _prose_issues(narrative, records)
+    issues += _prose_issues(narrative, records, duties)
     issues += claim_issues(narrative, duties, references)
     return CheckResult(
         ok=not issues,

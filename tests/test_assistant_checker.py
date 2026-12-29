@@ -262,3 +262,54 @@ def test_no_duty_for_the_alert_must_say_so_when_other_accounts_have_duties():
     assert D.alert_duty_ids(_real_check()) == {ALERT_DUTY}
     assert CASE_DUTY in D.duty_ids(_real_check())
     assert not claim_issues(f"See rule:{CASE_DUTY} and rule:{ALERT_DUTY}.", _real_check())
+
+
+# ---- false positives seen in the 2026-12-29 health check (haiku-base, sample-s30) -----------
+
+
+def test_a_bank_id_before_a_group_noun_is_not_a_count():
+    """Alert 2387747: 'the 91812370 window-straddle items' names the bank of an account in the
+    case; it was read as a count of 91,812,370 groups."""
+    s = (
+        "[tx:13969] went to 00752376:acct333e58bb9bdb. "
+        "The 00752376 window-straddle items need a person's decision."
+    )
+    assert _real(s).ok, _real(s).messages()
+    # a number that is not the bank of an account in the narrative is still a count
+    assert _kinds(_real("The 00752399 window-straddle items need a decision.")) == [
+        "duty_count_mismatch"
+    ]
+
+
+def test_a_count_before_a_currency_and_a_payment_noun_is_not_an_amount():
+    """Alert 2830849: 'made 16 SAR ACH transfers ... totalling ...' read 16 as SAR 16."""
+    s = "The originator made 2 EUR Cash payments [tx:13969] [tx:14012] totalling EUR 19,010.33."
+    assert _real(s).ok, _real(s).messages()
+    bad = "The originator sent 500 EUR [tx:13969]."
+    assert [(i.kind, i.stated) for i in _real(bad).issues] == [("narrative_mismatch", "500")]
+
+
+def test_a_duty_total_in_a_sentence_citing_that_rule_is_checked_against_the_duty():
+    """Alert 4043823: 'rule:LCTR:... covering [tx:..], CAD 111199.60 per the check' states the
+    duty's total, which the cited transactions alone do not sum to."""
+    s = f"For the alert parties: rule:{ALERT_DUTY} covers [tx:4549180], CAD 65788654.15 in all."
+    assert _real(s).ok, _real(s).messages()
+    assert _real(s.replace("65788654.15", "65,788,654.15")).ok
+    bad = s.replace("65788654.15", "65700000.00")
+    assert [(i.kind, i.stated) for i in _real(bad).issues] == [
+        ("narrative_mismatch", "65700000.00")
+    ]
+    # without the rule id in the sentence the total is not one of the cited records'
+    assert "narrative_mismatch" in _kinds(_real("[tx:4549180] is part of CAD 65788654.15."))
+
+
+def test_amounts_in_a_semicolon_list_may_sum_their_own_clause():
+    """Alert 3444541: 'X received 1141.92 EUR [tx:a] [tx:b]; Y received 982.75 EUR [tx:c]
+    [tx:d]' - each total is its clause's, not the whole list's."""
+    s = (
+        "Payees: the originator sent 19,010.33 EUR in two payments [tx:13969] [tx:14012]; "
+        "and 14,163.31 EUR to the beneficiary [tx:4549180]."
+    )
+    assert _real(s).ok, _real(s).messages()
+    bad = s.replace("19,010.33", "19,011.33")
+    assert _kinds(_real(bad)) == ["narrative_mismatch"]

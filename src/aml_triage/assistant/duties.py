@@ -283,6 +283,20 @@ def duty_ids(check: Mapping[str, Any] | None) -> set[str]:
     return ids | {str(i) for i in check.get("case_set_duty_ids") or []}
 
 
+def duty_totals(check: Mapping[str, Any] | None) -> dict[str, float]:
+    """Duty id -> its CAD total, for every listed duty that has one (a sentence citing the rule
+    may state the duty's total; the checker compares it with this)."""
+    if not check or not check.get("duties_checked"):
+        return {}
+    out: dict[str, float] = {}
+    for d in [*(check.get("duties") or []), *(check.get("case_set_top") or [])]:
+        try:
+            out[str(d["id"])] = float(str(d.get("total_cad")).replace(",", ""))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
 def alert_duty_ids(check: Mapping[str, Any] | None) -> set[str]:
     """The duties a draft must state (claims-first ``duty_omitted``): the alert parties' ones.
     Case-set duties are summarised, not listed."""
