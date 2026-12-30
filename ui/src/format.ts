@@ -6,6 +6,15 @@ const CURRENCY_CODES: Record<string, string> = {
   Ruble: "RUB", "Mexican Peso": "MXN", "Brazil Real": "BRL", "Saudi Riyal": "SAR", Bitcoin: "BTC",
 };
 
+/** Rough USD value of one unit, for ORDERING amounts in mixed currencies only. Never shown:
+ *  every amount on screen stays in its own currency. */
+const RANK_USD: Record<string, number> = {
+  USD: 1, EUR: 1.1, GBP: 1.27, JPY: 0.0068, CNY: 0.14, INR: 0.012, CAD: 0.74, AUD: 0.66, CHF: 1.1,
+  ILS: 0.27, RUB: 0.011, MXN: 0.058, BRL: 0.19, SAR: 0.27, BTC: 30000,
+};
+export const rankUsd = (amount: number | null | undefined, currency: string | null | undefined): number =>
+  (amount ?? 0) * (RANK_USD[ccy(currency)] ?? 1);
+
 export const ccy = (name: string | null | undefined): string =>
   name ? (CURRENCY_CODES[name] ?? name) : "";
 

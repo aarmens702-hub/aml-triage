@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { roundsText, type Bundle } from "../bundle";
-import { DECISION_LABEL, REC_LABEL, amountText, longDate, pretty, score, shortAcct, topShare } from "../format";
+import type { Bundle } from "../bundle";
+import { DECISION_LABEL, amountText, longDate, pretty, score } from "../format";
 import { Crumbs, Row, SummaryList, Tag } from "./gov";
 
 /** Page header: breadcrumbs, the alert as caption, its amount as the title, the case status,
@@ -36,75 +36,14 @@ export function CaseHeader({ bundle, crumbs, actions, decided, assignee }: {
   );
 }
 
-/** The facts an analyst reads first, as a summary list. */
-export function CaseFacts({ bundle, onSelectTx, onSelectAccount }: {
-  bundle: Bundle;
-  onSelectTx: (txId: number) => void;
-  onSelectAccount: (id: string) => void;
-}) {
-  const c = bundle.case;
-  const a = c.alert;
-  const typ = c.typology;
-  const v = bundle.report.verifier;
-  const o = c.obligations;
-  const nCites = v.n_pass + v.n_fail + v.n_unchecked;
-  const acct = (id: string | null) => (
-    <button type="button" className="app-link-button" title={id ?? ""} onClick={() => id && onSelectAccount(id)}>{shortAcct(id)}</button>
-  );
-  return (
-    <SummaryList>
-      <Row k="Payment">
-        {a.tx_id != null ? <button type="button" className="app-link-button" onClick={() => onSelectTx(a.tx_id as number)}>{a.tx_id}</button> : "–"}
-        {" "}from {acct(a.from_account)} to {acct(a.to_account)}
-      </Row>
-      <Row k="Agents recommend">
-        {c.recommendation === "escalate_for_review" ? <strong>{REC_LABEL[c.recommendation]}</strong> : REC_LABEL[c.recommendation]}
-      </Row>
-      <Row k="Typology">
-        {typ.name ? pretty(typ.name) : <span className="app-secondary">Not named</span>}
-        {typ.verifier_agrees === false ? <span className="app-error">, disputed by the blind re-check ({pretty(typ.verifier_name) || "other"})</span> : null}
-      </Row>
-      <Row k="Model risk">{topShare(c.triage.percentile)} of alerts</Row>
-      <Row k="Citations">
-        {nCites === 0 ? <span className="app-secondary">None</span>
-          : v.n_fail ? <strong className="app-error">{v.n_fail} of {nCites} do not match the ledger</strong>
-          : `All ${nCites} match the ledger`}
-      </Row>
-      <Row k="Reporting duties">
-        {!o ? <span className="app-secondary">Not checked</span>
-          : o.open_duties ? `${o.open_duties} open for the alert's parties` : o.needs_human_count ? `${o.needs_human_count} judgement ${o.needs_human_count === 1 ? "item" : "items"}` : "None"}
-      </Row>
-    </SummaryList>
-  );
-}
-
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
-const SEV_TAG = { high: "red", medium: "orange", low: "grey" } as const;
-
-/** The Summary tab's right column: open issues, then where the case came from. */
-export function CaseSide({ bundle, source }: { bundle: Bundle; source?: string }) {
+/** Where the case came from: for the Investigation log tab, not the analyst's first screen. */
+export function CaseDetails({ bundle, source }: { bundle: Bundle; source?: string }) {
   const c = bundle.case;
   const run = c.run;
   return (
     <>
-      <h2 className="govuk-heading-m">Open issues</h2>
-      {c.open_issues.length === 0 ? <p className="govuk-body app-secondary">None.</p> : (
-        <ul className="app-issues">
-          {c.open_issues.map((i) => (
-            <li key={i.id}>
-              <p className="govuk-body govuk-!-margin-bottom-1">
-                <Tag colour={SEV_TAG[i.severity as keyof typeof SEV_TAG] ?? "grey"}>{i.severity.charAt(0).toUpperCase() + i.severity.slice(1)}</Tag>{" "}
-                {i.text}
-              </p>
-              <p className="govuk-body-s app-secondary govuk-!-margin-bottom-0">
-                Raised by {i.raised_by ? pretty(i.raised_by) : "the checks"}{i.rounds?.length ? `, ${roundsText(i.rounds)}` : ""}
-              </p>
-            </li>
-          ))}
-        </ul>
-      )}
-
       <h2 className="govuk-heading-m">Case details</h2>
       <SummaryList compact>
         <Row k="Case">{c.case_id}</Row>

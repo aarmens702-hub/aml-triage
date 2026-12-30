@@ -168,15 +168,24 @@ decision form) and the timeline (agent activity and decision history). One light
   action, then Change decision and Next case; Assign to me and add a note as links). A decision
   opens a form under the header (analyst ID, reason; GOV.UK error messages) and ends on a success
   banner. Two tabs:
-  - **Summary:** a summary list (payment and parties, the agents' recommendation, typology,
-    model risk, citations, reporting duties), the agents' draft with numbered citations (a citation the checker found
-    wrong is red; the source list is folded under the report), the money-flow graph (one box per
-    account and one edge per account pair, in columns that follow the money; it opens on the
-    alert's accounts; clicking an account or edge lists its payments), the reporting duties, and
-    on the right the decision history, open issues and case details.
-  - **Investigation log:** the agent timeline with the replay player (tool calls, denials,
-    handoffs and their tokens), each agent's typology call and the raw scores, the workflow
-    controls (vendor screen, low-priority gate, session taint, models) and the audit log.
+  Accounts are named by role on the whole page (Sender and Receiver for the alert's parties,
+  then Account A, B, C... in order of money moved, ranked on a rough USD scale that is never
+  shown); the alias is the tooltip. Bare 8-digit bank ids in the draft map to an account only
+  when one case account has that bank. Two tabs:
+  - **Summary** (`CaseOverview`, built by code from the ledger and the checks, no agent prose):
+    the agents' recommendation and a link to what needs judgement; a money picture (the alert,
+    the biggest flow into the sender, the two biggest out of the sender and the three biggest out
+    of the receiver, grouped by payer, payee and currency; self-transfers left out); "What stands
+    out" (at most four ledger facts: the largest flow touching a party, a currency conversion by a
+    party within an hour of the alert, a fan of 3+ accounts in the 24 hours before, model risk
+    only when in the top 10%); "Needs your judgement" (typology disagreement with the blind
+    re-check, problems the checks found in the draft, judgement items, vendor hits); "Reports
+    owed" (alert-party duties grouped by party and report type). Folded below: the agents' full
+    draft with numbered citations and sources, the money-flow graph (mounted only when opened)
+    and every reporting duty. The decision history shows on the right once there is one.
+  - **Investigation log:** one line per agent saying what it looked at in words, then every step
+    folded (open while a run is live) with the replay player, each agent's typology call and the
+    raw scores, the workflow controls, the audit log and the case details.
   The decision buttons are off while a run is still going and on the static build (no backend).
 - **Case files** (`#/cases`): status, alert, the agents' recommendation, owner, source, finished;
   "Next case" walks the files that have no decision yet.

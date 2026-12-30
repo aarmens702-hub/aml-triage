@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, Bundle, Token, TraceEvent } from "../bundle";
-import { pretty, shortAcct } from "../format";
+import { pretty } from "../format";
+import { useNameOf, type NameOf } from "../names";
 import { Row, SummaryList, Tag } from "./gov";
 
 interface Props {
@@ -26,10 +27,10 @@ function tokenSummary(t: Token): string {
   return parts.join(", ");
 }
 
-function argText(args: Record<string, string | number | null>): string {
+function argText(args: Record<string, string | number | null>, nameOf: NameOf): string {
   return Object.entries(args)
     .filter(([, v]) => v != null) // unset optional arguments add nothing
-    .map(([k, v]) => `${k}=${typeof v === "string" && v.includes(":") ? shortAcct(v) : v}`)
+    .map(([k, v]) => `${k}=${typeof v === "string" && v.includes(":") ? nameOf(v) : v}`)
     .join(", ");
 }
 
@@ -47,6 +48,7 @@ const actor = (e: TraceEvent): string =>
 function EventRow({ e, current, onClick, onSelectTx }: {
   e: TraceEvent; current: boolean; onClick: () => void; onSelectTx: (id: number) => void;
 }) {
+  const nameOf = useNameOf();
   const denied = e.kind === "tool_call" && e.decision === "deny";
   const cls = ["moj-timeline__item", denied ? "app-log__denied" : "", current ? "app-log__current" : ""].join(" ").trim();
   let title: ReactNode = null;
@@ -58,7 +60,7 @@ function EventRow({ e, current, onClick, onSelectTx }: {
     const ids = e.returned_tx_ids;
     desc = (
       <>
-        <p className="govuk-body-s govuk-!-margin-bottom-1">{argText(e.args) || "No arguments"}</p>
+        <p className="govuk-body-s govuk-!-margin-bottom-1">{argText(e.args, nameOf) || "No arguments"}</p>
         {e.audit_match === "mismatch" ? <p className="govuk-body-s app-error govuk-!-margin-bottom-1">The span differs from the audit log.</p> : null}
         {denied && e.denial ? e.denial.map((d) => <p key={d.rule} className="govuk-body-s app-error govuk-!-margin-bottom-1">{d.rule}: {d.reason}</p>)
           : ids.length ? (
@@ -91,41 +93,71 @@ function EventRow({ e, current, onClick, onSelectTx }: {
   );
 }
 
-/** `complete`: the whole recorded case is shown (not live), so every agent that started is done
- *  even if its bundle has no end marker (older exports of the orchestrator's one-call hops). */
-function AgentTree({ agents, shown, complete }: { agents: Agent[]; shown: TraceEvent[]; complete: boolean }) {
-  const nCallsAll = shown.filter((e) => e.kind === "tool_call").length;
-  const nDeniedAll = shown.filter((e) => e.kind === "tool_call" && e.decision === "deny").length;
-  // in event order, so an agent that runs again (writer revision, second verify round) is
-  // active again until that run ends
+const TOOL_NOUN: Record<string, [string, string]> = {
+  account_summary: ["account summary", "account summaries"],
+  flow_summary: ["money-flow summary", "money-flow summaries"],
+  get_transaction: ["payment lookup", "payment lookups"],
+  list_transactions: ["payment list", "payment lists"],
+  reporting_obligations: ["duty check", "duty checks"],
+  list_evidence: ["evidence list", "evidence lists"],
+  case_timeline: ["timeline", "timelines"],
+  counterparty_risk: ["counterparty check", "counterparty checks"],
+  counterparties: ["counterparty list", "counterparty lists"],
+  triage_score: ["model score read", "model score reads"],
+  save_draft: ["draft saved", "drafts saved"],
+};
+
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
+/** One line per agent: what it looked at, in words, and anything the gateway denied.
+ *  `complete`: the whole recorded case is shown (not live), so every agent that started is done. */
+function AgentSummary({ agents, shown, complete }: { agents: Agent[]; shown: TraceEvent[]; complete: boolean }) {
+  const calls = new Map<string, Map<string, number>>();
+  const denied = new Map<string, number>();
+  const handoffs = new Map<string, number>();
   const states = new Map<string, "active" | "done">();
-  const denials = new Map<string, number>();
   for (const e of shown) {
-    if (e.kind === "delegation" || e.kind === "agent_start") states.set(e.target, "active");
+    if (e.kind === "delegation" || e.kind === "agent_start") {
+      states.set(e.target, "active");
+      if (e.kind === "delegation") handoffs.set(e.agent_id, (handoffs.get(e.agent_id) ?? 0) + 1);
+    }
     if (e.kind === "agent_end") states.set(e.agent_id, "done");
     if (e.kind === "tool_call") {
       if (!states.has(e.agent_id)) states.set(e.agent_id, "active");
-      if (e.decision === "deny") denials.set(e.agent_id, (denials.get(e.agent_id) ?? 0) + 1);
+      const m = calls.get(e.agent_id) ?? new Map<string, number>();
+      m.set(e.tool, (m.get(e.tool) ?? 0) + 1);
+      calls.set(e.agent_id, m);
+      if (e.decision === "deny") denied.set(e.agent_id, (denied.get(e.agent_id) ?? 0) + 1);
     }
   }
+  const line = (a: Agent) => {
+    const m = [...(calls.get(a.agent_id) ?? new Map<string, number>())].sort((x, y) => y[1] - x[1]);
+    const parts = m.map(([tool, k]) => {
+      const [one, many] = TOOL_NOUN[tool] ?? [pretty(tool), pretty(tool)];
+      return `${k} ${k === 1 ? one : many}`;
+    });
+    const h = handoffs.get(a.agent_id) ?? 0;
+    if (h) parts.unshift(`${h} hand-off${h === 1 ? "" : "s"} to other agents`);
+    const shownParts = parts.length > 4 ? [...parts.slice(0, 3), `${parts.length - 3} other kinds of lookup`] : parts;
+    return shownParts.length ? shownParts.join(", ") : "No tool calls";
+  };
   return (
     <SummaryList>
-      <Row k="Agents">
-        {agents.map((a, i) => {
-          const seen = states.get(a.agent_id);
-          const state = seen === "done" || (complete && seen) ? "done" : seen ?? "waiting";
-          const n = denials.get(a.agent_id) ?? 0;
-          return (
-            <span key={a.agent_id} className={n ? "app-error" : state === "waiting" ? "app-secondary" : ""}
+      {agents.map((a) => {
+        const seen = states.get(a.agent_id);
+        const state = seen === "done" || (complete && seen) ? "done" : seen ?? "waiting";
+        const n = denied.get(a.agent_id) ?? 0;
+        return (
+          <Row key={a.agent_id} k={cap(pretty(a.agent_id))}>
+            <span className={state === "waiting" ? "app-secondary" : ""}
               title={`${a.chain.join(" > ")}\n${tokenSummary(a.token)}\ntools: ${a.token.tools.join(", ")}`}>
-              {i ? ", " : ""}{state === "active" ? <strong>{pretty(a.agent_id)} (working)</strong> : pretty(a.agent_id)}{n ? ` (${n} denied)` : ""}
+              {state === "waiting" ? "Not started" : line(a)}
+              {state === "active" ? <strong> (working)</strong> : null}
             </span>
-          );
-        })}
-      </Row>
-      <Row k="Tool calls">
-        {nCallsAll}{nDeniedAll ? <strong className="app-error">, {nDeniedAll} denied by the policy gateway</strong> : ", none denied"}
-      </Row>
+            {n ? <strong className="app-error">, {n} denied by the gateway</strong> : null}
+          </Row>
+        );
+      })}
     </SummaryList>
   );
 }
@@ -155,8 +187,13 @@ export function Trace({
 
   return (
     <>
-      <h2 className="govuk-heading-l">Agent activity{live ? <> <Tag colour="turquoise">Live</Tag></> : null}</h2>
-      <AgentTree agents={bundle.trace.agents} shown={shown} complete={!live && cursor >= n} />
+      <h2 className="govuk-heading-l">What each agent did{live ? <> <Tag colour="turquoise">Live</Tag></> : null}</h2>
+      <AgentSummary agents={bundle.trace.agents} shown={shown} complete={!live && cursor >= n} />
+      <details className="govuk-details" open={live}>
+        <summary className="govuk-details__summary">
+          <span className="govuk-details__summary-text">Show every step ({n})</span>
+        </summary>
+        <div className="govuk-details__text">
       <div className="app-player" role="group" aria-label="Replay controls">
         <button type="button" className="govuk-button govuk-button--secondary" onClick={() => {
           if (!playing && cursor >= n) setCursor(0);
@@ -193,6 +230,8 @@ export function Trace({
             onClick={() => { setPlaying(false); setCursor(e.idx + 1); }} onSelectTx={onSelectTx} />
         ))}
       </div>
+        </div>
+      </details>
     </>
   );
 }

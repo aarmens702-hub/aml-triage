@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Bundle, Duty } from "../bundle";
-import { pretty, shortAcct } from "../format";
+import { pretty } from "../format";
+import { useNameOf } from "../names";
 import { Row, SummaryList } from "./gov";
 
 const SHOW = 8;
@@ -9,6 +10,7 @@ const cad = (v: number | null): string =>
   v == null ? "–" : `CAD ${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 
 function DutyRow({ d, onSelectAccount }: { d: Duty; onSelectAccount: (id: string) => void }) {
+  const nameOf = useNameOf();
   const cell = "govuk-table__cell";
   return (
     <tr className="govuk-table__row">
@@ -16,7 +18,7 @@ function DutyRow({ d, onSelectAccount }: { d: Duty; onSelectAccount: (id: string
       <td className={cell}>
         {d.party ? (
           <button type="button" className="app-link-button" title={d.party} onClick={() => onSelectAccount(d.party as string)}>
-            {shortAcct(d.party)}
+            {nameOf(d.party)}
           </button>
         ) : <span className="app-secondary">–</span>}
         {d.party_role ? <span className="app-secondary"> {pretty(d.party_role)}</span> : null}

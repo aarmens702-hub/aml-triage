@@ -2,13 +2,15 @@ import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bundle } from "./bundle";
 import { AuditPanel } from "./components/AuditPanel";
-import { CaseFacts, CaseHeader, CaseSide, TypologyVotes } from "./components/CaseBoard";
+import { CaseDetails, CaseHeader, TypologyVotes } from "./components/CaseBoard";
+import { CaseOverview } from "./components/CaseOverview";
 import { DecisionHistory, useDecisionControls, type Decisions } from "./components/DecisionBar";
 import { ChecksPanel } from "./components/ChecksPanel";
 import { MoneyGraph, type Selection } from "./components/MoneyGraph";
 import { ObligationsPanel } from "./components/ObligationsPanel";
 import { ReportView } from "./components/ReportView";
 import { Trace } from "./components/Trace";
+import { buildNames, NamesContext } from "./names";
 
 const STEP_MS = 800;
 export const SPEEDS = [0.5, 1, 2, 4, 8];
@@ -125,6 +127,9 @@ export function CaseView({ bundle, themeKey, startAt, live = false, source, crum
 
   const nDenied = bundle.trace.events.filter((e) => e.kind === "tool_call" && e.decision === "deny").length;
   const controls = useDecisionControls(decisions);
+  const nameOf = useMemo(() => buildNames(bundle), [bundle]);
+  const [graphOpen, setGraphOpen] = useState(false);
+  const hasHistory = !!decisions?.state?.records?.length;
   const tabLink = (t: Tab, label: React.ReactNode) => (
     <li className="moj-sub-navigation__item">
       <a className="moj-sub-navigation__link" href={window.location.hash || "#"} aria-current={tab === t ? "page" : undefined}
@@ -132,7 +137,7 @@ export function CaseView({ bundle, themeKey, startAt, live = false, source, crum
     </li>
   );
   return (
-    <>
+    <NamesContext.Provider value={nameOf}>
       <CaseHeader bundle={bundle} crumbs={crumbs} actions={controls.buttons}
         decided={decisions?.state?.decision?.decision ?? null} assignee={decisions?.state?.assignee ?? null} />
       {status}
@@ -145,28 +150,48 @@ export function CaseView({ bundle, themeKey, startAt, live = false, source, crum
       </nav>
       {tab === "summary" ? (
         <div className="govuk-grid-row">
-          <div className="govuk-grid-column-two-thirds">
-            <CaseFacts bundle={bundle} onSelectTx={focusTx} onSelectAccount={focusAccount} />
-            <ReportView bundle={bundle} onCite={focusTx} onAccount={focusAccount}
-              selectedTx={selection?.type === "tx" ? selection.id : null} />
-            <div ref={graphRef}>
-              <MoneyGraph bundle={bundle} visibleTx={visibleTx} freshTx={freshTx} cursor={cursor}
-                selection={selection}
-                focusKey={focusKey} themeKey={themeKey}
-                onSelect={(s, fromGraph) => { setSelection(s); if (!fromGraph) setFocusKey((k) => k + 1); }}
-                onJumpToEvent={(idx) => { setPlaying(false); setCursor(idx + 1); setTab("log"); }} />
-            </div>
-            <ObligationsPanel bundle={bundle} onSelectAccount={focusAccount} />
-          </div>
-          <div className="govuk-grid-column-one-third">
-            {decisions ? (
-              <>
-                <h2 className="govuk-heading-m">Decision history</h2>
-                <DecisionHistory d={decisions} />
-              </>
+          <div className={hasHistory ? "govuk-grid-column-two-thirds" : "govuk-grid-column-full app-readable"}>
+            <CaseOverview bundle={bundle} />
+            <details className="govuk-details govuk-!-margin-top-6">
+              <summary className="govuk-details__summary">
+                <span className="govuk-details__summary-text">Read the agents' full draft ({bundle.report.citations.length || bundle.report.checks.length} cited payments)</span>
+              </summary>
+              <div className="govuk-details__text">
+                <ReportView bundle={bundle} onCite={focusTx} onAccount={focusAccount} nested
+                  selectedTx={selection?.type === "tx" ? selection.id : null} />
+              </div>
+            </details>
+            <details className="govuk-details" open={graphOpen} onToggle={(e) => setGraphOpen((e.currentTarget as HTMLDetailsElement).open)}>
+              <summary className="govuk-details__summary">
+                <span className="govuk-details__summary-text">Show the full money flow ({bundle.graph.accounts.length} accounts)</span>
+              </summary>
+              <div className="govuk-details__text" ref={graphRef}>
+                {graphOpen ? (
+                  <MoneyGraph bundle={bundle} visibleTx={visibleTx} freshTx={freshTx} cursor={cursor}
+                    selection={selection}
+                    focusKey={focusKey} themeKey={themeKey}
+                    onSelect={(s, fromGraph) => { setSelection(s); if (!fromGraph) setFocusKey((k) => k + 1); }}
+                    onJumpToEvent={(idx) => { setPlaying(false); setCursor(idx + 1); setTab("log"); }} />
+                ) : null}
+              </div>
+            </details>
+            {bundle.case.obligations ? (
+              <details className="govuk-details">
+                <summary className="govuk-details__summary">
+                  <span className="govuk-details__summary-text">See every reporting duty</span>
+                </summary>
+                <div className="govuk-details__text">
+                  <ObligationsPanel bundle={bundle} onSelectAccount={focusAccount} />
+                </div>
+              </details>
             ) : null}
-            <CaseSide bundle={bundle} source={source} />
           </div>
+          {hasHistory && decisions ? (
+            <div className="govuk-grid-column-one-third">
+              <h2 className="govuk-heading-m">Decision history</h2>
+              <DecisionHistory d={decisions} />
+            </div>
+          ) : null}
         </div>
       ) : (
         <div className="govuk-grid-row">
@@ -179,9 +204,10 @@ export function CaseView({ bundle, themeKey, startAt, live = false, source, crum
             <TypologyVotes bundle={bundle} />
             <ChecksPanel bundle={bundle} />
             <AuditPanel audit={bundle.audit} live={live} />
+            <CaseDetails bundle={bundle} source={source} />
           </div>
         </div>
       )}
-    </>
+    </NamesContext.Provider>
   );
 }

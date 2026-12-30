@@ -1,5 +1,6 @@
 import type { Bundle } from "../bundle";
-import { pretty, shortAcct } from "../format";
+import { pretty } from "../format";
+import { useNameOf } from "../names";
 import { Row, SummaryList } from "./gov";
 
 function vendorText(status: string | null) {
@@ -12,6 +13,7 @@ function vendorText(status: string | null) {
 /** The workflow's own gates and sessions: outside vendor screening (an orchestrator node, not an
  *  agent tool), the gateway's low-priority gate, each agent session's taint and its model. */
 export function ChecksPanel({ bundle }: { bundle: Bundle }) {
+  const nameOf = useNameOf();
   const c = bundle.case;
   const v = c.vendor_screening;
   const g = c.low_priority_gate;
@@ -32,7 +34,7 @@ export function ChecksPanel({ bundle }: { bundle: Bundle }) {
               {v.n_hits ? <div className="app-error govuk-!-font-weight-bold">{v.n_hits} hit{v.n_hits === 1 ? "" : "s"}</div> : null}
               {v.results.filter((r) => r.hit).map((r, i) => (
                 <div key={i}>
-                  <span title={r.account ?? ""}>{shortAcct(r.account)}</span>:{" "}
+                  <span title={r.account ?? ""}>{nameOf(r.account)}</span>:{" "}
                   {r.matches.map((m) => [m.list, m.category].filter(Boolean).join(", ")).join("; ") || "hit"}
                 </div>
               ))}

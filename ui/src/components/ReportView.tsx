@@ -1,16 +1,19 @@
 import { Fragment, type ReactNode } from "react";
 import type { Bundle, CitationCheck, Claim, Tx } from "../bundle";
-import { money, pretty, shortAcct, shortDate } from "../format";
+import { money, pretty, shortDate } from "../format";
+import { bankIds, useNameOf, type NameOf } from "../names";
 
 interface Props {
   bundle: Bundle;
   onCite: (txId: number) => void;
   onAccount: (id: string) => void;
   selectedTx: number | null;
+  /** inside a "Read the agents' full draft" disclosure: no heading of its own */
+  nested?: boolean;
 }
 
-// [tx:ID] citations, full account ids (bank:acct…), and a small Markdown subset
-const INLINE = /(\[tx:\d+\]|\b\d{3,}:acct[0-9a-f]{6,}\b|\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*)/g;
+// [tx:ID] citations, full account ids (bank:acct…), bare 8-digit bank ids, and a small Markdown subset
+const INLINE = /(\[tx:\d+\]|\b\d{3,}:acct[0-9a-f]{6,}\b|\b\d{8}\b(?![:.,]\d)|\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*)/g;
 
 interface Ctx {
   checks: Map<number, CitationCheck>;
@@ -18,6 +21,9 @@ interface Ctx {
   onCite: (id: number) => void;
   onAccount: (id: string) => void;
   selectedTx: number | null;
+  nameOf: NameOf;
+  /** an agent's bare bank id ("06140467") -> the one case account at that bank */
+  banks: Map<string, string>;
 }
 
 /** Citation numbers in order of first use, as in a paper's reference list. */
@@ -50,7 +56,11 @@ function Inline({ text, ctx }: { text: string; ctx: Ctx }) {
           );
         }
         if (/^\d{3,}:acct[0-9a-f]{6,}$/.test(p)) {
-          return <button key={i} type="button" className="app-acct" title={p} onClick={() => ctx.onAccount(p)}>{shortAcct(p)}</button>;
+          return <button key={i} type="button" className="app-acct" title={p} onClick={() => ctx.onAccount(p)}>{ctx.nameOf(p)}</button>;
+        }
+        const bankAcct = /^\d{8}$/.test(p) ? ctx.banks.get(p) : undefined;
+        if (bankAcct) {
+          return <button key={i} type="button" className="app-acct" title={bankAcct} onClick={() => ctx.onAccount(bankAcct)}>{ctx.nameOf(bankAcct)}</button>;
         }
         if (p.startsWith("**") && p.endsWith("**")) return <strong key={i}>{p.slice(2, -2)}</strong>;
         if (p.startsWith("`") && p.endsWith("`")) return <code key={i}>{p.slice(1, -1)}</code>;
@@ -168,9 +178,9 @@ function Claims({ claims, onCite }: { claims: Claim[]; onCite: (id: number) => v
   );
 }
 
-function SourceRow({ n, id, t, chk, selected, onCite }: {
+function SourceRow({ n, id, t, chk, selected, onCite, nameOf }: {
   n: number; id: number; t: Tx | undefined; chk: CitationCheck | undefined; selected: boolean;
-  onCite: (id: number) => void;
+  onCite: (id: number) => void; nameOf: NameOf;
 }) {
   const status = chk?.status ?? "unchecked";
   const cell = "govuk-table__cell";
@@ -179,7 +189,7 @@ function SourceRow({ n, id, t, chk, selected, onCite }: {
       <td className={cell}>[{n}]</td>
       <td className={cell}><button type="button" className="app-link-button" onClick={() => onCite(id)}>{id}</button></td>
       <td className={`${cell} app-nowrap`}>{shortDate(t?.timestamp)}</td>
-      <td className={`${cell} app-nowrap`} title={`${t?.from ?? "?"} to ${t?.to ?? "?"}`}>{shortAcct(t?.from)} to {shortAcct(t?.to)}</td>
+      <td className={`${cell} app-nowrap`} title={`${t?.from ?? "?"} to ${t?.to ?? "?"}`}>{nameOf(t?.from)} to {nameOf(t?.to)}</td>
       <td className={`${cell} app-num`}>{t ? money(t.amount_paid, t.payment_currency) : ""}</td>
       <td className={cell}>{t?.payment_format ?? ""}</td>
       <td className={cell}>
@@ -194,7 +204,8 @@ function SourceRow({ n, id, t, chk, selected, onCite }: {
   );
 }
 
-export function ReportView({ bundle, onCite, onAccount, selectedTx }: Props) {
+export function ReportView({ bundle, onCite, onAccount, selectedTx, nested = false }: Props) {
+  const nameOf = useNameOf();
   const checks = new Map(bundle.report.checks.map((c) => [c.tx_id, c]));
   const md = bundle.report.narrative_md ?? "";
   const refNo = numberCitations(md);
@@ -202,10 +213,10 @@ export function ReportView({ bundle, onCite, onAccount, selectedTx }: Props) {
   for (const c of bundle.report.checks) if (!refNo.has(c.tx_id)) refNo.set(c.tx_id, refNo.size + 1);
   const txById = new Map(bundle.graph.transactions.map((t) => [t.tx_id, t]));
   const v = bundle.report.verifier;
-  const ctx: Ctx = { checks, refNo, onCite, onAccount, selectedTx };
+  const ctx: Ctx = { checks, refNo, onCite, onAccount, selectedTx, nameOf, banks: bankIds(bundle) };
   return (
     <>
-      <h2 className="govuk-heading-l govuk-!-margin-top-6">Agents' draft</h2>
+      {nested ? null : <h2 className="govuk-heading-l govuk-!-margin-top-6">Agents' draft</h2>}
       {v.n_fail ? (
         <div className="govuk-warning-text">
           <span className="govuk-warning-text__icon" aria-hidden="true">!</span>
@@ -235,7 +246,7 @@ export function ReportView({ bundle, onCite, onAccount, selectedTx }: Props) {
                 <tbody className="govuk-table__body">
                   {[...refNo].map(([id, n]) => (
                     <SourceRow key={id} n={n} id={id} t={txById.get(id)} chk={checks.get(id)}
-                      selected={selectedTx === id} onCite={onCite} />
+                      selected={selectedTx === id} onCite={onCite} nameOf={nameOf} />
                   ))}
                 </tbody>
               </table>

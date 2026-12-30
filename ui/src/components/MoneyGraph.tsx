@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Core, ElementDefinition, StylesheetJson } from "cytoscape";
 import type { Bundle, CitationCheck, Tx } from "../bundle";
-import { compactMoney, shortAcct, shortDate, txAmount, txReceived } from "../format";
+import { compactMoney, shortDate, txAmount, txReceived } from "../format";
+import { useNameOf } from "../names";
 
 export type Selection =
   | { type: "tx"; id: number }
@@ -194,6 +195,7 @@ function pairLabel(txs: Tx[]): string {
 
 export function MoneyGraph(p: Props) {
   const { bundle, visibleTx, freshTx, cursor, selection, focusKey, themeKey } = p;
+  const nameOf = useNameOf();
   const box = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
   const onSelectRef = useRef(p.onSelect);
@@ -250,7 +252,7 @@ export function MoneyGraph(p: Props) {
       const a = accountInfo.get(id);
       elements.push({
         group: "nodes",
-        data: { id, label: shortAcct(id) },
+        data: { id, label: nameOf(id) },
         position: positions.get(id),
         classes: [
           a?.in_case ? "" : "outside", a?.alert_party ? "alert-party" : "",
@@ -315,7 +317,7 @@ export function MoneyGraph(p: Props) {
       cy?.destroy();
       cyRef.current = null;
     };
-  }, [bundle, pairs, links]);
+  }, [bundle, pairs, links, nameOf]);
 
   useEffect(() => {
     cyRef.current?.style(buildStyle());
@@ -447,6 +449,7 @@ function TxTable({ txs, bundle, visibleTx, selected, account, onSelect, caption 
   txs: Tx[]; bundle: Bundle; visibleTx: Set<number>; selected?: number; account?: string;
   onSelect: (s: Selection) => void; caption: ReactNode;
 }) {
+  const nameOf = useNameOf();
   const cell = "govuk-table__cell";
   const heads = ["Payment", "Time", ...(account ? ["Direction"] : []), "Amount", "Method", "In the draft"];
   return (
@@ -470,7 +473,7 @@ function TxTable({ txs, bundle, visibleTx, selected, account, onSelect, caption 
                 {account ? (
                   <td className={`${cell} app-nowrap`}>
                     {t.from === account ? "Paid to " : "Received from "}
-                    <button type="button" className="app-link-button" title={other ?? ""} onClick={() => other && onSelect({ type: "account", id: other })}>{shortAcct(other)}</button>
+                    <button type="button" className="app-link-button" title={other ?? ""} onClick={() => other && onSelect({ type: "account", id: other })}>{nameOf(other)}</button>
                   </td>
                 ) : null}
                 <td className={`${cell} app-num`}>{txAmount(t)}{txReceived(t) ? <span className="app-secondary"> ({txReceived(t)})</span> : null}</td>
@@ -500,11 +503,12 @@ function Details({ bundle, selection, txById, pairs, pairOfTx, visibleTx, onSele
   onSelect: (s: Selection) => void;
   onJumpToEvent: (idx: number) => void;
 }) {
+  const nameOf = useNameOf();
   if (!selection) {
     return null;
   }
   const acctLink = (id: string) => (
-    <button type="button" className="app-link-button" title={id} onClick={() => onSelect({ type: "account", id })}>{shortAcct(id)}</button>
+    <button type="button" className="app-link-button" title={id} onClick={() => onSelect({ type: "account", id })}>{nameOf(id)}</button>
   );
   if (selection.type === "link") {
     const l = bundle.graph.links.find((x) => x.id === selection.id);
