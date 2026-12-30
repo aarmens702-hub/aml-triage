@@ -1,6 +1,7 @@
 import { type ChangeEvent, useCallback, useEffect, useState } from "react";
 import { getHealth, type Health } from "./api";
 import { parseBundle, type Bundle, type IndexEntry } from "./bundle";
+import { AboutView } from "./AboutView";
 import { CaseView } from "./CaseView";
 import { Inset, Problem } from "./components/gov";
 import { useDecisions } from "./useDecisions";
@@ -23,6 +24,7 @@ function caseLabel(e: IndexEntry): string {
 }
 
 type Route =
+  | { view: "about" }
   | { view: "replay" }
   | { view: "queue" }
   | { view: "cases" }
@@ -32,6 +34,7 @@ type Route =
 function readRoute(): Route | null {
   const h = window.location.hash.replace(/^#\/?/, "");
   const [head, id] = h.split("/");
+  if (head === "about") return { view: "about" };
   if (head === "replay") return { view: "replay" };
   if (head === "queue") return { view: "queue" };
   if (head === "cases") return { view: "cases" };
@@ -162,11 +165,12 @@ export default function App() {
     return () => { stop = true; window.clearInterval(id); };
   }, []);
 
-  // No backend (the static GitHub Pages build): the replay page is all there is.
+  // No backend (the static GitHub Pages build): it opens on the About page, with recorded runs.
   const workspace = health != null;
-  const view: Route = route ?? (workspace ? { view: "queue" } : { view: "replay" });
+  const view: Route = route ?? (workspace ? { view: "queue" } : { view: "about" });
   useEffect(() => {
-    if (view.view === "queue") document.title = "Alerts – Mailo";
+    if (view.view === "about") document.title = "How Mailo works – Mailo";
+    else if (view.view === "queue") document.title = "Alerts – Mailo";
     else if (view.view === "cases") document.title = "Case files – Mailo";
     else if (view.view === "run") document.title = `Investigation ${view.id} – Mailo`;
   }, [view]);
@@ -188,7 +192,7 @@ export default function App() {
       <header className="govuk-generic-header">
         <div className="govuk-generic-header__container govuk-width-container">
           <div className="govuk-generic-header__logo">
-            <a href={workspace ? "#/queue" : "#/replay"} className="govuk-generic-header__homepage-link">Mailo</a>
+            <a href={workspace ? "#/queue" : "#/about"} className="govuk-generic-header__homepage-link">Mailo</a>
           </div>
         </div>
       </header>
@@ -196,13 +200,14 @@ export default function App() {
         <div className="govuk-width-container">
           <div className="govuk-service-navigation__container">
             <span className="govuk-service-navigation__service-name">
-              <a href={workspace ? "#/queue" : "#/replay"} className="govuk-service-navigation__link">AML investigations</a>
+              <a href={workspace ? "#/queue" : "#/about"} className="govuk-service-navigation__link">AML investigations</a>
             </span>
             <nav aria-label="Menu" className="govuk-service-navigation__wrapper">
               <ul className="govuk-service-navigation__list">
                 {workspace ? navItem("Alerts", "#/queue", view.view === "queue" || view.view === "run") : null}
                 {workspace ? navItem("Case files", "#/cases", view.view === "cases" || view.view === "case") : null}
                 {navItem("Recorded runs", "#/replay", view.view === "replay")}
+                {navItem("About", "#/about", view.view === "about")}
               </ul>
             </nav>
           </div>
@@ -221,8 +226,10 @@ export default function App() {
           </div>
         ) : null}
         <main className="govuk-main-wrapper app-main" id="main-content" tabIndex={-1}>
-          {health === undefined && route && route.view !== "replay" ? (
+          {health === undefined && route && route.view !== "replay" && route.view !== "about" ? (
             <p className="app-loading">Connecting…</p>
+          ) : view.view === "about" ? (
+            <AboutView workspace={workspace} />
           ) : !workspace && view.view !== "replay" ? (
             <Problem>
               The workspace backend is not running (scripts/serve.py).{" "}

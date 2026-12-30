@@ -144,8 +144,8 @@ nice -n 10 uv run python scripts/serve.py          # http://127.0.0.1:8765/  (Ct
 nice -n 10 uv run pytest tests/test_service.py -q
 ```
 
-The built `ui/dist/` still works as the static replay page (GitHub Pages): with no backend,
-`/api/health` fails and the app shows only the replay view, as before.
+The built `ui/dist/` still works as the static demo (GitHub Pages): with no backend,
+`/api/health` fails and the app shows the About page and the recorded runs only. It opens on About.
 
 ## UI
 
@@ -158,6 +158,12 @@ notification banners, the error summary, details, warning text and pagination; f
 header actions (the decision buttons), sub-navigation (the case tabs), the ticket panel (the
 decision form) and the timeline (agent activity and decision history). One light theme.
 
+- **About** (`#/about`, the start page without a backend; `AboutView.tsx`): what Mailo is and
+  how it is built, for developers and reviewers. Two box-and-arrow diagrams (payment to
+  decision, tagged by who acts: ML, person, agents, code; and one tool call through the
+  gateway), the five agents and their limits, what only a person can do, proved / tested / not
+  guaranteed, the holdout health check, the headroom test that failed, and the stack. Its
+  numbers come from the README and docs/health-check.md and must be updated with them.
 - **Alerts** (`#/queue`, the start page when the backend is up): alert and method, amount (the
   model scores are its tooltip), parties, date, the main model signal (the full SHAP list is the
   cell's tooltip), status (the analyst's decision when there is one), owner (only when someone

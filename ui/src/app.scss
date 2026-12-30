@@ -92,6 +92,26 @@
 // ---- money flow ----
 .app-readable { max-width: 52em; }
 
+// About page diagrams: steps as boxes joined by down arrows; a group box (the gateway) holds its own steps.
+.app-steps { list-style: none; margin: 0 0 govuk-spacing(6); padding: 0; }
+.app-step, .app-steps__group {
+  position: relative; border: 2px solid govuk-functional-colour(text); background: govuk-colour("white");
+  padding: govuk-spacing(3); margin-bottom: govuk-spacing(6);
+}
+.app-step:not(:last-child)::after, .app-steps__group:not(:last-child)::after {
+  content: ""; position: absolute; left: govuk-spacing(6); bottom: calc(-1 * #{govuk-spacing(6)} - 2px);
+  height: govuk-spacing(6); border-left: 2px solid govuk-functional-colour(text);
+}
+.app-step:not(:last-child)::before, .app-steps__group:not(:last-child)::before {
+  content: ""; position: absolute; left: calc(#{govuk-spacing(6)} - 5px); bottom: calc(-1 * #{govuk-spacing(6)} - 2px);
+  border-top: 9px solid govuk-functional-colour(text); border-left: 6px solid transparent; border-right: 6px solid transparent; z-index: 1;
+}
+.app-steps__group { background: govuk-colour("black", $variant: "tint-95"); border-style: dashed; }
+.app-steps__group > .app-steps { margin-bottom: 0; }
+.app-steps__group > .app-steps > .app-step:last-child { margin-bottom: 0; }
+.app-steps__group-title { @include govuk-font($size: 19, $weight: bold); margin: 0 0 govuk-spacing(3); }
+
+
 // The case page's money picture: one row per flow, payer → payee, the alert row marked red.
 .app-flow { margin: 0 0 govuk-spacing(6); }
 .app-flow__rows { list-style: none; margin: 0 0 govuk-spacing(2); padding: 0; border-top: 1px solid govuk-functional-colour(border); }
