@@ -133,7 +133,7 @@ the nine new permits (`role-obligations-read`, `role-analytics`,
 `role-pattern-specialist-analytics` and the six `memory-v2-*` permits), that each of those nine
 widens the old baseline on its own, and that no old policy changed. The cedarpy diff over the
 exporter space listed the newly permitted (role, tool) pairs. They are exactly the docs' matrices
-(reporting duties for transaction analyst, case lead and verifier; analytics for transaction analyst and verifier, shape tools for
+(obligations for transaction analyst, case lead and verifier; analytics for transaction analyst and verifier, shape tools for
 the pattern specialist; memory v2 as in docs/memory-v2.md). Nothing was narrowed in that space.
 The baseline was then re-pinned.
 

@@ -26,6 +26,9 @@
 }
 
 // ---- page frame ----
+// Case page column without a side column, kept to a readable line length
+.app-readable { max-width: 52em; }
+
 .app-main { padding-top: govuk-spacing(6); }
 
 // Buttons that act like links (a POST, or a control on this page)
@@ -76,9 +79,14 @@
   @include govuk-link-common;
   @include govuk-link-style-default;
   @include govuk-font($size: 16);
-  vertical-align: super;
-  line-height: 0;
-  padding: 0 1px;
+  // a real click target (WCAG 2.5.8: at least 24 by 24 px) that still sits on the text line
+  display: inline-block;
+  min-width: 24px;
+  min-height: 24px;
+  line-height: 24px;
+  vertical-align: baseline;
+  text-align: center;
+  padding: 0 2px;
   border: 0;
   background: none;
   cursor: pointer;
@@ -90,7 +98,6 @@
 .app-acct:hover { color: govuk-functional-colour(link-hover); text-decoration-style: solid; }
 
 // ---- money flow ----
-.app-readable { max-width: 52em; }
 
 // About page diagrams: steps as boxes joined by down arrows; a group box (the gateway) holds its own steps.
 .app-steps { list-style: none; margin: 0 0 govuk-spacing(6); padding: 0; }
@@ -165,8 +172,6 @@
 .app-log code, .app-report code { font-family: inherit; }
 
 // ---- side column lists ----
-.app-issues { list-style: none; padding: 0; margin: 0 0 govuk-spacing(6); }
-.app-issues li { margin-bottom: govuk-spacing(3); }
 .govuk-summary-list--compact .govuk-summary-list__key,
 .govuk-summary-list--compact .govuk-summary-list__value { @include govuk-font($size: 16); }
 .govuk-summary-list--compact .govuk-summary-list__key { font-weight: 700; }

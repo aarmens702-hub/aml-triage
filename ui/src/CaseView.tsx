@@ -35,13 +35,15 @@ interface Props {
   status?: React.ReactNode;
   /** the analyst's decision buttons and history */
   decisions?: Decisions;
+  /** a run still going: the summary shows the money so far and no findings */
+  pending?: boolean;
 }
 
 type Tab = "summary" | "log";
 
 /** The case panels (board, money flow, audit, trace, report) for one bundle, with the replay
  *  cursor. Used by the replay page, the live investigation view and the finished case file. */
-export function CaseView({ bundle, themeKey, startAt, live = false, source, crumbs, status, decisions }: Props) {
+export function CaseView({ bundle, themeKey, startAt, live = false, source, crumbs, status, decisions, pending = false }: Props) {
   const n = bundle.trace.events.length;
   const [cursor, setCursorRaw] = useState(() =>
     startAt != null && startAt > 0 ? Math.min(n, Math.floor(startAt)) : n,
@@ -53,6 +55,16 @@ export function CaseView({ bundle, themeKey, startAt, live = false, source, crum
   const [focusKey, setFocusKey] = useState(0);
   const [tab, setTab] = useState<Tab>(startAt != null ? "log" : "summary");
   const graphRef = useRef<HTMLDivElement>(null);
+  const [graphOpen, setGraphOpen] = useState(false);
+  // the step list on the log tab: open while live, for a deep link, or after a jump from the graph
+  const [stepsOpen, setStepsOpen] = useState(live || startAt != null);
+  // after a citation or account click, show the graph and bring it into view once it has mounted
+  const [revealGraph, setRevealGraph] = useState(0);
+  useEffect(() => {
+    if (!revealGraph) return;
+    const id = window.requestAnimationFrame(() => graphRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    return () => window.cancelAnimationFrame(id);
+  }, [revealGraph]);
 
   const setCursor = useCallback((c: number) => {
     setCursorRaw(c);
@@ -113,22 +125,21 @@ export function CaseView({ bundle, themeKey, startAt, live = false, source, crum
     }
     setSelection({ type: "tx", id: txId });
     setFocusKey((k) => k + 1);
-    const el = graphRef.current;
-    if (el) {
-      const r = el.getBoundingClientRect();
-      if (r.top < 0 || r.bottom > window.innerHeight) el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    setGraphOpen(true);
+    setRevealGraph((k) => k + 1);
   }, [visibleTx, n, setCursor]);
 
   const focusAccount = useCallback((id: string) => {
     setSelection({ type: "account", id });
     setFocusKey((k) => k + 1);
+    setGraphOpen(true);
+    setRevealGraph((k) => k + 1);
   }, []);
 
   const nDenied = bundle.trace.events.filter((e) => e.kind === "tool_call" && e.decision === "deny").length;
   const controls = useDecisionControls(decisions);
-  const nameOf = useMemo(() => buildNames(bundle), [bundle]);
-  const [graphOpen, setGraphOpen] = useState(false);
+  // a live run letters accounts in order of appearance, so names never shift mid-run
+  const nameOf = useMemo(() => buildNames(bundle, live || pending ? "appearance" : "money"), [bundle, live, pending]);
   const hasHistory = !!decisions?.state?.records?.length;
   const tabLink = (t: Tab, label: React.ReactNode) => (
     <li className="moj-sub-navigation__item">
@@ -151,7 +162,7 @@ export function CaseView({ bundle, themeKey, startAt, live = false, source, crum
       {tab === "summary" ? (
         <div className="govuk-grid-row">
           <div className={hasHistory ? "govuk-grid-column-two-thirds" : "govuk-grid-column-full app-readable"}>
-            <CaseOverview bundle={bundle} />
+            <CaseOverview bundle={bundle} pending={pending} />
             <details className="govuk-details govuk-!-margin-top-6">
               <summary className="govuk-details__summary">
                 <span className="govuk-details__summary-text">Read the agents' full draft ({bundle.report.citations.length || bundle.report.checks.length} cited payments)</span>
@@ -171,7 +182,7 @@ export function CaseView({ bundle, themeKey, startAt, live = false, source, crum
                     selection={selection}
                     focusKey={focusKey} themeKey={themeKey}
                     onSelect={(s, fromGraph) => { setSelection(s); if (!fromGraph) setFocusKey((k) => k + 1); }}
-                    onJumpToEvent={(idx) => { setPlaying(false); setCursor(idx + 1); setTab("log"); }} />
+                    onJumpToEvent={(idx) => { setPlaying(false); setCursor(idx + 1); setStepsOpen(true); setTab("log"); }} />
                 ) : null}
               </div>
             </details>
@@ -198,7 +209,7 @@ export function CaseView({ bundle, themeKey, startAt, live = false, source, crum
           <div className="govuk-grid-column-two-thirds">
             <Trace bundle={bundle} cursor={cursor} setCursor={setCursor} playing={playing}
               setPlaying={setPlaying} speed={speed} setSpeed={setSpeed} speeds={SPEEDS}
-              onSelectTx={focusTx} live={live} />
+              onSelectTx={focusTx} live={live} stepsOpen={stepsOpen} setStepsOpen={setStepsOpen} />
           </div>
           <div className="govuk-grid-column-one-third">
             <TypologyVotes bundle={bundle} />

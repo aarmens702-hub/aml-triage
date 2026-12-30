@@ -317,12 +317,6 @@ export function dedupeIssues(issues: OpenIssue[]): OpenIssue[] {
   return [...merged.values()];
 }
 
-/** "raised in round 2" / "raised in rounds 1, 2" (empty when unknown). */
-export function roundsText(rounds: number[] | undefined): string {
-  if (!rounds?.length) return "";
-  return `raised in round${rounds.length > 1 ? "s" : ""} ${rounds.join(", ")}`;
-}
-
 /** Check a parsed JSON value and return a Bundle the components can rely on. */
 export function parseBundle(raw: unknown): { bundle: Bundle; warnings: string[] } {
   if (!isObj(raw)) throw new Error("Not a case bundle: expected a JSON object.");

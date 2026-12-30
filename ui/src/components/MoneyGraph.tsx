@@ -323,6 +323,15 @@ export function MoneyGraph(p: Props) {
     cyRef.current?.style(buildStyle());
   }, [themeKey, ready]);
 
+  // The column narrows when the decision history appears; redraw instead of clipping the right edge.
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => cyRef.current?.resize());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ready]);
+
   // Replay: show only what the agents had retrieved by the cursor.
   useEffect(() => {
     const cy = cyRef.current;

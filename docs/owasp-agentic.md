@@ -94,7 +94,7 @@ memos, news pages, memory notes).*
   `taint_only_blocks_external_and_trusted_writes`, `Token.chain_tainted`. Tested:
   `test_gateway_context.py::test_memo_taints_and_blocks_trusted_memory_writes`,
   `test_memo_taint_blocks_external_even_with_a_permit`, `test_launch_taint_and_taint_is_sticky`.
-  Taint follows the hand-offs: a specialist starts tainted when the case lead's session is, the writer
+  Taint follows the delegations: a specialist starts tainted when the case lead's session is, the writer
   when any investigator's is, the verifier when the writer's is or a cited record carries memo
   text (`test_wiring.py::test_session_taint_propagates_downstream_only`).
 - **Low priority is a Cedar decision over authenticated case facts**
@@ -123,7 +123,7 @@ memos, news pages, memory notes).*
   `test_wiring.py::test_duties_or_needs_human_or_no_check_escalate`,
   `test_wiring.py::test_a_missing_triage_percentile_blocks_low_priority_in_python`,
   `test_assistant.py::test_unresolved_issues_become_open_issues_and_force_escalation`.
-- **Typed hand-offs to the case lead.** The case lead gets only typed fields from its delegations
+- **Typed results to the case lead.** The case lead gets only typed fields from its delegations
   (`agents.lead_view`, security review fix f2):
   `test_security_review.py::test_f2_lead_receives_only_structured_fields_from_delegations`,
   `test_workflow.py::test_projection_drops_untrusted_fields_like_the_lead_view`,
@@ -523,8 +523,8 @@ spoofed, replayed or read differently by each side.*
 **Controls.**
 - **There is no peer-to-peer channel inside Mailo.** Agents are separate Claude Agent SDK
   sessions. They talk only through the orchestrator: the case lead's in-process `delegate` tool, and
-  typed hand-offs between workflow nodes ([workflow.md](workflow.md#handoff-models-assistanthandoffspy)).
-- **Typed, versioned messages.** Pydantic hand-off models are the only node inputs and outputs,
+  typed handoffs between workflow nodes ([workflow.md](workflow.md#handoff-models-assistanthandoffspy)).
+- **Typed, versioned messages.** Pydantic handoff models are the only node inputs and outputs,
   and they generate the agents' output schemas
   (`test_workflow.py::test_handoff_models_generate_the_agents_output_schemas`). The writer schema
   gives every stated field a pattern or enum and a `maxLength`
@@ -593,7 +593,7 @@ or workflows.*
   limit that stops the whole investigation, and one investigation at a time in the service
   (`test_service.py::test_one_investigation_at_a_time`).
 - **Recovery without repeats.** Checkpoints keyed by case id. A crash resumes without re-running
-  finished agents, and the duty check, vendor calls and gate are re-applied from their hand-offs
+  finished agents, and the duty check, vendor calls and gate are re-applied from their handoffs
   (`test_workflow.py::test_resume_after_a_crash_after_investigate_reruns_no_agent`,
   `test_wiring.py::test_graph_resume_after_the_duty_check_does_not_repeat_it`).
 - **No feedback loop into ML.** The ranker is never retrained on agent outcomes
@@ -716,15 +716,15 @@ without checking it.*
 
 | Change | Owner | Moves |
 | - | - | - |
-| Run the frozen memo-injection benchmark against the current code and publish the numbers | lead | ASI01 from "unmeasured" to a measured rating |
-| Run real cases with `claims_first=True`, then make it the default | lead | ASI09 Medium → Low with review on, ASI01 |
-| Let the case lead's session taint reach the low-priority decision (for example `--session-taint lead_tainted` on the gate plus a `taint-blocks-low-priority` forbid). Note: with a memo overlay on, that blocks low priority on every case whose case lead read evidence. | lead | ASI01 |
+| Run the frozen memo-injection benchmark against the current code and publish the numbers | integration lead | ASI01 from "unmeasured" to a measured rating |
+| Run real cases with `claims_first=True`, then make it the default | integration lead | ASI09 Medium → Low with review on, ASI01 |
+| Let the case lead's session taint reach the low-priority decision (for example `--session-taint lead_tainted` on the gate plus a `taint-blocks-low-priority` forbid). Note: with a memo overlay on, that blocks low priority on every case whose case lead read evidence. | integration lead | ASI01 |
 | Write the Lean link theorem "obligations ≠ [] implies `open_duties > 0`" | Lean owner | ASI01 (moves part of the tested-only inputs to proved) |
 | Check `tx:` refs against the case ledger in the memory server | memory owner | ASI06 Medium → Low |
-| Signed analyst review decisions and an authenticated promotion approver | lead | ASI03 Medium → Low, ASI09 |
+| Signed analyst review decisions and an authenticated promotion approver | integration lead | ASI03 Medium → Low, ASI09 |
 | Hash-pin tool definitions per upstream in the gateway (fail start on drift), plus a test for the duplicate-name refusal | gateway owner | ASI04 |
 | Re-pin `skills/MANIFEST.json` after Aarmen's review (`--pin-by aarmen`) | Aarmen | ASI04 |
-| Signed checkpoints, a cross-case health panel with thresholds that pause the queue, and an automatic `revoke_case` on a stop condition | lead | ASI06, ASI08, ASI10 |
+| Signed checkpoints, a cross-case health panel with thresholds that pause the queue, and an automatic `revoke_case` on a stop condition | integration lead | ASI06, ASI08, ASI10 |
 
 ## Integration (for the integration lead)
 

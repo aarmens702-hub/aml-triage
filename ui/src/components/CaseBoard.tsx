@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { Bundle } from "../bundle";
-import { DECISION_LABEL, amountText, longDate, pretty, score } from "../format";
+import { DECISION_LABEL, amountText, capitalise, longDate, pretty, score } from "../format";
 import { Crumbs, Row, SummaryList, Tag } from "./gov";
 
 /** Page header: breadcrumbs, the alert as caption, its amount as the title, the case status,
@@ -36,8 +36,6 @@ export function CaseHeader({ bundle, crumbs, actions, decided, assignee }: {
   );
 }
 
-const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
-
 /** Where the case came from: for the Investigation log tab, not the analyst's first screen. */
 export function CaseDetails({ bundle, source }: { bundle: Bundle; source?: string }) {
   const c = bundle.case;
@@ -66,7 +64,7 @@ export function TypologyVotes({ bundle }: { bundle: Bundle }) {
       <h2 className="govuk-heading-m">Typology and scores</h2>
       <SummaryList compact>
         {views.map(([who, name]) => (
-          <Row key={who} k={cap(pretty(who))}>
+          <Row key={who} k={capitalise(pretty(who))}>
             {name === typ.name ? pretty(name) : <span className="app-error">{pretty(name)}</span>}
           </Row>
         ))}

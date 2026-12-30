@@ -408,7 +408,7 @@ export function LiveRunView({ runId, themeKey }: { runId: string; themeKey: stri
       {meta.status === "queued" ? (
         <p className="app-loading">Queued{meta.position ? `, ${meta.position} ahead` : ""}. One investigation runs at a time.</p>
       ) : (
-        <CaseView key={runId} bundle={bundle} themeKey={themeKey}
+        <CaseView key={runId} bundle={bundle} themeKey={themeKey} pending
           source={meta.runner === "replay" ? `Replay of ${meta.replayOf ?? "a recorded run"}` : "Live run"}
           crumbs={crumbs}
           status={<>

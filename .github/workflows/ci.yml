@@ -64,3 +64,7 @@ jobs:
       # tsc --noEmit type-check, then vite build -> ui/dist/
       - name: Build
         run: npm run build
+
+      # unit tests: account names and the case overview against the recorded cases
+      - name: Test
+        run: npm test

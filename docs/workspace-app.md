@@ -157,13 +157,17 @@ its components as written: service navigation, breadcrumbs, summary lists, table
 notification banners, the error summary, details, warning text and pagination; from MOJ, page
 header actions (the decision buttons), sub-navigation (the case tabs), the ticket panel (the
 decision form) and the timeline (agent activity and decision history). One light theme.
+The one deliberate exception: GOV.UK has no diagram component, so the case page's money picture
+(`.app-flow`) and the About page's diagrams (`.app-steps`) are plain black boxes and arrows in
+`app.scss`, in the design system's colours, type scale and spacing.
 
 - **About** (`#/about`, the start page without a backend; `AboutView.tsx`): what Mailo is and
   how it is built, for developers and reviewers. Two box-and-arrow diagrams (payment to
   decision, tagged by who acts: ML, person, agents, code; and one tool call through the
   gateway), the five agents and their limits, what only a person can do, proved / tested / not
   guaranteed, the holdout health check, the headroom test that failed, and the stack. Its
-  numbers come from the README and docs/health-check.md and must be updated with them.
+  numbers come from README.md, docs/health-check.md and docs/case-and-tools.md (the alert
+  count) and must be updated with them.
 - **Alerts** (`#/queue`, the start page when the backend is up): alert and method, amount (the
   model scores are its tooltip), parties, date, the main model signal (the full SHAP list is the
   cell's tooltip), status (the analyst's decision when there is one), owner (only when someone
@@ -173,24 +177,30 @@ decision form) and the timeline (agent activity and decision history). One light
   "Escalated", "No further action"), and the analyst's actions top right (Escalate, No further
   action, then Change decision and Next case; Assign to me and add a note as links). A decision
   opens a form under the header (analyst ID, reason; GOV.UK error messages) and ends on a success
-  banner. Two tabs:
-  Accounts are named by role on the whole page (Sender and Receiver for the alert's parties,
-  then Account A, B, C... in order of money moved, ranked on a rough USD scale that is never
-  shown); the alias is the tooltip. Bare 8-digit bank ids in the draft map to an account only
-  when one case account has that bank. Two tabs:
-  - **Summary** (`CaseOverview`, built by code from the ledger and the checks, no agent prose):
-    the agents' recommendation and a link to what needs judgement; a money picture (the alert,
-    the biggest flow into the sender, the two biggest out of the sender and the three biggest out
-    of the receiver, grouped by payer, payee and currency; self-transfers left out); "What stands
-    out" (at most four ledger facts: the largest flow touching a party, a currency conversion by a
-    party within an hour of the alert, a fan of 3+ accounts in the 24 hours before, model risk
-    only when in the top 10%); "Needs your judgement" (typology disagreement with the blind
-    re-check, problems the checks found in the draft, judgement items, vendor hits); "Reports
-    owed" (alert-party duties grouped by party and report type). Folded below: the agents' full
-    draft with numbered citations and sources, the money-flow graph (mounted only when opened)
-    and every reporting duty. The decision history shows on the right once there is one.
-  - **Investigation log:** one line per agent saying what it looked at in words, then every step
-    folded (open while a run is live) with the replay player, each agent's typology call and the
+  banner. Accounts are named by role on the whole page (Sender and Receiver for the alert's
+  parties, then Account A, B, C... in order of money moved, ranked on a rough USD scale that is
+  never shown; a live run letters them in order of appearance so names never shift); the alias
+  is the tooltip. Bare 8-digit bank ids in the draft map to an account only when one case account
+  has that bank. Two tabs:
+  - **Summary** (`ui/src/overview.ts` builds it, `CaseOverview` renders it; tested in
+    `overview.test.ts`): the agents' recommendation and a link to what needs judgement; a money
+    picture (the alert, the biggest flow into the sender, the two biggest out of the sender and
+    the three biggest out of the receiver, grouped by payer, payee, currency and method;
+    self-transfers left out); "What stands out" (at most four ledger facts: the largest flow
+    touching a party, a currency conversion by a party within an hour of the alert, a fan of 3+
+    other accounts in the 24 hours before, model risk only when in the top 10% or missing);
+    "Needs your judgement" (pattern disagreement with the blind re-check; problems by who raised
+    them, the citation checker's or the verifier's, with their wording folded; judgement items
+    with their true count, saying when an older case file cannot tell which involve the alert's
+    parties; vendor hits once); "Reports owed" (the alert parties' duties grouped by party and
+    report type, from `n_alert_party_duties`; other accounts' duties as one line). Folded below:
+    the agents' full draft with numbered citations and sources, the money-flow graph (mounted
+    when opened, and opened by any citation or account click) and every reporting duty. The
+    decision history shows on the right once there is one. While a run is still going (the live
+    view) the Summary shows only the money so far: no recommendation, judgement or reports.
+  - **Investigation log:** one line per agent saying what it looked at in words, with its own
+    calls folded under it; then every step folded (open while a run is live, for a `?step=` link,
+    or after a jump from the graph) with the replay player, each agent's typology call and the
     raw scores, the workflow controls, the audit log and the case details.
   The decision buttons are off while a run is still going and on the static build (no backend).
 - **Case files** (`#/cases`): status, alert, the agents' recommendation, owner, source, finished;
@@ -200,6 +210,11 @@ decision form) and the timeline (agent activity and decision history). One light
 
 The UI never says a case is cleared or closed (`test_ui_never_says_cleared_or_closed`); the
 analyst's own call is "No further action".
+
+Unit tests: `cd ui && npm test` (Vitest, in CI) runs `src/**/*.test.ts` against the recorded
+cases in `public/cases`: the account names and the Summary's overview, with expected values read
+off the ledgers by hand. `ui/.npmrc` sets `legacy-peer-deps`: npm 10 crashes on the optional
+peer loop vite 8 -> @vitejs/devtools -> vitest.
 
 Checked with Playwright (Chrome for Testing) on 2026-12-29: queue, Investigate to a finished
 run, the decision form's errors, No further action with a reason, the success banner and

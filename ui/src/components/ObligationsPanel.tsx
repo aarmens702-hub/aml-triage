@@ -55,7 +55,7 @@ export function ObligationsPanel({ bundle, onSelectAccount }: {
       <SummaryList>
         <Row k="Alert's parties">{o.open_duties ?? 0} open, {o.needs_human_count ?? 0} judgement items</Row>
         {o.case_set_open_duties != null ? (
-          <Row k="Other accounts">{o.case_set_open_duties} open, {o.case_set_needs_human ?? 0} judgement items <span className="app-secondary">(routine, not part of this decision)</span></Row>
+          <Row k="Other accounts">{o.case_set_open_duties} open, {o.case_set_needs_human ?? 0} judgement items <span className="app-secondary">(not part of this decision)</span></Row>
         ) : null}
         {o.n_data_warnings ? <Row k="Data warnings">{o.n_data_warnings}</Row> : null}
       </SummaryList>

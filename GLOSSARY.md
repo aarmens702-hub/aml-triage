@@ -72,8 +72,8 @@ The payments the transaction tools returned in this **case**, plus the **alert**
 A reference in the **draft** to one payment of **evidence**, together with the facts stated about it.
 
 **Typology**:
-The named shape of a money movement (fan-out, fan-in, cycle, scatter-gather, stacked layering, and so on), or none, or unsure.
-_Avoid_: pattern (except in **pattern specialist**), movement pattern
+The named shape of a money movement (fan-out, fan-in, cycle, scatter-gather, stacked layering, and so on), or none, or unsure. Analyst-facing text calls it the **pattern**.
+_Avoid_: pattern (in docs and code, except in **pattern specialist**), movement pattern
 
 **Shape**:
 A **typology**-like classification computed by code from the payments, which agents compare against their own reading.
@@ -355,3 +355,4 @@ _Avoid_: clean alert (too near "cleared")
 - "lead" meant the **case lead**, the build's integration lead, and an investigative clue. Resolved: the agent is always the **case lead** in full, the build role is the integration lead, and bare **lead** is the clue.
 - **hop** also meant one payment along a money path and one round of case expansion. Resolved: **hop** is the token's; money paths have **steps**, case expansion has **rings**. The code's `hop_stats` and `hops` parameters keep their names.
 - The UI calls the **verifier** "the blind re-check". Resolved: kept as its analyst-facing name, because it says what the verifier does.
+- "typology" is jargon to an analyst. Resolved: analyst-facing text says "pattern"; docs and code say **typology**.

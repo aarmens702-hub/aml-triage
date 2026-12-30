@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, Bundle, Token, TraceEvent } from "../bundle";
-import { pretty } from "../format";
+import type { Agent, Bundle, Token, ToolCallEvent, TraceEvent } from "../bundle";
+import { capitalise, pretty } from "../format";
 import { useNameOf, type NameOf } from "../names";
 import { Row, SummaryList, Tag } from "./gov";
 
@@ -16,6 +16,9 @@ interface Props {
   onSelectTx: (txId: number) => void;
   /** live run: events still arriving */
   live?: boolean;
+  /** the folded step list, opened by the case page after a jump from the graph */
+  stepsOpen: boolean;
+  setStepsOpen: (open: boolean) => void;
 }
 
 function tokenSummary(t: Token): string {
@@ -98,63 +101,88 @@ const TOOL_NOUN: Record<string, [string, string]> = {
   flow_summary: ["money-flow summary", "money-flow summaries"],
   get_transaction: ["payment lookup", "payment lookups"],
   list_transactions: ["payment list", "payment lists"],
-  reporting_obligations: ["duty check", "duty checks"],
+  get_evidence: ["evidence lookup", "evidence lookups"],
   list_evidence: ["evidence list", "evidence lists"],
+  reporting_obligations: ["reporting-duty read", "reporting-duty reads"],
   case_timeline: ["timeline", "timelines"],
   counterparty_risk: ["counterparty check", "counterparty checks"],
   counterparties: ["counterparty list", "counterparty lists"],
+  structuring_scan: ["structuring scan", "structuring scans"],
+  graph_paths: ["path search", "path searches"],
+  normalise_amounts: ["amount conversion", "amount conversions"],
+  entity_owner: ["owner lookup", "owner lookups"],
+  reference_search: ["guidance search", "guidance searches"],
+  web_search: ["web search", "web searches"],
+  memory_search: ["memory search", "memory searches"],
+  memory_write: ["memory note", "memory notes"],
+  ws_read: ["workspace read", "workspace reads"],
+  ws_write: ["workspace write", "workspace writes"],
   triage_score: ["model score read", "model score reads"],
   save_draft: ["draft saved", "drafts saved"],
 };
 
-const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+const noun = (tool: string, k: number): string => {
+  const [one, many] = TOOL_NOUN[tool] ?? [pretty(tool), pretty(tool)];
+  return k === 1 ? one : many;
+};
 
-/** One line per agent: what it looked at, in words, and anything the gateway denied.
- *  `complete`: the whole recorded case is shown (not live), so every agent that started is done. */
+/** One line per agent: what it looked at, in words, and anything the gateway denied, with its
+ *  own calls folded underneath. `complete`: the whole recorded case is shown (not live). */
 function AgentSummary({ agents, shown, complete }: { agents: Agent[]; shown: TraceEvent[]; complete: boolean }) {
-  const calls = new Map<string, Map<string, number>>();
-  const denied = new Map<string, number>();
-  const handoffs = new Map<string, number>();
+  const nameOf = useNameOf();
+  const calls = new Map<string, ToolCallEvent[]>();
+  const delegated = new Map<string, number>();
   const states = new Map<string, "active" | "done">();
   for (const e of shown) {
     if (e.kind === "delegation" || e.kind === "agent_start") {
       states.set(e.target, "active");
-      if (e.kind === "delegation") handoffs.set(e.agent_id, (handoffs.get(e.agent_id) ?? 0) + 1);
+      // a one-call session of the agent itself ("case_lead:duty-check") is not a delegation
+      if (e.kind === "delegation" && !e.target.startsWith(`${e.agent_id}:`)) delegated.set(e.agent_id, (delegated.get(e.agent_id) ?? 0) + 1);
     }
     if (e.kind === "agent_end") states.set(e.agent_id, "done");
     if (e.kind === "tool_call") {
       if (!states.has(e.agent_id)) states.set(e.agent_id, "active");
-      const m = calls.get(e.agent_id) ?? new Map<string, number>();
-      m.set(e.tool, (m.get(e.tool) ?? 0) + 1);
-      calls.set(e.agent_id, m);
-      if (e.decision === "deny") denied.set(e.agent_id, (denied.get(e.agent_id) ?? 0) + 1);
+      calls.set(e.agent_id, [...(calls.get(e.agent_id) ?? []), e]);
     }
   }
-  const line = (a: Agent) => {
-    const m = [...(calls.get(a.agent_id) ?? new Map<string, number>())].sort((x, y) => y[1] - x[1]);
-    const parts = m.map(([tool, k]) => {
-      const [one, many] = TOOL_NOUN[tool] ?? [pretty(tool), pretty(tool)];
-      return `${k} ${k === 1 ? one : many}`;
-    });
-    const h = handoffs.get(a.agent_id) ?? 0;
-    if (h) parts.unshift(`${h} hand-off${h === 1 ? "" : "s"} to other agents`);
+  const line = (a: Agent, own: ToolCallEvent[]) => {
+    const counts = new Map<string, number>();
+    for (const c of own) counts.set(c.tool, (counts.get(c.tool) ?? 0) + 1);
+    const parts = [...counts].sort((x, y) => y[1] - x[1]).map(([tool, k]) => `${k} ${noun(tool, k)}`);
+    const d = delegated.get(a.agent_id) ?? 0;
+    if (d) parts.unshift(`delegated ${d} task${d === 1 ? "" : "s"}`);
     const shownParts = parts.length > 4 ? [...parts.slice(0, 3), `${parts.length - 3} other kinds of lookup`] : parts;
-    return shownParts.length ? shownParts.join(", ") : "No tool calls";
+    return shownParts.length ? capitalise(shownParts.join(", ")) : "No tool calls";
   };
   return (
     <SummaryList>
       {agents.map((a) => {
         const seen = states.get(a.agent_id);
         const state = seen === "done" || (complete && seen) ? "done" : seen ?? "waiting";
-        const n = denied.get(a.agent_id) ?? 0;
+        const own = calls.get(a.agent_id) ?? [];
+        const denied = own.filter((c) => c.decision === "deny").length;
         return (
-          <Row key={a.agent_id} k={cap(pretty(a.agent_id))}>
-            <span className={state === "waiting" ? "app-secondary" : ""}
-              title={`${a.chain.join(" > ")}\n${tokenSummary(a.token)}\ntools: ${a.token.tools.join(", ")}`}>
-              {state === "waiting" ? "Not started" : line(a)}
+          <Row key={a.agent_id} k={capitalise(pretty(a.agent_id))}>
+            <span className={state === "waiting" ? "app-secondary" : ""}>
+              {state === "waiting" ? "Not started" : line(a, own)}
               {state === "active" ? <strong> (working)</strong> : null}
             </span>
-            {n ? <strong className="app-error">, {n} denied by the gateway</strong> : null}
+            {denied ? <strong className="app-error">, {denied} denied by the gateway</strong> : null}
+            {own.length ? (
+              <details className="govuk-details govuk-!-margin-top-1 govuk-!-margin-bottom-0">
+                <summary className="govuk-details__summary"><span className="govuk-details__summary-text">Its {own.length} call{own.length === 1 ? "" : "s"}</span></summary>
+                <div className="govuk-details__text">
+                  <ol className="govuk-list govuk-list--number govuk-!-font-size-16">
+                    {own.map((c) => (
+                      <li key={c.idx} className={c.decision === "deny" ? "app-error" : ""}>
+                        {capitalise(noun(c.tool, 1))}{Object.keys(c.args).length ? `: ${argText(c.args, nameOf)}` : ""}
+                        {c.decision === "deny" ? ` (denied: ${c.denial?.map((d) => d.reason).join("; ") ?? "by policy"})` : ""}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              </details>
+            ) : null}
           </Row>
         );
       })}
@@ -163,7 +191,7 @@ function AgentSummary({ agents, shown, complete }: { agents: Agent[]; shown: Tra
 }
 
 export function Trace({
-  bundle, cursor, setCursor, playing, setPlaying, speed, setSpeed, speeds, onSelectTx, live = false,
+  bundle, cursor, setCursor, playing, setPlaying, speed, setSpeed, speeds, onSelectTx, live = false, stepsOpen, setStepsOpen,
 }: Props) {
   const events = bundle.trace.events;
   const n = events.length;
@@ -189,47 +217,47 @@ export function Trace({
     <>
       <h2 className="govuk-heading-l">What each agent did{live ? <> <Tag colour="turquoise">Live</Tag></> : null}</h2>
       <AgentSummary agents={bundle.trace.agents} shown={shown} complete={!live && cursor >= n} />
-      <details className="govuk-details" open={live}>
+      <details className="govuk-details" open={stepsOpen} onToggle={(e) => setStepsOpen((e.currentTarget as HTMLDetailsElement).open)}>
         <summary className="govuk-details__summary">
           <span className="govuk-details__summary-text">Show every step ({n})</span>
         </summary>
         <div className="govuk-details__text">
-      <div className="app-player" role="group" aria-label="Replay controls">
-        <button type="button" className="govuk-button govuk-button--secondary" onClick={() => {
-          if (!playing && cursor >= n) setCursor(0);
-          setPlaying(!playing);
-        }} title="Play or pause (space)">
-          {playing ? "Pause" : cursor >= n ? "Replay" : "Play"}
-        </button>
-        <button type="button" className="app-link-button" onClick={() => { setPlaying(false); setCursor(Math.max(0, cursor - 1)); }} title="Step back (left arrow)">Previous step</button>
-        <button type="button" className="app-link-button" onClick={() => { setPlaying(false); setCursor(Math.min(n, cursor + 1)); }} title="Step forward (right arrow)">Next step</button>
-        <input type="range" min={0} max={n} value={cursor} className="app-player__range"
-          onChange={(e) => { setPlaying(false); setCursor(Number(e.target.value)); }}
-          aria-label="Replay position" />
-        <span className="govuk-body-s govuk-!-margin-bottom-0">Step {cursor} of {n}</span>
-        <label className="govuk-visually-hidden" htmlFor="replay-speed">Replay speed</label>
-        <select id="replay-speed" className="govuk-select" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
-          {speeds.map((v) => <option key={v} value={v}>{v}× speed</option>)}
-        </select>
-      </div>
-      <div className="govuk-checkboxes govuk-checkboxes--small govuk-!-margin-bottom-4">
-        <div className="govuk-checkboxes__item">
-          <input className="govuk-checkboxes__input" id="denied-only" type="checkbox" checked={deniedOnly} onChange={(e) => setDeniedOnly(e.target.checked)} />
-          <label className="govuk-label govuk-checkboxes__label" htmlFor="denied-only">Show denied calls only</label>
-        </div>
-      </div>
-      {auditOnly ? <p className="govuk-body-s app-secondary">Tool calls come from the audit log (this run predates per-call spans).</p> : null}
-      <div className="moj-timeline app-log" ref={listRef}>
-        {rows.length === 0 ? (
-          <p className="govuk-body app-secondary">{cursor === 0
-            ? (live ? "Waiting for the first agent." : "Select Play to replay the investigation step by step.")
-            : "No denied calls."}</p>
-        ) : null}
-        {rows.map((e) => (
-          <EventRow key={e.idx} e={e} current={e.idx === cursor - 1}
-            onClick={() => { setPlaying(false); setCursor(e.idx + 1); }} onSelectTx={onSelectTx} />
-        ))}
-      </div>
+          <div className="app-player" role="group" aria-label="Replay controls">
+            <button type="button" className="govuk-button govuk-button--secondary" onClick={() => {
+              if (!playing && cursor >= n) setCursor(0);
+              setPlaying(!playing);
+            }} title="Play or pause (space)">
+              {playing ? "Pause" : cursor >= n ? "Replay" : "Play"}
+            </button>
+            <button type="button" className="app-link-button" onClick={() => { setPlaying(false); setCursor(Math.max(0, cursor - 1)); }} title="Step back (left arrow)">Previous step</button>
+            <button type="button" className="app-link-button" onClick={() => { setPlaying(false); setCursor(Math.min(n, cursor + 1)); }} title="Step forward (right arrow)">Next step</button>
+            <input type="range" min={0} max={n} value={cursor} className="app-player__range"
+              onChange={(e) => { setPlaying(false); setCursor(Number(e.target.value)); }}
+              aria-label="Replay position" />
+            <span className="govuk-body-s govuk-!-margin-bottom-0">Step {cursor} of {n}</span>
+            <label className="govuk-visually-hidden" htmlFor="replay-speed">Replay speed</label>
+            <select id="replay-speed" className="govuk-select" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
+              {speeds.map((v) => <option key={v} value={v}>{v}× speed</option>)}
+            </select>
+          </div>
+          <div className="govuk-checkboxes govuk-checkboxes--small govuk-!-margin-bottom-4">
+            <div className="govuk-checkboxes__item">
+              <input className="govuk-checkboxes__input" id="denied-only" type="checkbox" checked={deniedOnly} onChange={(e) => setDeniedOnly(e.target.checked)} />
+              <label className="govuk-label govuk-checkboxes__label" htmlFor="denied-only">Show denied calls only</label>
+            </div>
+          </div>
+          {auditOnly ? <p className="govuk-body-s app-secondary">Tool calls come from the audit log (this run predates per-call spans).</p> : null}
+          <div className="moj-timeline app-log" ref={listRef}>
+            {rows.length === 0 ? (
+              <p className="govuk-body app-secondary">{cursor === 0
+                ? (live ? "Waiting for the first agent." : "Select Play to replay the investigation step by step.")
+                : "No denied calls."}</p>
+            ) : null}
+            {rows.map((e) => (
+              <EventRow key={e.idx} e={e} current={e.idx === cursor - 1}
+                onClick={() => { setPlaying(false); setCursor(e.idx + 1); }} onSelectTx={onSelectTx} />
+            ))}
+          </div>
         </div>
       </details>
     </>

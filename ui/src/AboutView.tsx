@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 import { Row, SummaryList, Tag, type TagColour } from "./components/gov";
 
 /** The landing page: what Mailo is and how it is built, for developers and reviewers.
- *  Every number here comes from the README and docs/health-check.md (holdout run, 2026-12-29). */
+ *  Every number comes from README.md, docs/health-check.md (holdout run, 2026-12-29) or
+ *  docs/case-and-tools.md (the alert count). Update it when they change. */
 
 type Actor = "ML" | "Person" | "Agents" | "Code";
 const ACTOR_TAG: Record<Actor, TagColour> = { ML: "turquoise", Person: "blue", Agents: "purple", Code: "grey" };
@@ -21,7 +22,7 @@ function Step({ actor, title, children }: { actor: Actor; title: string; childre
 const ROLES: { role: string; job: string; limit: string }[] = [
   { role: "Case lead", job: "Plans the investigation, hands tasks to the others and proposes the recommendation.", limit: "Sees only the others' structured results, never their free text." },
   { role: "Transaction analyst", job: "Fetches the payments, accounts and money flows around the alert.", limit: "Only accounts in the case, and only payments up to the alert's time." },
-  { role: "Pattern specialist", job: "Names the laundering pattern (fan-out, cycle, scatter-gather and so on).", limit: "The same limits as the analyst: case accounts only, nothing after the alert." },
+  { role: "Pattern specialist", job: "Names the laundering pattern (fan-out, cycle, scatter-gather and so on).", limit: "Cannot fetch payments itself; works from what the transaction analyst retrieved." },
   { role: "Report writer", job: "Writes the draft, citing a payment for every fact.", limit: "Cannot read raw payments; works from what the others retrieved." },
   { role: "Verifier", job: "Re-checks the payments and names the pattern on its own.", limit: "Never sees the draft's narrative or the others' notes, and writes nothing." },
 ];
@@ -30,7 +31,7 @@ const PROPERTIES: { what: string; how: string; checked: string }[] = [
   { what: "Agents only draft", how: "No agent may close an alert, file a report, send an email or contact a customer, in any context.", checked: "Proved (Lean, Cedar SymCC)" },
   { what: "Least privilege", how: "Each role gets exactly its own tools.", checked: "Proved (Lean)" },
   { what: "Case scope", how: "Every account a call names must be in the case. Others answer as if they did not exist.", checked: "Proved (Lean), tested" },
-  { what: "Untrusted text", how: "After reading a payment memo or outside data, an agent loses outside tools and cannot reach low priority.", checked: "Proved (Lean), tested" },
+  { what: "Untrusted text", how: "After reading a payment memo or outside data, an agent loses outside tools and cannot recommend low priority for review.", checked: "Proved (Lean), tested" },
   { what: "Low priority needs nothing open", how: "A policy decision over facts written by code: duties checked, nothing open, not in the top 10% of model risk.", checked: "Proved (Lean), tested" },
   { what: "Reporting rules", how: "12 theorems about the FINTRAC rules the duty check runs, including the $10,000 boundary and deadlines.", checked: "Proved (Lean), tested against Python" },
   { what: "Tamper-evident audit", how: "Every call is hash-chained. If the audit write fails, the result is withheld.", checked: "Tested" },
@@ -63,16 +64,14 @@ export function AboutView({ workspace }: { workspace: boolean }) {
             The analyst picks an alert from the queue and starts an investigation.
           </Step>
           <Step actor="Agents" title="Investigate">
-            Five agents fetch the payments, name the pattern and draft a case file that cites a
-            payment for every fact. About 3 minutes per alert.
+            Five agents fetch the payments, name the pattern, draft a case file that cites a
+            payment for every fact, and propose one of two queue positions: escalate for review or
+            low priority for review. About 3 minutes per alert.
           </Step>
           <Step actor="Code" title="Check">
             Every citation is compared with the ledger, field by field. The reporting duties are
-            worked out by rules proved in Lean. Any doubt forces an escalation.
-          </Step>
-          <Step actor="Code" title="Recommend">
-            The case file ends in one of two queue positions: escalate for review, or low priority
-            for review. Both mean a person looks at it.
+            worked out by rules proved in Lean. If anything is open, code turns the proposal into
+            escalate for review. Either way a person looks at the case.
           </Step>
           <Step actor="Person" title="Decide">
             The analyst escalates the case or records no further action. Each decision goes into a
@@ -81,7 +80,7 @@ export function AboutView({ workspace }: { workspace: boolean }) {
         </ol>
 
         <h2 className="govuk-heading-l govuk-!-margin-top-8">The five agents</h2>
-        <p className="govuk-body">All five run on Claude Haiku. A larger model was no better on any measure and cost 6.6 times as much.</p>
+        <p className="govuk-body">All five run on Claude Haiku. Running the report writer and verifier on Claude Sonnet instead was no better on any measure and cost 6.6 times as much.</p>
         <div className="app-table-wrap">
           <table className="govuk-table">
             <thead className="govuk-table__head">
@@ -115,9 +114,10 @@ export function AboutView({ workspace }: { workspace: boolean }) {
             <ol className="app-steps">
               <Step actor="Code" title="1. Check the token">Signed, not expired, and it names this tool and these accounts. Tokens can only narrow as they pass from agent to agent.</Step>
               <Step actor="Code" title="2. Ask the policy">Cedar denies by default. It checks the role, the case's accounts and whether the agent has read untrusted text.</Step>
-              <Step actor="Code" title="3. Write the audit record">Hash-chained to the one before. If the write fails, nothing is returned.</Step>
-              <Step actor="Code" title="4. Run the tool">On payments up to the alert's time, with no labels or raw account numbers.</Step>
-              <Step actor="Code" title="5. Filter the result">Accounts outside the case are removed. If the result carries untrusted text, such as a payment memo, the agent is marked as having read it.</Step>
+              <Step actor="Code" title="3. Run the tool">On payments up to the alert's time, with no labels or raw account numbers. A call that writes is logged before it runs.</Step>
+              <Step actor="Code" title="4. Filter the result">Accounts outside the case are removed.</Step>
+              <Step actor="Code" title="5. Write the audit record">Hash-chained to the one before, with a digest of what the agent will see. If the write fails, nothing is returned.</Step>
+              <Step actor="Code" title="6. Mark untrusted text">If the result carries untrusted text, such as a payment memo, the agent is marked as having read it before it sees the result.</Step>
             </ol>
           </li>
           <Step actor="Agents" title="Get the result, or a denial">A denial says which rule refused it, and is in the audit log too.</Step>
@@ -163,19 +163,19 @@ export function AboutView({ workspace }: { workspace: boolean }) {
 
         <h2 className="govuk-heading-l govuk-!-margin-top-8">How well it works</h2>
         <p className="govuk-body">
-          Health check on 24 alerts never used for tuning (16 laundering, 8 not), graded by code
-          against the dataset's known answers.
+          Health check on 24 alerts never used for tuning (16 laundering, 8 non-laundering), graded
+          by code against the dataset's known answers.
         </p>
         <SummaryList>
           <Row k="Laundering alerts escalated"><strong>16 of 16</strong></Row>
-          <Row k="Other alerts sent to low priority">1 of 8</Row>
+          <Row k="Non-laundering alerts sent to low priority">1 of 8</Row>
           <Row k="Pattern named correctly">1 of 16</Row>
-          <Row k="Drafts with every citation correct">81% (laundering), 88% (other)</Row>
+          <Row k="Drafts with every citation correct">81% (laundering), 88% (non-laundering)</Row>
           <Row k="Time and cost per alert">About 3 minutes, about USD 0.05 at list price</Row>
         </SummaryList>
         <p className="govuk-body">
           So it is safe but cautious: it has not missed a laundering case, but it escalates most
-          ordinary ones too, and naming the pattern is its weakest part.
+          non-laundering ones too, and naming the pattern is its weakest part.
         </p>
 
         <h2 className="govuk-heading-l govuk-!-margin-top-8">What did not work</h2>

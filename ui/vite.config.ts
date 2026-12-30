@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { NodePackageImporter } from "sass";
@@ -15,4 +16,6 @@ export default defineConfig({
   build: { outDir: "dist", sourcemap: false, chunkSizeWarningLimit: 700 },
   // `npm run dev` proxies the workspace API to scripts/serve.py (default port 8765)
   server: { host: "127.0.0.1", proxy: { "/api": "http://127.0.0.1:8765" } },
+  // unit tests (src/**/*.test.ts) run in node against the recorded cases in public/cases
+  test: { include: ["src/**/*.test.ts"], environment: "node" },
 });

@@ -42,6 +42,9 @@ export function secs(ms: number | null | undefined): string {
   return `+${(ms / 1000).toFixed(1)}s`;
 }
 
+/** "case lead" -> "Case lead". */
+export const capitalise = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1);
+
 export const score = (v: number | null | undefined, digits = 3): string =>
   v == null ? "–" : v.toFixed(digits);
 
