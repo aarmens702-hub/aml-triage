@@ -207,9 +207,9 @@ line) and any number of `--upstream` servers. Use absolute paths and the venv's 
 upstreams get a minimal environment and inherit the gateway's working directory.
 
 ```bash
-PY=./.venv/bin/python
-CASE_DIR=./outputs/cases/<case_id>
-TX=./data/processed/agent_tx.parquet
+PY="$PWD"/.venv/bin/python
+CASE_DIR="$PWD"/outputs/cases/<case_id>
+TX="$PWD"/data/processed/agent_tx.parquet
 
 AML_CAPABILITY_TOKEN="<this agent's token>" "$PY" -m aml_triage.core.gateway \
   --audit "$CASE_DIR/audit.jsonl" \
